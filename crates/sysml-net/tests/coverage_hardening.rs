@@ -834,8 +834,8 @@ fn import_validation_errors_and_full_surface_codegen() {
 }
 
 #[test]
-fn packet_edge_paths_ipv6_subrange_and_pool_grow() {
-    use sysml_net::net::packet::{BufferPool, EthAddr, PayloadBuf, PayloadSlice};
+fn payload_slice_and_pool_grow() {
+    use sysml_net::net::packet::{BufferPool, PayloadBuf, PayloadSlice};
 
     // BufferPool::acquire grows a recycled smaller buffer; PayloadBuf::is_empty & PartialEq.
     let pool = BufferPool::new(4);
@@ -847,52 +847,13 @@ fn packet_edge_paths_ipv6_subrange_and_pool_grow() {
     let grown = pool.acquire(2048);
     assert!(grown.capacity() >= 2048);
 
-    // PayloadSlice::subrange, range, PartialEq, and invalid range errors.
+    // PayloadSlice::range, PartialEq, and invalid range errors.
     let backing = PayloadBuf::new((0u8..200).collect());
     assert!(PayloadSlice::new(Arc::clone(&backing), 10..250).is_err());
     let s1 = PayloadSlice::new(Arc::clone(&backing), 20..120).unwrap();
     let s2 = PayloadSlice::new(Arc::clone(&backing), 20..120).unwrap();
     assert_eq!(s1, s2);
     assert_eq!(s1.range(), 20..120);
-    let sub = s1.subrange(10..50).unwrap();
-    assert_eq!(sub.range(), 30..70);
-    assert!(sub.ptr_eq(&s1));
-    assert!(s1.subrange(90..110).is_none());
-
-    // Lazy PayloadDesc::Data (IPv4 & IPv6 fragmented datagrams): read_range, IPv6 hop limit, udp_ports.
-    let d_v6 = wire::Datagram {
-        stream: 1,
-        frame: 2,
-        dgram: 0,
-        count: 1,
-        release_ns: 1_000,
-        payload: 3000,
-        udp_destination_port: Some(5000),
-        ipv6: true,
-        src_ip4: [10, 0, 0, 1],
-        src_ip6: [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-        dst_mac: [0x02, 0, 0, 0, 0, 2],
-        dst_ip4: [10, 0, 0, 2],
-        dst_ip6: [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
-        dscp: 10,
-    };
-    let eth = EthAddr {
-        dst: [0x02, 0, 0, 0, 0, 2],
-        src: [0x02, 0, 0, 0, 0, 1],
-        tag: Some((4, 100)),
-    };
-    let mut frag0 = Packet::data(eth.clone(), &d_v6, 1500, 0, 1518, DEFAULT_WINDOW);
-    assert_eq!(frag0.ip_ttl(), Some(64));
-    assert_eq!(frag0.decrement_ttl(), Some(63));
-    assert_eq!(frag0.ip_ttl(), Some(63));
-    assert!(frag0.udp_ports().is_some());
-    let full0 = frag0.bytes();
-    let mut chunk = vec![0u8; 256];
-    assert!(frag0.read_range(256..512, &mut chunk));
-    assert_eq!(chunk, full0[256..512]);
-    // Fragment 1 has no UDP header (non-zero fragment offset).
-    let frag1 = Packet::data(eth, &d_v6, 1500, 1, 1518, DEFAULT_WINDOW);
-    assert_eq!(frag1.udp_ports(), None);
 }
 
 #[test]

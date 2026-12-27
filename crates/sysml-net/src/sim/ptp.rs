@@ -56,17 +56,6 @@ impl Ptp {
             Ptp::PdelayRespFu { .. } => 4,
         }
     }
-
-    #[allow(dead_code)]
-    pub(super) fn name(&self) -> &'static str {
-        match self {
-            Ptp::Sync { .. } => "Sync",
-            Ptp::FollowUp { .. } => "Follow_Up",
-            Ptp::PdelayReq { .. } => "Pdelay_Req",
-            Ptp::PdelayResp { .. } => "Pdelay_Resp",
-            Ptp::PdelayRespFu { .. } => "Pdelay_Resp_Follow_Up",
-        }
-    }
     pub(super) fn seq(&self) -> u32 {
         match *self {
             Ptp::Sync { seq }

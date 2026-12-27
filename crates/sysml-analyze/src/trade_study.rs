@@ -99,38 +99,6 @@ impl TradeOptions {
     }
 }
 
-/// Backwards-compatible entry point (variations only, CLI limits).
-pub fn run_trade_study(model: &Model, limits: &BudgetLimits) -> TradeStudyReport {
-    run_trade_study_with(
-        model,
-        &TradeOptions {
-            limits: limits.clone(),
-            ..Default::default()
-        },
-    )
-    .unwrap_or_else(|e| TradeStudyReport {
-        status: Verdict::NotApplicable,
-        variation_count: 0,
-        total_combinations: 0,
-        feasible_count: 0,
-        pareto_count: 0,
-        variations: Vec::new(),
-        ranges: Vec::new(),
-        contexts: Vec::new(),
-        objectives: Vec::new(),
-        constraints: Vec::new(),
-        unevaluated: vec![UnevaluatedConstraint {
-            id: "SPACE".into(),
-            constraint: String::new(),
-            reason: e,
-        }],
-        unbound: Vec::new(),
-        unbound_requirements: Vec::new(),
-        untracked: Vec::new(),
-        points: Vec::new(),
-    })
-}
-
 /// Expand the design space, evaluate every point and mark the Pareto frontier: minimise the
 /// context totals (mass, power, cost) and maximise every comparison constraint's margin,
 /// among feasible points (an objective is used only when every feasible point has it).
@@ -634,33 +602,19 @@ fn round6(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_model::{attr, def, role};
     use sysml_ir::{
         AttributeUsage, BudgetRole, PartDef, PartUsage, RequirementBinding, RequirementDef,
         SatisfyStmt, VariantPart,
     };
 
-    fn attr(name: &str, val: &str, unit: &str) -> AttributeUsage {
-        AttributeUsage {
-            name: Some(name.into()),
-            value: (!val.is_empty()).then(|| val.into()),
-            unit: (!unit.is_empty()).then(|| unit.into()),
+    fn study(model: &Model, limits: &BudgetLimits) -> TradeStudyReport {
+        let limits = limits.clone();
+        let options = TradeOptions {
+            limits,
             ..Default::default()
-        }
-    }
-
-    fn role(name: &str, val: &str, unit: &str, r: BudgetRole) -> AttributeUsage {
-        AttributeUsage {
-            budget_role: Some(r),
-            ..attr(name, val, unit)
-        }
-    }
-
-    fn def(name: &str, attributes: Vec<AttributeUsage>) -> PackageMember {
-        PackageMember::PartDef(PartDef {
-            name: name.into(),
-            attributes,
-            ..Default::default()
-        })
+        };
+        run_trade_study_with(model, &options).unwrap()
     }
 
     fn variation(name: &str, v: &[(&str, &str)]) -> PackageMember {
@@ -761,7 +715,7 @@ mod tests {
 
     #[test]
     fn trade_study_evaluates_bound_constraints_and_pareto_over_totals_and_margins() {
-        let rep = run_trade_study(&kit(), &BudgetLimits::default());
+        let rep = study(&kit(), &BudgetLimits::default());
         assert_eq!(rep.status, Verdict::Pass);
         assert_eq!(rep.variation_count, 2);
         assert_eq!(rep.total_combinations, 4);
@@ -795,7 +749,7 @@ mod tests {
         assert!(!bad.feasible && bad.failed_checks[0].starts_with("TOOL-001@Kit"));
 
         // A CLI mass limit is a constraint on the kit's total: only the impact kit remains.
-        let rep = run_trade_study(
+        let rep = study(
             &kit(),
             &BudgetLimits {
                 max_mass_kg: Some(2.5),
@@ -862,7 +816,7 @@ mod tests {
             members: vec![def("Heater", vec![attr("ratedPowerW", "2000.0", "W")])],
             ..Default::default()
         }]);
-        let r = run_trade_study(&model, &BudgetLimits::default());
+        let r = study(&model, &BudgetLimits::default());
         assert_eq!(r.status, Verdict::NotApplicable);
         assert!(r.points.is_empty());
         let json = serde_json::to_value(&r).unwrap();

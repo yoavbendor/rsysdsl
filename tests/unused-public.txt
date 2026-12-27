@@ -1,5 +1,6 @@
-# Public code that only models outside this repository use. Checked by scripts/unused-public.py:
-# a new unused item fails until it is deleted, used or added here with its reason.
+# Public code that no other code here uses, except tests of our own crates. Checked by
+# scripts/unused-public.py: a new unused item fails until it is deleted, used or added here with its
+# reason.
 
 # Library vocabulary: every emitted model carries the text of the library with these in it.
 sysml-std UartChannel           # serial bus, beside I2cChannel, which the examples use
@@ -8,3 +9,28 @@ sysml-std CanFdChannel          # vehicle bus
 sysml-std EthernetChannel       # network link without a simulation
 sysml-std SwitchedEthernetLink  # the link of the switched network parts
 sysml-std drift_offset_s        # the law of the clock parts
+sysml-std src/flows.rs          # laws of flows and power that a model may call
+
+# What a model outside this repository calls.
+sysml-core newtons              # unit, beside `kg` and `watts`
+sysml-core kn                   # unit, beside `kg` and `watts`
+sysml-core per_hour             # unit of failure rates
+sysml-macros step_on            # method of every state machine that `#[sysml::state]` writes
+sysml-macros dispatch_event     # method of every state machine that `#[sysml::state]` writes
+sysml-net to_spec_denying_drafts  # refuses a network with open drafts, for a release check
+sysml-net heating               # the thermal law as the model says it; the run uses `heating_step`
+sysml-net stream_mut            # with `link_mut` and `port_mut`: what to change in `LiveSim::edit`
+sysml-net domain_mut            # the same, for a gPTP domain
+sysml-net clock_mut             # the same, for a clock
+sysml-net with_law_step         # how often a live run calls the model's laws
+sysml-net from_run              # viewer data of a run in memory, without the JSON on disk
+sysml-analyze evaluate_requirements  # the verdicts alone, without the whole audit
+sysml-sim to_verification_report  # result of a proof in the form that the reports take
+sysml-sim from_ms               # time in milliseconds
+
+# What tests of more than one file look at.
+sysml-net std_net               # text of SysmlStdNet.sysml, which its test compares and writes
+sysml-net ptp_time_ns           # a node's time in a gPTP domain
+sysml-net from_external         # a frame from outside as a packet
+sysml-net payload_buf           # proves that copies of a packet share one buffer
+sysml-net udp_datagram          # the bytes of a datagram, to compare with those on the wire

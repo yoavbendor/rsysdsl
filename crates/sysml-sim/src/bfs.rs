@@ -35,20 +35,6 @@ pub fn mix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Hash a slice of packed `u64` state words into a nonzero 64-bit fingerprint.
-#[inline]
-pub fn fingerprint_words(words: &[u64]) -> u64 {
-    let mut h = 0x9e37_79b9_7f4a_7c15_u64;
-    for &w in words {
-        h = mix64(h ^ w.wrapping_add(0x9e37_79b9_7f4a_7c15));
-    }
-    if h == 0 {
-        1
-    } else {
-        h
-    }
-}
-
 /// Sequential bit-packer into a single `u64` word. Eliminates manual bit-shift arithmetic
 /// when packing `#[sysml::state]` enums, `@FMEA` fault booleans, and bounded counters.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1532,18 +1518,6 @@ mod tests {
         for (n, out) in (1u64..).zip(outputs) {
             assert_eq!(mix64(STEP.wrapping_mul(n)), out);
         }
-    }
-
-    #[test]
-    fn a_fingerprint_depends_on_every_word_and_is_never_zero() {
-        assert_eq!(fingerprint_words(&[0]), 1, "0 marks an empty slot");
-        let mut seen: Vec<u64> = (0..100_000u64)
-            .map(|n| fingerprint_words(&[n >> 8, n & 255]))
-            .collect();
-        seen.sort_unstable();
-        seen.dedup();
-        assert_eq!(seen.len(), 100_000);
-        assert_ne!(fingerprint_words(&[1, 2]), fingerprint_words(&[2, 1]));
     }
 
     #[test]

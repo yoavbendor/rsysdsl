@@ -61,12 +61,11 @@ pub use ir_validate::{validate_model_ir, IrDiagnostic, IrValidationReport};
 pub use lint::{lint_model, render_lint_markdown, LintReport, LintSummary};
 pub use product_line::product_matrix;
 pub use reconcile::{
-    reconcile_model, reconcile_model_with_min_coverage, render_reconcile_markdown, KgConflict,
-    KgEntity, KgExport, ReconcileFinding, ReconcileReport, ReconcileSummary,
-    DEFAULT_MIN_ENTITY_COVERAGE_PCT,
+    reconcile_model_with_min_coverage, render_reconcile_markdown, KgConflict, KgEntity, KgExport,
+    ReconcileFinding, ReconcileReport, ReconcileSummary, DEFAULT_MIN_ENTITY_COVERAGE_PCT,
 };
 pub use refactor::{
-    classify_model, elevate_model, render_elevate_markdown, slice_model, slice_model_report,
+    classify_model, elevate_model, render_elevate_markdown, slice_model_report,
     AspectClassification, ElevateProposal, ElevateReport, ModelAspect,
 };
 pub use refute::{
@@ -94,9 +93,9 @@ pub use trace::{
     TraceMatrixSummary, TraceRow,
 };
 pub use trade_study::{
-    render_trade_study_markdown, render_what_if_markdown, run_trade_study, run_trade_study_with,
-    run_what_if, run_what_if_with, Margin, SensitivityDriver, TradeOptions, TradePoint,
-    TradeStudyReport, UnevaluatedConstraint, WhatIfReport,
+    render_trade_study_markdown, render_what_if_markdown, run_trade_study_with, run_what_if,
+    run_what_if_with, Margin, SensitivityDriver, TradeOptions, TradePoint, TradeStudyReport,
+    UnevaluatedConstraint, WhatIfReport,
 };
 pub use validate::{
     discover_omg_stdlib, validate_sysml_source, validate_sysml_source_with_stdlib,

@@ -88,18 +88,6 @@ WORDS.update({"single": 1, "dual": 2, "twin": 2, "triple": 3, "both": 2, "once":
 GOOD = ("verified", "verified_text", "flag_quoted", "derived_count")
 
 
-def quote_numbers(text: str) -> list[float]:
-    out = []
-    for m in re.finditer(r"(\d[\d,]*(?:\.\d+)?)(?:\s*(thousand|million|billion))?", text):
-        try:
-            v = float(m.group(1).replace(",", ""))
-        except ValueError:
-            continue
-        out.append(v * SCALE.get((m.group(2) or "").lower(), 1.0))
-    out += [float(WORDS[w]) for w in re.findall(r"[a-z]+", text.lower()) if w in WORDS]
-    return out
-
-
 def value_number(value: str) -> float | None:
     """The number of a model value (`5556.5 [kg]`, `37.0 * WH`, `3`, `2.0e5`); None for a text value."""
     m = re.search(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", value.replace(",", ""))
@@ -199,18 +187,6 @@ def value_in_quote(value: str, quote: str) -> bool:
     target = _si(v, vu) if vu else v
     return any(close(target, _si(a, ua) + _si(b, ub)) for (a, ua), (b, ub) in zip(known, known[1:])
                if ua[0] == ub[0] and ua != ub)
-
-
-def number_in(v: float, nums: list[float]) -> bool:
-    for q in nums:
-        if close(v, q) or close(abs(v), q):
-            return True
-        for f in FACTORS:
-            if close(v, q * f) or close(v, q / f):
-                return True
-    # a sum of two stated parts (`58 ft 5 in` stored as one length)
-    return any(close(v, a * f1 + b * f2) for a in nums for b in nums if a != b
-               for f1, f2 in ((0.3048, 0.0254), (1.0, 1 / 12), (3600.0, 60.0), (60.0, 1.0), (24.0, 1.0)))
 
 
 @lru_cache(maxsize=512)

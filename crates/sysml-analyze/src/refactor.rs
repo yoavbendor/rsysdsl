@@ -2,7 +2,7 @@
 //! - [`elevate_model`]: computes structural intersections of sibling parts to propose
 //!   `#[sysml::part(abstract)]` parents (or matching `sysml-std` bases) with ready-to-paste
 //!   Rust DSL skeletons.
-//! - [`slice_model`]: projects a unified multi-domain `Model` onto a single aspect
+//! - [`slice_model_report`]: projects a unified multi-domain `Model` onto a single aspect
 //!   (`Thermal`, `Power`, `Comms`, `Safety`, `Latency`, `Mechanics`, `Hmi`) for focused
 //!   `rsysdsl view --aspect <domain>` diagrams and reviews.
 
@@ -33,7 +33,7 @@ pub struct ElevateReport {
     pub proposals: Vec<ElevateProposal>,
 }
 
-/// Domain aspect for [`slice_model`] viewpoint projection.
+/// Domain aspect for [`slice_model_report`] viewpoint projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelAspect {
@@ -542,16 +542,12 @@ fn classify(model: &Model) -> AspectClassification {
     out
 }
 
-/// Project a unified multi-domain [`Model`] onto a single [`ModelAspect`] viewpoint.
+/// Project a unified multi-domain [`Model`] onto a single [`ModelAspect`] viewpoint; also returns
+/// the elements that could not be classified into any aspect.
 ///
 /// Keeps library packages intact, retains only the part, requirement and interface definitions
 /// structurally classified into `aspect` (see [`classify_model`]), and trims assembly
 /// `PartDef`s to matching child parts and connections.
-pub fn slice_model(model: &Model, aspect: ModelAspect) -> Model {
-    slice_model_report(model, aspect).0
-}
-
-/// [`slice_model`] plus the elements that could not be classified into any aspect.
 pub fn slice_model_report(model: &Model, aspect: ModelAspect) -> (Model, Vec<String>) {
     let scoped = sysml_ir::scope::unique_names(model);
     let (sliced, unclassified) = slice(&scoped.model, aspect);
@@ -823,7 +819,7 @@ mod tests {
             ..Default::default()
         }));
         let model = Model::new(vec![pkg]);
-        let sliced = slice_model(&model, ModelAspect::Thermal);
+        let sliced = slice_model_report(&model, ModelAspect::Thermal).0;
         let kept_names: Vec<String> = sliced.packages[0]
             .members
             .iter()

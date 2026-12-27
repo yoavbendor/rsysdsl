@@ -5,7 +5,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -554,25 +554,6 @@ impl PcapNgFeeder {
         Ok((self.packets_parsed - before) as usize)
     }
 
-    /// Read up to `max_bytes` from `reader` and feed them into [`Self::push_bytes`].
-    /// Marks EOF automatically when `reader.read` returns `0`.
-    pub fn read_from<R: Read>(
-        &mut self,
-        reader: &mut R,
-        max_bytes: usize,
-    ) -> Result<usize, String> {
-        if max_bytes == 0 {
-            return Ok(0);
-        }
-        let mut tmp = vec![0u8; max_bytes.min(64 * 1024)];
-        let n = reader.read(&mut tmp).map_err(|e| e.to_string())?;
-        if n == 0 {
-            self.mark_eof();
-            return Ok(0);
-        }
-        self.push_bytes(&tmp[..n])
-    }
-
     /// Signal end-of-stream so the simulation horizon unlocks to `u64::MAX`.
     pub fn mark_eof(&mut self) {
         self.eof = true;
@@ -627,16 +608,6 @@ impl PcapNgFeeder {
             injected += 1;
         }
         Ok(injected)
-    }
-
-    /// Reset the outbound PCAPNG stream so the next [`Self::poll_tx_bytes`] emits a fresh SHB + IDBs.
-    pub fn reset_tx_stream(&mut self) {
-        self.tx_writer = None;
-        self.tx_buf
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
     }
 
     /// Serialize any queued outbound gPTP frames and (when due or forced) a [`SyncCredit`] block.
@@ -984,29 +955,5 @@ impl SpeedPacer {
         self.wall_anchor_ns
             .saturating_add(wall_delta_u64)
             .saturating_sub(wall_now_ns)
-    }
-}
-
-/// Options for native [`crate::sim::LiveSim::run_with_feed`].
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct FeedRunOptions {
-    /// Maximum simulation time slice per loop iteration (default: 1 ms).
-    pub step_ns: u64,
-    /// Replay speed multiplier (`0.0` = as fast as possible, `1.0` = real time).
-    pub speed: f64,
-    /// Poll interval (ms) while waiting for new feed bytes or wall-clock pacing.
-    pub poll_sleep_ms: u64,
-    /// Read buffer size (bytes) for the background PCAPNG reader thread.
-    pub read_chunk_bytes: usize,
-}
-
-impl Default for FeedRunOptions {
-    fn default() -> Self {
-        Self {
-            step_ns: 1_000_000,
-            speed: 0.0,
-            poll_sleep_ms: 2,
-            read_chunk_bytes: 64 * 1024,
-        }
     }
 }

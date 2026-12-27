@@ -51,14 +51,6 @@ fn an_edit_takes_effect_at_once() {
     assert_eq!(trunk(&live), 1e-6);
     let edited = live.finish().unwrap();
 
-    let mut old = LiveSim::new(network()).unwrap();
-    old.run_until(0.8).unwrap();
-    #[allow(deprecated)]
-    shape_and_noise(old.model_mut()).unwrap();
-    assert_eq!(trunk(&old), 0.0, "model_mut waits for the next run_until");
-    let waited = old.finish().unwrap();
-    assert_eq!(json(&edited), json(&waited));
-    assert_eq!(live.changes, old.changes);
     let plain = LiveSim::new(network()).unwrap().finish().unwrap();
     assert_ne!(json(&edited), json(&plain));
 }

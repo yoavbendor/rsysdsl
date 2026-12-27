@@ -467,8 +467,6 @@ field in `lower.rs` and `import.rs`.
   If the closure fails or the change is refused, the model is left as it was and the run is
   not touched (`tests/live_edit.rs`). `Network::link_mut`, `stream_mut`, `port_mut` and
   `clock_mut` find what to change, and name what is missing.
-- `model_mut()` is deprecated. Its changes wait for the next `run_until`, and a refused
-  change stays in the model.
 - **Laws.** A part that implements `Dynamics` and is declared with
   `net_node!(T, field: Kind, dynamics)` gets its law called every law step (default 10 ms).
   The law receives the bandwidth each of its ports served and the ambient temperature. Its

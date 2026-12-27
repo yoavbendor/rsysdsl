@@ -491,7 +491,6 @@ dependencies = [
  "sysml-dsl",
  "sysml-ir",
  "sysml-sim",
- "sysml-std",
 ]
 
 [[package]]

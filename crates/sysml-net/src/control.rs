@@ -326,10 +326,6 @@ impl ControlSession {
         self.feeder.as_ref()
     }
 
-    pub fn feeder_mut(&mut self) -> Option<&mut PcapNgFeeder> {
-        self.feeder.as_mut()
-    }
-
     pub fn revision(&self) -> u64 {
         self.revision
     }
