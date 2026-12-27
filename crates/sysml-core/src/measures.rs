@@ -45,6 +45,17 @@ pub const UNITS: &[(&str, &str)] = &[
     ("Hertz", Hertz::UNIT),
 ];
 
+/// The type of the SysML library for a value in one of the units of [`UNITS`].
+pub fn quantity_type(unit: &str) -> Option<&'static str> {
+    Some(match unit {
+        "s" => "DurationValue",
+        "Hz" => "FrequencyValue",
+        "bit/s" => "BinaryDigitRateValue",
+        "B" => "StorageCapacityValue",
+        _ => return None,
+    })
+}
+
 /// `$make = / 1e3`: a function for a smaller or larger unit. Dividing by a whole power of ten gives
 /// the number closest to the one meant, the same as `2.5e-3` written out; multiplying by `1e-3` does not.
 macro_rules! measure {
@@ -53,6 +64,14 @@ macro_rules! measure {
         #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
         #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(transparent))]
         pub struct $name(pub f64);
+
+        impl crate::numbers::Divides for $name {}
+
+        impl crate::ToScalar for $name {
+            fn to_scalar(self) -> f64 {
+                self.0
+            }
+        }
 
         impl Measure for $name {
             const UNIT: &'static str = $unit;

@@ -172,7 +172,7 @@ impl Gen {
                 };
                 (format!("if {} {{ {} }} else {otherwise}", c.0, a.0), ANY)
             }
-            9 | 10 if self.place.is_calc() => self.function(kind, d),
+            9 | 10 if self.place != Place::Constraint => self.function(kind, d),
             _ => self.leaf(kind),
         }
     }
@@ -196,7 +196,7 @@ impl Gen {
         (format!("{l} {op} {r}"), binds)
     }
 
-    /// What only a calc can do: call a method or another calc.
+    /// What a constraint cannot do: call a method, and in a calc another calc.
     fn function(&mut self, kind: Kind, d: usize) -> Text {
         let e = self.number(kind, d);
         let of = self.operand(e, ATOM);

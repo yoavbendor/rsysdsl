@@ -825,10 +825,10 @@ impl NetSim {
                 d.pending = None;
             }
             if !nd.is_gm {
-                nd.servo.state = UNLOCKED;
-                nd.servo.consecutive_in_lock = 0;
+                nd.servo.react(now, &Restart {});
                 if let Some(ids) = nd.ids {
-                    self.obs.set(now, ids.state, UNLOCKED as f64);
+                    self.obs
+                        .set(now, ids.state, nd.servo.state() as usize as f64);
                 }
             }
         }

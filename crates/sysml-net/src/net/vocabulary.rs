@@ -621,7 +621,7 @@ pub mod net_vocabulary {
         pub bound: Seconds,
     }
 
-    /// PI clock servo of a gPTP slave. `servoState` is exposed for observability.
+    /// The settings of a PI clock servo of a gPTP slave. `ServoLoop` is the servo at work.
     #[sysml::part(values)]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ClockServo {
@@ -644,6 +644,124 @@ pub mod net_vocabulary {
         /// Consecutive in-threshold Syncs: locking -> locked.
         #[sysml::attr(dimensionless, default = 3)]
         pub lock_count: u32,
+    }
+
+    /// One Sync has been measured: the Follow_Up is there, and with it the grandmaster's time.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SyncMeasured {
+        /// The clock's time minus the grandmaster's, at the ingress of the Sync.
+        #[sysml::attr(name = "offset")]
+        pub offset_s: Seconds,
+        /// Time since the Sync before it; 0 for the first one.
+        #[sysml::attr(name = "interval")]
+        pub interval_s: Seconds,
+        /// The grandmaster's rate over that of the clock's own oscillator.
+        #[sysml::attr(dimensionless)]
+        pub rate_ratio: f64,
+    }
+
+    /// No Sync came for longer than the profile's `syncReceiptTimeout`.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SyncLost {}
+
+    /// A clock servo at work: its settings, and what it has worked out from the Syncs so far.
+    ///
+    /// The simulator runs this one, one for every clock and domain.
+    #[sysml::part]
+    #[sysml::exhibit(name = "servoState", state = ServoState)]
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ServoLoop {
+        #[sysml::part]
+        pub settings: ClockServo,
+        /// The frequency correction of the clock: the integral part of the controller.
+        #[sysml::attr(dimensionless, default = 0.0)]
+        pub integral_ppm: f64,
+        /// The fraction of the measured offset that the last Sync took out of the clock: the
+        /// proportional part.
+        #[sysml::attr(dimensionless, default = 0.0)]
+        pub offset_removed: f64,
+        /// Syncs in a row with an offset within `lockThreshold`.
+        #[sysml::attr(dimensionless, default = 0)]
+        pub consecutive_in_lock: u32,
+    }
+
+    /// `value`, but at most `bound` away from zero.
+    #[sysml::calc]
+    pub fn limited(value: f64, bound: f64) -> f64 {
+        value.max(-bound).min(bound)
+    }
+
+    /// Too far off to steer: set the clock to the grandmaster's time, and take the frequency from
+    /// the rate ratio.
+    #[sysml::action]
+    pub fn set_clock(servo: &mut ServoLoop, rate_ratio: f64) {
+        servo.offset_removed = 1.0;
+        servo.integral_ppm = limited((rate_ratio - 1.0) * 1e6, servo.settings.freq_clamp_ppm);
+        servo.consecutive_in_lock = 0;
+    }
+
+    /// The PI law. The offset is what the wrong frequency has made of the time since the last
+    /// Sync, so its slope is the error of the frequency.
+    #[sysml::action]
+    pub fn steer_clock(servo: &mut ServoLoop, offset: Seconds, interval: Seconds) {
+        if interval.value() > 0.0 {
+            let slope_ppm = offset / interval * 1e6;
+            let change = limited(
+                -servo.settings.ki * slope_ppm,
+                servo.settings.max_freq_step_ppm,
+            );
+            servo.integral_ppm =
+                limited(servo.integral_ppm + change, servo.settings.freq_clamp_ppm);
+        }
+        servo.offset_removed = servo.settings.kp;
+        if offset.abs() <= servo.settings.lock_threshold_s {
+            servo.consecutive_in_lock += 1;
+        } else {
+            servo.consecutive_in_lock = 0;
+        }
+    }
+
+    /// What the servo does at a Sync once its clock has been set.
+    #[sysml::action]
+    pub fn follow_sync(servo: &mut ServoLoop, offset: Seconds, interval: Seconds, rate_ratio: f64) {
+        if offset.abs() > servo.settings.step_threshold_s {
+            set_clock(servo, rate_ratio);
+        } else {
+            steer_clock(servo, offset, interval);
+        }
+    }
+
+    /// The Syncs before this no longer count for the lock.
+    #[sysml::action]
+    pub fn forget_lock(servo: &mut ServoLoop) {
+        servo.consecutive_in_lock = 0;
+    }
+
+    /// How well a clock follows its grandmaster. A grandmaster's own clock is `locked`.
+    #[sysml::state(subject = ServoLoop)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ServoState {
+        /// No Sync yet, or the gPTP stack has restarted.
+        #[sysml::transition(on = SyncMeasured, effect = set_clock(subject, event.rate_ratio), to = Locking)]
+        Unlocked,
+        #[sysml::transition(on = SyncMeasured, guard = event.offset_s.abs() <= subject.settings.lock_threshold_s && subject.consecutive_in_lock + 1 >= subject.settings.lock_count, effect = follow_sync(subject, event.offset_s, event.interval_s, event.rate_ratio), to = Locked)]
+        #[sysml::transition(on = SyncMeasured, guard = event.offset_s.abs() > subject.settings.lock_threshold_s || subject.consecutive_in_lock + 1 < subject.settings.lock_count, effect = follow_sync(subject, event.offset_s, event.interval_s, event.rate_ratio), to = Locking)]
+        #[sysml::transition(on = SyncLost, effect = forget_lock(subject), to = Holdover)]
+        #[sysml::transition(on = Restart, effect = forget_lock(subject), to = Unlocked)]
+        Locking,
+        #[sysml::transition(on = SyncMeasured, guard = event.offset_s.abs() <= subject.settings.lock_threshold_s, effect = follow_sync(subject, event.offset_s, event.interval_s, event.rate_ratio), to = Locked)]
+        #[sysml::transition(on = SyncMeasured, guard = event.offset_s.abs() > subject.settings.lock_threshold_s, effect = follow_sync(subject, event.offset_s, event.interval_s, event.rate_ratio), to = Locking)]
+        #[sysml::transition(on = SyncLost, effect = forget_lock(subject), to = Holdover)]
+        #[sysml::transition(on = Restart, effect = forget_lock(subject), to = Unlocked)]
+        Locked,
+        /// The Syncs stay away: the clock runs on at the last frequency.
+        #[sysml::transition(on = SyncMeasured, guard = event.offset_s.abs() <= subject.settings.lock_threshold_s && subject.consecutive_in_lock + 1 >= subject.settings.lock_count, effect = follow_sync(subject, event.offset_s, event.interval_s, event.rate_ratio), to = Locked)]
+        #[sysml::transition(on = SyncMeasured, guard = event.offset_s.abs() <= subject.settings.lock_threshold_s && subject.consecutive_in_lock + 1 < subject.settings.lock_count, effect = follow_sync(subject, event.offset_s, event.interval_s, event.rate_ratio), to = Holdover)]
+        #[sysml::transition(on = SyncMeasured, guard = event.offset_s.abs() > subject.settings.lock_threshold_s, effect = follow_sync(subject, event.offset_s, event.interval_s, event.rate_ratio), to = Locking)]
+        #[sysml::transition(on = Restart, effect = forget_lock(subject), to = Unlocked)]
+        Holdover,
     }
 
     /// Local oscillator plus gPTP servo. Each node redefines `localClock` to its PtpClock.

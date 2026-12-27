@@ -13,10 +13,10 @@ package Probe {
     abstract flow streams : Stream[0..*] nonunique;
     attribute parsec : Real;
     attribute far : Real = 3.0 [parsec];
-    calc def Log { in x : Real; return : Real = x; }
+    calc def Log { in x : Real { doc /* The number. */ } return : Real = x; }
     calc ln : Log { in x; return r : Real; }
     calc low : Log { in x : Real[0..1] default 2.0; return r : Real[1]; }
-    analysis def Load { in attribute weight : Real default 7.0 [kg]; attribute limit : Real = 9.0; }
+    analysis def Load { in attribute weight : Real default 7.0 [kg] { doc /* With the crew. */ } attribute limit : Real = 9.0; }
     analysis heavy : Load { :>> weight = 5.0; attribute highest : Real[1] :>> limit = 3.0; }
     requirement def MaxMass { attribute limit : Real = 5.0 { attribute margin : Real = 1.0; } }
     view overview : Views::Table { doc /* All of it. */ }

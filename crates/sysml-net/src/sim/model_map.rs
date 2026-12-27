@@ -153,7 +153,7 @@ pub(super) fn domain_live(nd: &domains::NodeDomain, dom: usize, sim: &NetSim) ->
     ClockLive {
         true_offset_s: (nd.clock.read(sim.time.now_ns) - sim.gm_time(dom, sim.time.now_ns)) * 1e-9,
         freq_adj_ppm: nd.clock.adj_ppm,
-        servo_state: SERVO_STATES[nd.servo.state],
+        servo_state: SERVO_STATES[nd.servo.state() as usize],
         syncs: nd.syncs,
         max_abs_offset_after_settle_s: nd.max_abs_offset_after_settle,
     }

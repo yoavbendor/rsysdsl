@@ -1,17 +1,10 @@
 //! gPTP: Sync and Follow_Up, peer delay, relays and the servo that steers each clock.
 
 use super::*;
+use crate::net::vocabulary::net_vocabulary::SyncMeasured;
 
-/// The servo states, in the order the run counts them.
+/// The literals of [`ServoState`], in its order, for the observer.
 pub const SERVO_STATES: [&str; 4] = ["unlocked", "locking", "locked", "holdover"];
-
-pub(super) const UNLOCKED: usize = 0;
-
-pub(super) const LOCKING: usize = 1;
-
-pub(super) const LOCKED: usize = 2;
-
-pub(super) const HOLDOVER: usize = 3;
 
 /// gPTP message sizes (802.1AS PTP message + Ethernet header + FCS; gPTP frames are untagged).
 pub(super) const SYNC_B: u32 = 44 + 14 + 4;
@@ -595,7 +588,8 @@ impl NetSim {
         q.schedule(SimTimeNs(next), Ev::PdelayTimer { node, ix });
     }
 
-    /// Steer a node's clock in domain `dom`. `clk_in`: that clock's timestamp of the Sync ingress;
+    /// Steer a node's clock in domain `dom`: [`ServoLoop`] says how, from the offset measured here.
+    /// `clk_in`: that clock's timestamp of the Sync ingress;
     /// then the Follow_Up's origin, correction and rate ratio.
     fn servo_update(
         &mut self,
@@ -617,52 +611,26 @@ impl NetSim {
         let n = &mut self.nodes[node].domains[dom];
         n.rr_cum = rr_cum;
         n.syncs += 1;
-        let interval_s = n
-            .servo
-            .last_sync_t
-            .map(|t| (now - t) as f64 * 1e-9)
-            .unwrap_or(0.0);
-        let sp = n.servo.spec.clone();
-        let mut state = n.servo.state;
-        if offset_ns.abs() * 1e-9 > sp.step_threshold_s.0 || state == UNLOCKED {
-            // Step the clock; take the frequency from the rate ratio.
-            n.clock.step(now, -offset_ns);
-            let adj = ((rr_cum - 1.0) * 1e6).clamp(-sp.freq_clamp_ppm, sp.freq_clamp_ppm);
-            n.servo.integral_ppm = adj;
-            n.clock.set_adj(now, adj);
-            state = LOCKING;
-            n.servo.consecutive_in_lock = 0;
-        } else {
-            if interval_s > 0.0 {
-                let implied_ppm = offset_ns * 1e-9 / interval_s * 1e6;
-                let step =
-                    (-sp.ki * implied_ppm).clamp(-sp.max_freq_step_ppm, sp.max_freq_step_ppm);
-                n.servo.integral_ppm =
-                    (n.servo.integral_ppm + step).clamp(-sp.freq_clamp_ppm, sp.freq_clamp_ppm);
-                let adj = n.servo.integral_ppm;
-                n.clock.set_adj(now, adj);
-            }
-            n.clock.step(now, -sp.kp * offset_ns);
-            if offset_ns.abs() * 1e-9 <= sp.lock_threshold_s.0 {
-                n.servo.consecutive_in_lock += 1;
-                if n.servo.consecutive_in_lock >= sp.lock_count {
-                    state = LOCKED;
-                }
-            } else {
-                n.servo.consecutive_in_lock = 0;
-                state = LOCKING;
-            }
-        }
-        n.servo.state = state;
-        n.servo.last_sync_t = Some(now);
+        let last = n.servo.last_sync_t.replace(now);
+        n.servo.react(
+            now,
+            &SyncMeasured {
+                offset_s: Seconds(offset_ns * 1e-9),
+                interval_s: Seconds(last.map_or(0.0, |t| (now - t) as f64 * 1e-9)),
+                rate_ratio: rr_cum,
+            },
+        );
+        let servo = &n.servo.run;
+        n.clock.step(now, -servo.offset_removed * offset_ns);
+        n.clock.set_adj(now, servo.integral_ppm);
         if let Some(ids) = n.ids {
             for (id, v) in [
                 (ids.meas, offset_ns * 1e-9),
                 (ids.rr, rr_cum),
                 (ids.syncs, n.syncs as f64),
-                (ids.state, state as f64),
+                (ids.state, n.servo.state() as usize as f64),
                 (ids.adj, n.clock.adj_ppm),
-                (ids.integral, n.servo.integral_ppm),
+                (ids.integral, servo.integral_ppm),
             ] {
                 self.obs.set(now, id, v);
             }

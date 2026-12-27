@@ -72,7 +72,9 @@ package Probe {
     attribute far : Real = 3.0 [parsec];
 
     calc def Log {
-        in x : Real;
+        in x : Real {
+            doc /* The number. */
+        }
         return : Real = x;
     }
 
@@ -87,7 +89,9 @@ package Probe {
     }
 
     analysis def Load {
-        in weight : Real default 7.0 [kg];
+        in weight : Real default 7.0 [kg] {
+            doc /* With the crew. */
+        }
         limit : Real = 9.0;
     }
 

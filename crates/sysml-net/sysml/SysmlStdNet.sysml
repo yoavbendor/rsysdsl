@@ -151,7 +151,7 @@ library package SysmlStdNet {
     }
 
     part def ClockServo {
-        doc /* PI clock servo of a gPTP slave. `servoState` is exposed for observability. */
+        doc /* The settings of a PI clock servo of a gPTP slave. `ServoLoop` is the servo at work. */
         attribute kp : Real default 0.7 {
             doc /* Fraction of the measured phase error removed per Sync. */
         }
@@ -169,7 +169,183 @@ library package SysmlStdNet {
         attribute lockCount : Natural default 3 {
             doc /* Consecutive in-threshold Syncs: locking -> locked. */
         }
-        attribute servoState : ServoState default ServoState::unlocked;
+    }
+
+    item def SyncMeasured {
+        doc /* One Sync has been measured: the Follow_Up is there, and with it the grandmaster's time. */
+        attribute offset : DurationValue {
+            doc /* The clock's time minus the grandmaster's, at the ingress of the Sync. */
+        }
+        attribute interval : DurationValue {
+            doc /* Time since the Sync before it; 0 for the first one. */
+        }
+        attribute rateRatio : Real {
+            doc /* The grandmaster's rate over that of the clock's own oscillator. */
+        }
+    }
+
+    item def SyncLost {
+        doc /* No Sync came for longer than the profile's `syncReceiptTimeout`. */
+    }
+
+    part def ServoLoop {
+        doc /* A clock servo at work: its settings, and what it has worked out from the Syncs so far. */
+        attribute integralPpm : Real default 0.0 {
+            doc /* The frequency correction of the clock: the integral part of the controller. */
+        }
+        attribute offsetRemoved : Real default 0.0 {
+            doc /*
+                The fraction of the measured offset that the last Sync took out of the clock: the
+                proportional part.
+            */
+        }
+        attribute consecutiveInLock : Integer default 0 {
+            doc /* Syncs in a row with an offset within `lockThreshold`. */
+        }
+        part settings : ClockServo;
+        exhibit state servoState : ServoState;
+    }
+
+    calc def limited {
+        doc /* `value`, but at most `bound` away from zero. */
+        in value : Real;
+        in bound : Real;
+        return result : Real = RealFunctions::min(RealFunctions::max(value, -bound), bound);
+    }
+
+    action def SetClock {
+        inout servo : ServoLoop;
+        in rateRatio : Real;
+        doc /*
+            Too far off to steer: set the clock to the grandmaster's time, and take the frequency from
+            the rate ratio.
+        */
+        assign servo.offsetRemoved := 1.0;
+        then assign servo.integralPpm := limited((rateRatio - 1.0) * 1e6, servo.settings.freqClampPpm);
+        then assign servo.consecutiveInLock := 0;
+    }
+
+    action def SteerClock {
+        inout servo : ServoLoop;
+        in offset : DurationValue;
+        in interval : DurationValue;
+        doc /*
+            The PI law. The offset is what the wrong frequency has made of the time since the last
+            Sync, so its slope is the error of the frequency.
+        */
+        if interval > 0.0 {
+            attribute slopePpm = offset / interval * 1e6;
+            attribute change = limited(-servo.settings.ki * slopePpm, servo.settings.maxFreqStepPpm);
+            then assign servo.integralPpm := limited(servo.integralPpm + change, servo.settings.freqClampPpm);
+        }
+        then assign servo.offsetRemoved := servo.settings.kp;
+        then if RealFunctions::abs(offset) <= servo.settings.lockThreshold {
+            assign servo.consecutiveInLock := servo.consecutiveInLock + 1;
+        } else {
+            assign servo.consecutiveInLock := 0;
+        }
+    }
+
+    action def FollowSync {
+        inout servo : ServoLoop;
+        in offset : DurationValue;
+        in interval : DurationValue;
+        in rateRatio : Real;
+        doc /* What the servo does at a Sync once its clock has been set. */
+        if RealFunctions::abs(offset) > servo.settings.stepThreshold {
+            action setClock : SetClock {
+                inout servo = FollowSync::servo;
+                in rateRatio = FollowSync::rateRatio;
+            }
+        } else {
+            action steerClock : SteerClock {
+                inout servo = FollowSync::servo;
+                in offset = FollowSync::offset;
+                in interval = FollowSync::interval;
+            }
+        }
+    }
+
+    action def ForgetLock {
+        inout servo : ServoLoop;
+        doc /* The Syncs before this no longer count for the lock. */
+        assign servo.consecutiveInLock := 0;
+    }
+
+    state def ServoState {
+        doc /* How well a clock follows its grandmaster. A grandmaster's own clock is `locked`. */
+        ref part target : ServoLoop;
+        entry;
+        then unlocked;
+        state unlocked {
+            doc /* No Sync yet, or the gPTP stack has restarted. */
+        }
+        state locking;
+        state locked;
+        state holdover {
+            doc /* The Syncs stay away: the clock runs on at the last frequency. */
+        }
+        transition first unlocked accept payload : SyncMeasured do action setClock : SetClock {
+            inout servo = target;
+            in rateRatio = payload.rateRatio;
+        } then locking;
+        transition first locking accept payload : SyncMeasured if RealFunctions::abs(payload.offset) <= target.settings.lockThreshold and target.consecutiveInLock + 1 >= target.settings.lockCount do action followSync : FollowSync {
+            inout servo = target;
+            in offset = payload.offset;
+            in interval = payload.interval;
+            in rateRatio = payload.rateRatio;
+        } then locked;
+        transition first locking accept payload : SyncMeasured if RealFunctions::abs(payload.offset) > target.settings.lockThreshold or target.consecutiveInLock + 1 < target.settings.lockCount do action followSync : FollowSync {
+            inout servo = target;
+            in offset = payload.offset;
+            in interval = payload.interval;
+            in rateRatio = payload.rateRatio;
+        } then locking;
+        transition first locking accept payload : SyncLost do action forgetLock : ForgetLock {
+            inout servo = target;
+        } then holdover;
+        transition first locking accept payload : Restart do action forgetLock : ForgetLock {
+            inout servo = target;
+        } then unlocked;
+        transition first locked accept payload : SyncMeasured if RealFunctions::abs(payload.offset) <= target.settings.lockThreshold do action followSync : FollowSync {
+            inout servo = target;
+            in offset = payload.offset;
+            in interval = payload.interval;
+            in rateRatio = payload.rateRatio;
+        } then locked;
+        transition first locked accept payload : SyncMeasured if RealFunctions::abs(payload.offset) > target.settings.lockThreshold do action followSync : FollowSync {
+            inout servo = target;
+            in offset = payload.offset;
+            in interval = payload.interval;
+            in rateRatio = payload.rateRatio;
+        } then locking;
+        transition first locked accept payload : SyncLost do action forgetLock : ForgetLock {
+            inout servo = target;
+        } then holdover;
+        transition first locked accept payload : Restart do action forgetLock : ForgetLock {
+            inout servo = target;
+        } then unlocked;
+        transition first holdover accept payload : SyncMeasured if RealFunctions::abs(payload.offset) <= target.settings.lockThreshold and target.consecutiveInLock + 1 >= target.settings.lockCount do action followSync : FollowSync {
+            inout servo = target;
+            in offset = payload.offset;
+            in interval = payload.interval;
+            in rateRatio = payload.rateRatio;
+        } then locked;
+        transition first holdover accept payload : SyncMeasured if RealFunctions::abs(payload.offset) <= target.settings.lockThreshold and target.consecutiveInLock + 1 < target.settings.lockCount do action followSync : FollowSync {
+            inout servo = target;
+            in offset = payload.offset;
+            in interval = payload.interval;
+            in rateRatio = payload.rateRatio;
+        } then holdover;
+        transition first holdover accept payload : SyncMeasured if RealFunctions::abs(payload.offset) > target.settings.lockThreshold do action followSync : FollowSync {
+            inout servo = target;
+            in offset = payload.offset;
+            in interval = payload.interval;
+            in rateRatio = payload.rateRatio;
+        } then locking;
+        transition first holdover accept payload : Restart do action forgetLock : ForgetLock {
+            inout servo = target;
+        } then unlocked;
     }
 
     part def PtpClock :> Clock {
@@ -1054,13 +1230,6 @@ library package SysmlStdNet {
         attribute prefix : String default "" {
             doc /* The outer EtherType, two marker bytes and two control bytes. */
         }
-    }
-
-    enum def ServoState {
-        enum unlocked;
-        enum locking;
-        enum locked;
-        enum holdover;
     }
 
     attribute def AutomotiveGptpProfile :> GptpProfile {

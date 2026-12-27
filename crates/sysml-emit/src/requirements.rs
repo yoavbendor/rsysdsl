@@ -140,7 +140,7 @@ fn calc_param(p: &CalcParam, t: &mut Text) {
     let name = escape_sysml_name(&p.name);
     let typing = typing(&p.type_name, &p.multiplicity, p.subsets.as_slice());
     let value = with(value_sign(p.is_default), &p.value);
-    t.line(format!("in {name}{typing}{value};"));
+    t.element(format!("in {name}{typing}{value}"), |t| t.doc(&p.doc));
 }
 
 /// ` total : Real = a + b` of `return total : Real = a + b;`
@@ -187,7 +187,8 @@ fn analysis_param(p: &AnalysisParam, t: &mut Text) {
     };
     let value = p.value.as_ref().map(|v| with_unit(v, &p.unit));
     let value = with(value_sign(p.is_default), &value);
-    t.line(format!("{}{declaration}{value};", direction(p.direction)));
+    let head = format!("{}{declaration}{value}", direction(p.direction));
+    t.element(head, |t| t.doc(&p.doc));
 }
 
 pub(crate) fn analysis_def(a: &AnalysisDef, t: &mut Text) {

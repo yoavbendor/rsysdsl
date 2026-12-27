@@ -664,6 +664,8 @@ fn every_value_of_the_vocabulary_round_trips() {
     let mut missing = Vec::new();
     for m in &library.members {
         let (ty, attributes) = match m {
+            // The simulator makes one for each clock: no network has one of its own.
+            sysml_ir::PackageMember::PartDef(d) if d.name == "ServoLoop" => continue,
             sysml_ir::PackageMember::PartDef(d) => (&d.name, &d.attributes),
             sysml_ir::PackageMember::PortDef(d) => (&d.name, &d.attributes),
             sysml_ir::PackageMember::InterfaceDef(d) => (&d.name, &d.attributes),

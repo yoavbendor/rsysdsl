@@ -344,7 +344,7 @@ fn suggest(unit: &str) -> Vec<String> {
 }
 
 /// The unit that a type of `sysml_core::measures` stands for, also inside an `Option`.
-fn measure_unit(ty: &Type) -> Option<&'static str> {
+pub fn measure_unit(ty: &Type) -> Option<&'static str> {
     let Type::Path(path) = ty else { return None };
     let last = path.path.segments.last()?;
     if let syn::PathArguments::AngleBracketed(args) = &last.arguments {

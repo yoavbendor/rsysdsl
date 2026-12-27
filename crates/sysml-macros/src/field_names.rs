@@ -6,7 +6,7 @@ use proc_macro2::{TokenStream, TokenTree};
 use quote::{quote, ToTokens};
 use syn::{Attribute, Expr, ExprLit, Fields, ItemStruct, Lit, LitStr, Meta, Path, Type};
 
-use crate::units_check::field_units;
+use crate::units_check::{field_units, measure_unit};
 use crate::util::{element_name, is_sysml_attr, snake_to_camel, RefName};
 
 /// `event` is a word of SysML: in an expression it is `'event'`.
@@ -21,6 +21,7 @@ pub fn quoted(name: &str) -> String {
 fn implement(item: &ItemStruct, quantities: bool) -> syn::Result<TokenStream> {
     let mut renamed = Vec::new();
     let mut units = Vec::new();
+    let mut parts = Vec::new();
     let known = field_units(&item.fields)?;
     if let Fields::Named(fields) = &item.fields {
         for f in &fields.named {
@@ -32,11 +33,20 @@ fn implement(item: &ItemStruct, quantities: bool) -> syn::Result<TokenStream> {
                 .iter()
                 .find(|(n, unit)| *n == field && !unit.is_empty());
             if let Some((_, unit)) = unit {
+                let is_quantity = quantities || measure_unit(&f.ty).is_some();
                 units.push(quote!(::sysml_dsl::core_contracts::UnitOfField {
                     field: #field,
                     sysml: #sysml,
                     unit: #unit,
-                    is_quantity: #quantities,
+                    is_quantity: #is_quantity,
+                }));
+            }
+            if let Some(ty) = one_part(f, &item.generics) {
+                parts.push(quote!(::sysml_dsl::core_contracts::PartField {
+                    field: #field,
+                    written: #written,
+                    sysml: #sysml,
+                    fields: &<#ty as ::sysml_dsl::core_contracts::FieldNames>::ALL,
                 }));
             }
             if let Some(name) = name.filter(|n| *n != written) {
@@ -50,8 +60,18 @@ fn implement(item: &ItemStruct, quantities: bool) -> syn::Result<TokenStream> {
         impl #generics ::sysml_dsl::core_contracts::FieldNames for #ident #args #bounds {
             const RENAMED: &'static [(&'static str, &'static str)] = &[#(#renamed),*];
             const UNITS: &'static [::sysml_dsl::core_contracts::UnitOfField] = &[#(#units),*];
+            const PARTS: &'static [::sysml_dsl::core_contracts::PartField] = &[#(#parts),*];
         }
     })
+}
+
+/// The type of a field that is one part or port, and no list or type parameter.
+fn one_part<'a>(f: &'a syn::Field, generics: &syn::Generics) -> Option<&'a Path> {
+    let is = |name| f.attrs.iter().any(|a| is_sysml_attr(a, name));
+    let Type::Path(ty) = &f.ty else { return None };
+    let is_plain = ty.path.segments.last()?.arguments.is_none();
+    let is_parameter = generics.type_params().any(|p| ty.path.is_ident(&p.ident));
+    ((is("part") || is("port")) && is_plain && !is_parameter).then_some(&ty.path)
 }
 
 /// The `name = "..."` of a `#[sysml::..]` attribute of a field.
@@ -144,7 +164,7 @@ impl Roots {
     pub fn after_text(&self, sysml: &str, unit: &TokenStream) -> TokenStream {
         let text = self.text(sysml);
         let roots = self.types.iter().map(
-            |(root, ty)| quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::UNITS)),
+            |(root, ty)| quote!((#root, &<#ty as ::sysml_dsl::core_contracts::FieldNames>::ALL)),
         );
         quote!(::sysml_dsl::ir::after_text(#text, #unit, &[#(#roots),*]))
     }
@@ -177,7 +197,7 @@ impl Roots {
         let roots = self.types.iter().filter(|(root, _)| used(root));
         let roots: Vec<TokenStream> = roots
             .map(|(root, ty)| {
-                quote!((#root, <#ty as ::sysml_dsl::core_contracts::FieldNames>::RENAMED))
+                quote!((#root, &<#ty as ::sysml_dsl::core_contracts::FieldNames>::ALL))
             })
             .collect();
         let text = match roots.is_empty() {

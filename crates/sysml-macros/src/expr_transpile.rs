@@ -82,6 +82,10 @@ impl Translator<'_> {
         )
     }
 
+    fn in_guard(&self) -> bool {
+        matches!(self.ctx, ExprContext::TransitionGuard { .. })
+    }
+
     fn in_action(&self) -> bool {
         matches!(self.ctx, ExprContext::Action { .. })
     }
@@ -107,7 +111,7 @@ impl Translator<'_> {
             }
             // A cast says nothing in SysML: `numbers` refuses those that change the number.
             Expr::Cast(c) if self.in_code() => Ok((self.visit(&c.expr)?.0, quote!(#c))),
-            Expr::MethodCall(m) if self.in_code() => self.method(m),
+            Expr::MethodCall(m) if self.in_code() || self.in_guard() => self.method(m),
             other => refuse(
                 other,
                 "untranspilable Rust expression forbidden inside SysML model (semantic leakage prevented: move imperative logic to an external runner crate)",
@@ -373,15 +377,29 @@ impl Translator<'_> {
             Expr::Paren(p) if method != "value" => &*p.expr,
             e => e,
         };
-        let mut values = vec![self.visit(receiver)?.0];
+        let (first, first_rust) = self.visit(receiver)?;
+        let (mut values, mut args) = (vec![first], Vec::new());
         for a in &m.args {
-            values.push(self.visit(a)?.0);
+            let (of, how) = marked(a);
+            let (sysml, rust) = self.visit(of)?;
+            values.push(sysml);
+            args.push(in_unit(self.number(rust), how));
         }
+        let name = &m.method;
+        // In a guard the names are not those of the code around it.
+        let rust = match (self.in_code(), method.as_str()) {
+            (true, _) => quote!(#m),
+            (false, "value") => quote!(#first_rust.value()),
+            (false, _) => {
+                let number = self.number(first_rust);
+                quote!(#number.#name(#(#args),*))
+            }
+        };
         match (method.as_str(), values.len()) {
-            ("value", 1) => Ok((values.remove(0), quote!(#m))),
+            ("value", 1) => Ok((values.remove(0), rust)),
             ("min" | "max", 2) | ("abs" | "sqrt" | "floor" | "round", 1) => Ok((
                 format!("RealFunctions::{method}({})", values.join(", ")),
-                quote!(#m),
+                rust,
             )),
             _ => refuse(
                 m,

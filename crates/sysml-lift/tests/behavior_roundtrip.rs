@@ -302,6 +302,14 @@ package Oven {
         assign oven.warmUp := oven.warmUp + more;
     }
 
+    action def Coast {
+        inout oven : Oven;
+        in time : ISQ::DurationValue;
+        attribute lost = time * 0.5;
+        attribute left = oven.temperature - lost;
+        then assign oven.temperature := left;
+    }
+
     action def SwitchOff {
         inout oven : Oven;
         assign oven.power := 0;
@@ -350,7 +358,7 @@ package Oven {
                 in level = 1.0;
             }
         }
-        transition first idle accept s : Start if s.level > 0.0 do action regulate : Regulate {
+        transition first idle accept s : Start if RealFunctions::abs(s.level) > 0.0 do action regulate : Regulate {
             inout oven = target;
             in level = s.level;
         } then warmUp;
@@ -379,6 +387,8 @@ fn behavior_becomes_rust_and_comes_back() {
         "pub fn finish(oven: &mut Oven, speaker: &mut (impl Receives<Beep> + ?Sized)) {",
         "for i in 1..=3 {",
         "/// How much longer.",
+        "guard = event.level.abs() > 0.0",
+        "#[sysml::attr(ty = \"ISQ::DurationValue\")]\n        time: f64,",
         "speaker.send(Beep { volume: i as f64 * 0.5 });",
         "let full = crate::oven::limited(level, 1.0);",
         r#"oven.warm_up = oven.warm_up + Quantity::new(0.5, "s") - Quantity::new(extra * 2.0, "s");"#,

@@ -155,6 +155,18 @@ const FORMULAS: &[(&str, &str, &str, &str)] = &[
     ),
     ("calc", "rotor.value()", "rotor", "rotor.value()"),
     (
+        "guard of a part",
+        "(event.a - 1.0).abs() > subject.b.min(event.a)",
+        "RealFunctions::abs(payload.a - 1.0) > RealFunctions::min(target.b, payload.a)",
+        "(N(N((N(__sysml_event.a) - N(1.0))).abs()) > N(N(__sysml_subject.b).min(N(__sysml_event.a))))",
+    ),
+    (
+        "guard of a part",
+        "event.a.value() < 1.0",
+        "payload.a < 1.0",
+        "(N(__sysml_event.a.value()) < N(1.0))",
+    ),
+    (
         "calc",
         "(mass - rotor).value() * 2.0",
         "(mass - rotor) * 2.0",
@@ -284,7 +296,11 @@ const REFUSED: &[(&str, &str, &str)] = &[
         "other.mass",
         "guard root must be `event` or `subject` (found `other`)",
     ),
-    ("guard of a part", "event.a.abs()", "untranspilable"),
+    (
+        "guard of a part",
+        "event.a.sin()",
+        "no function for this method",
+    ),
     ("calc", "speed", "unknown variable `speed` in a"),
     ("calc", "speed.a", "unknown variable `speed` in #"),
     ("calc", "Mode::Boost", "qualified paths are not allowed"),

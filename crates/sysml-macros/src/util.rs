@@ -257,6 +257,23 @@ pub fn multiplicity(args: &KvArgs, rust: Option<Multiplicity>) -> Option<Multipl
         .or(rust)
 }
 
+/// The SysML type of a single value whose Rust type is `path`, which ends in `name`.
+fn value_type(ty: &Type, path: &Path, name: &str) -> RefName {
+    let quantity = crate::units_check::measure_unit(ty);
+    if let Some(name) = quantity.and_then(sysml_core::measures::quantity_type) {
+        return name.to_string().into();
+    }
+    match name {
+        "f64" | "f32" | "Quantity" => "Real".into(),
+        "i64" | "i32" | "i16" | "i8" | "isize" | "u64" | "u32" | "u16" | "u8" | "usize" => {
+            "Integer".into()
+        }
+        "bool" => "Boolean".into(),
+        "String" => "String".into(),
+        _ => RefName::of(path),
+    }
+}
+
 /// Inspect a Rust field type to extract `(sysml_type_name, is_conjugated, implicit_multiplicity)`.
 pub fn analyze_rust_type(ty: &Type) -> (RefName, bool, Option<Multiplicity>) {
     if let Type::Path(tp) = ty {
@@ -290,19 +307,7 @@ pub fn analyze_rust_type(ty: &Type) -> (RefName, bool, Option<Multiplicity>) {
                     }
                 }
             }
-            if ident == "Quantity" {
-                return ("Real".into(), false, None);
-            }
-            let mapped = match ident.as_str() {
-                "f64" | "f32" => "Real".into(),
-                "i64" | "i32" | "i16" | "i8" | "isize" | "u64" | "u32" | "u16" | "u8" | "usize" => {
-                    "Integer".into()
-                }
-                "bool" => "Boolean".into(),
-                "String" => "String".into(),
-                _ => RefName::of(&tp.path),
-            };
-            return (mapped, false, None);
+            return (value_type(ty, &tp.path, &ident), false, None);
         }
     }
     if let Type::Array(arr) = ty {
@@ -839,7 +844,7 @@ pub fn has_derive_default(attrs: &[Attribute]) -> bool {
 /// Whether the field says what it starts with: a value, an open value (NaN), or a quantity's unit.
 fn states_a_start(field: &syn::Field) -> syn::Result<bool> {
     let kv = crate::def::args_with_body(&field.attrs, "attr")?;
-    let given = ["value", "default"]
+    let given = ["value", "default", "expr"]
         .iter()
         .any(|k| kv.get_str(k).is_some() || kv.get_path(k).is_some());
     let open = kv.has_flag("evidence") || kv.get_str("tbd_value").is_some();
@@ -898,16 +903,19 @@ pub fn build_auto_default_impl(item: &mut syn::ItemStruct) -> syn::Result<TokenS
     })
 }
 
-/// What a field starts with in Rust: the value its attribute states, NaN when the value is open,
-/// else the type's own default.
+/// What a field starts with in Rust: the value its attribute states, NaN when the value is open or
+/// a formula over other attributes, else the type's own default.
 fn start_value(field: &syn::Field) -> syn::Result<TokenStream> {
     let kv = crate::def::args_with_body(&field.attrs, "attr")?;
-    let stated = kv.get_str("value").or_else(|| kv.get_str("default"));
+    let stated = ["value", "default", "expr"]
+        .iter()
+        .find_map(|k| kv.get_str(k));
     let unit = kv.get_str("unit").unwrap_or_default();
     let is_quantity = is_quantity_type(&field.ty);
-    if let Some(text) = stated {
-        let literal = stated_literal(&field.ty, text.trim(), &unit);
-        return Ok(literal.unwrap_or_else(|| quote!(::core::default::Default::default())));
+    if let Some(text) = &stated {
+        if let Some(literal) = stated_literal(&field.ty, text.trim(), &unit) {
+            return Ok(literal);
+        }
     }
     // `default = Mode::CutThrough`: that variant
     let variant = kv.get_path("value").or_else(|| kv.get_path("default"));
@@ -915,8 +923,8 @@ fn start_value(field: &syn::Field) -> syn::Result<TokenStream> {
         return Ok(quote!(#path));
     }
     // Unmeasured evidence and `tbd_value` parameters are NaN: every comparison is false, so
-    // `evaluate()` cannot pass until a real value is supplied.
-    let is_open = kv.has_flag("evidence") || kv.get_str("tbd_value").is_some();
+    // `evaluate()` cannot pass until a real value is supplied. So is a formula: 0 would be wrong.
+    let is_open = stated.is_some() || kv.has_flag("evidence") || kv.get_str("tbd_value").is_some();
     let quantity = quote!(::sysml_dsl::core_contracts::Quantity::new);
     Ok(match (is_quantity, is_open) {
         (true, true) => quote!(#quantity(f64::NAN, #unit)),
@@ -932,14 +940,17 @@ fn stated_literal(ty: &Type, text: &str, unit: &str) -> Option<TokenStream> {
         "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize",
     ];
     if is_quantity_type(ty) {
-        let number = text.parse::<f64>().ok()?;
+        let number = constant(text)?;
         return Some(quote!(::sysml_dsl::core_contracts::Quantity::new(#number, #unit)));
     }
     if is_one_of(ty, &["f64", "f32"]) {
-        return text.parse::<f64>().ok().map(|n| quote!(#n as _));
+        return constant(text).map(|n| quote!(#n as _));
     }
     if is_one_of(ty, &INTEGERS) {
-        return text.parse::<i64>().ok().map(|n| quote!(#n as _));
+        let whole = |n: &f64| n.fract() == 0.0 && n.abs() < 2f64.powi(53);
+        let computed = || constant(text).filter(whole).map(|n| n as i64);
+        let number = text.parse::<i64>().ok().or_else(computed);
+        return number.map(|n| quote!(#n as _));
     }
     if is_prim_ident(ty, "bool") {
         return text.parse::<bool>().ok().map(|b| quote!(#b));
@@ -949,6 +960,37 @@ fn stated_literal(ty: &Type, text: &str, unit: &str) -> Option<TokenStream> {
         return Some(quote!(::std::string::String::from(#text)));
     }
     is_str_ref(ty).then(|| quote!(#text))
+}
+
+/// The number of a formula with nothing but numbers in it: `2.0 * (3 + 1)`.
+fn constant(text: &str) -> Option<f64> {
+    fn number(e: &Expr) -> Option<f64> {
+        match e {
+            Expr::Lit(l) => match &l.lit {
+                Lit::Int(n) => n.base10_parse().ok(),
+                Lit::Float(n) => n.base10_parse().ok(),
+                _ => None,
+            },
+            Expr::Paren(p) => number(&p.expr),
+            Expr::Unary(u) if matches!(u.op, syn::UnOp::Neg(_)) => number(&u.expr).map(|n| -n),
+            Expr::Binary(b) => {
+                let (left, right) = (number(&b.left)?, number(&b.right)?);
+                match b.op {
+                    syn::BinOp::Add(_) => Some(left + right),
+                    syn::BinOp::Sub(_) => Some(left - right),
+                    syn::BinOp::Mul(_) => Some(left * right),
+                    syn::BinOp::Div(_) => Some(left / right),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    let computed = || syn::parse_str::<Expr>(text).ok().as_ref().and_then(number);
+    text.parse()
+        .ok()
+        .or_else(computed)
+        .filter(|n: &f64| n.is_finite())
 }
 
 fn is_one_of(ty: &Type, names: &[&str]) -> bool {

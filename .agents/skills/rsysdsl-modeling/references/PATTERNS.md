@@ -347,11 +347,13 @@ fn plant_shuts_down_on_overtemp() {
 ```
 
 **What a guard may contain** (the same expression is emitted as SysML and compiled as Rust):
-- operands: `event.<field>`, `subject.<field>`, numeric / `true` / `false` literals; numeric fields
+- operands: `event.<field>`, `subject.<field>`, a field of a part in it (`subject.limits.offset`), numeric / `true` / `false` literals; numeric fields
   are `f64` or `Quantity<f64>`, flags are plain `bool` fields (emitted as `Boolean`);
 - operators: `+ - * /`, unary `-`, `< <= > >= == !=`, `!` (-> `not`), `&&` (-> `and`), `||` (-> `or`),
   parentheses, and `if c { a } else { b }`;
-- not allowed: method or function calls, qualified paths (`Self::X`), `as` casts. Dimensions are checked: `event.temp_k > subject.max_power_w` is a compile error.
+- functions: `abs()`, `min(..)`, `max(..)`, `floor()`, `round()`, `sqrt()`, as in
+  `event.offset.abs() > subject.limits.offset`;
+- not allowed: calls of calcs or other functions, qualified paths (`Self::X`), `as` casts. Dimensions are checked: `event.temp_k > subject.max_power_w` is a compile error.
 
 **Field-less events** are fine for pure triggers (button presses, timeouts): declare
 `pub struct ResetPressed {}` with `#[sysml::item]` + `#[derive(Debug, Clone, Copy, Default)]`, use it as
@@ -1222,7 +1224,7 @@ mode.deadline_s(&kettle); // when the next `after` is due, for an event-driven s
 - **A state takes one `entry`, one `during` and one `exit`, a transition one `effect`.** When a state switches several parts, write one action that does it all (`start_washing(subject)`).
 - An action function `heat_water` is `HeatWater` in the model, so it cannot share the package with an action struct of that name. Name it after what it switches: `start_heating`, `open_valve`.
 - The time of an `after` is a plain `f64` with `unit = "s"`. On a `Quantity` field add `ty = "ISQ::DurationValue"`, or the strict audit refuses it (`A 'after' trigger argument must conform to ISQ::DurationValue`).
-- `Default::default()` of a part starts every attribute at the value the model states, and an open one (`tbd_value`) at NaN: a test sets those it needs before the run.
+- `Default::default()` of a part starts every attribute at the value the model states, and an open one (`tbd_value`) at NaN. So does a formula over other attributes (`expr = "dryMass + fuelMass"`), but a whole number at 0: Rust does not compute it. A test sets those it needs before the run.
 - `during` runs at each `advance`, so it must give the same result when run twice (set a value, do not add to it).
 - If `after` is due but its guard is false, the guard is asked again at each `advance`. Strict SysML would ask only once.
 - `rustc` rejects a missing state, an event of the wrong type, an action that is not modeled, a law of an unknown field, and `after` on a plain number in a unit other than `s`.

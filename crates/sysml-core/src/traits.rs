@@ -75,6 +75,29 @@ pub trait FieldNames {
     const RENAMED: &'static [(&'static str, &'static str)];
     /// The fields that are in a unit.
     const UNITS: &'static [UnitOfField];
+    /// The fields that are one part or port, whose own fields can be named too.
+    const PARTS: &'static [PartField];
+    const ALL: Fields = Fields {
+        renamed: Self::RENAMED,
+        units: Self::UNITS,
+        parts: Self::PARTS,
+    };
+}
+
+/// What [`FieldNames`] says of one type, to look up a path such as `servo.settings.kp`.
+pub struct Fields {
+    pub renamed: &'static [(&'static str, &'static str)],
+    pub units: &'static [UnitOfField],
+    pub parts: &'static [PartField],
+}
+
+/// A field that holds a part or a port.
+pub struct PartField {
+    /// Its name in Rust, the SysML name that follows from it, and the real one.
+    pub field: &'static str,
+    pub written: &'static str,
+    pub sysml: &'static str,
+    pub fields: &'static Fields,
 }
 
 /// A field that has a unit in the model.
@@ -86,9 +109,26 @@ pub struct UnitOfField {
     pub is_quantity: bool,
 }
 
-/// The unit of `field`, or `""`.
+/// The unit of the field at `path`, or `""`.
 #[doc(hidden)]
-pub const fn unit_of(units: &[UnitOfField], field: &str) -> &'static str {
+pub const fn unit_at(mut of: &Fields, path: &[&str]) -> &'static str {
+    let mut at = 0;
+    while at + 1 < path.len() {
+        let mut i = 0;
+        while i < of.parts.len() && !const_str_eq(of.parts[i].field, path[at]) {
+            i += 1;
+        }
+        if i == of.parts.len() {
+            return "";
+        }
+        of = of.parts[i].fields;
+        at += 1;
+    }
+    unit_of(of.units, path[at])
+}
+
+/// The unit of `field`, or `""`.
+const fn unit_of(units: &[UnitOfField], field: &str) -> &'static str {
     let mut i = 0;
     while i < units.len() {
         if const_str_eq(units[i].field, field) {

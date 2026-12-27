@@ -436,6 +436,6 @@ pub fn expand(attr: PlAttr, args: TokenStream, mut item: ItemStruct) -> syn::Res
         aliases,
         extra: quote!(#(#extra)*),
     };
-    let part_args = quote!(#(#passthrough),*);
-    crate::part::expand_part_with(part_args, item, Some(ctx))
+    let part = crate::part::expand_part_with(quote!(#(#passthrough),*), item.clone(), Some(ctx))?;
+    crate::field_names::with_names(&item, false, part)
 }
