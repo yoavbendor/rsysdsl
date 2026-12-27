@@ -9,6 +9,7 @@
 //! | What depends on this requirement? | [`blast_radius`], [`codependence`], [`reconcile`] |
 //! | How is the model layered? | [`product_line`], [`product_rules`], [`layer_proposal`], [`refactor`] |
 
+pub mod advice;
 pub mod audit;
 pub mod blast_radius;
 pub mod budget;
@@ -21,6 +22,7 @@ pub mod ir_validate;
 pub mod layer_proposal;
 pub mod lint;
 mod logic_lines;
+pub mod model_checks;
 pub mod product_line;
 pub mod product_rules;
 pub mod reconcile;

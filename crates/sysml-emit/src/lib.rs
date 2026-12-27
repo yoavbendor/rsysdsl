@@ -2,6 +2,7 @@
 
 mod attributes;
 mod behavior;
+pub mod checks;
 pub mod emit;
 pub mod emit_cli;
 mod metadata;

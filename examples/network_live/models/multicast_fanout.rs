@@ -57,3 +57,5 @@ pub fn multicast_fanout() -> Network {
     net.sim.warmup_s = Seconds(0.0);
     net
 }
+
+sysml_net::sysml_checks!(multicast_fanout);

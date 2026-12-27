@@ -34,3 +34,4 @@ sysml-net ptp_time_ns           # a node's time in a gPTP domain
 sysml-net from_external         # a frame from outside as a packet
 sysml-net payload_buf           # proves that copies of a packet share one buffer
 sysml-net udp_datagram          # the bytes of a datagram, to compare with those on the wire
+sysml-net expect_no_errors  # the macro sysml_checks! calls it in the crate of a network

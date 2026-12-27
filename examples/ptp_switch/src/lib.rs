@@ -478,29 +478,12 @@ pub fn build_model() -> Model {
     Model::new(packages)
 }
 
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::ptp_switch_model::*;
     use super::*;
-    use sysml_analyze::validate_sysml_source_with_stdlib;
-    use sysml_emit::emit_model;
-
-    #[test]
-    fn ptp_switch_validates_zero_errors_zero_warnings_against_omg_stdlib() {
-        let model = build_model();
-        let text = emit_model(&model);
-        let report = validate_sysml_source_with_stdlib("ptp_switch.sysml", &text, None);
-        assert!(
-            report.valid,
-            "OMG stdlib validation errors:\n{:#?}\n\nEmitted SysML:\n{}",
-            report, text
-        );
-        assert_eq!(
-            report.warning_count, 0,
-            "OMG stdlib warnings:\n{:#?}\n\nEmitted SysML:\n{}",
-            report.warnings, text
-        );
-    }
 
     #[test]
     fn the_servo_follows_the_grandmaster_only_as_slave() {

@@ -1,6 +1,5 @@
-//! Emit this model to `.sysml`: `emit [-o <out.sysml>] [--omit-std] [--std-out <std.sysml>]`.
-//! `--omit-std` leaves the sysml-std library packages out of the file (`rsysdsl` loads them).
+//! Writes the model as SysML (`rsysdsl check` runs it). Nothing to edit here.
 
 fn main() -> std::process::ExitCode {
-    sysml_emit::emit_cli::main(&ptp_switch::build_model())
+    ptp_switch::emit_sysml()
 }

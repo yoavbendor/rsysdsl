@@ -11,3 +11,6 @@ description = "Pure 100% declarative 5-layer Apollo 11 SysML v2 model in strict 
 sysml-dsl = { workspace = true }
 sysml-ir = { workspace = true }
 sysml-emit = { workspace = true }
+
+[dev-dependencies]
+sysml-analyze = { workspace = true }

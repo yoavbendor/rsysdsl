@@ -169,3 +169,5 @@ pub fn managed_switch() -> Network {
     net.sim.duration_s = Seconds(6.0);
     net
 }
+
+sysml_net::sysml_checks!(managed_switch);

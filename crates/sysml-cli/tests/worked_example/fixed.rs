@@ -54,3 +54,6 @@ sysml_net::network! {
         net.sim.warmup_s = ms(200.0);
     }
 }
+
+// Checks this network in `cargo test` and lets `src/bin/emit.rs` write it. Every network needs it.
+sysml_net::sysml_checks!(network);

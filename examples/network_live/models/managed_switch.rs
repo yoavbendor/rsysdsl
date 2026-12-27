@@ -106,3 +106,5 @@ fn traffic_and_time(net: &mut Network) {
     net.sim.duration_s = Seconds(10.0);
     net.sim.warmup_s = Seconds(1.0);
 }
+
+sysml_net::sysml_checks!(managed_switch);

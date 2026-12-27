@@ -359,3 +359,10 @@ pub fn build_stage2_model() -> Model {
     pkgs.push(aeb_enriched::sysml_package());
     Model::new(pkgs)
 }
+
+sysml_emit::sysml_checks!(
+    mod stage1 = build_stage1_model,
+    allow("W001", "BrakeActuator", "this first stage has no allocation yet"),
+    allow("W001", "BrakeSafetyMonitor", "this first stage has no allocation yet"),
+);
+sysml_emit::sysml_checks!(mod stage2 = build_stage2_model);

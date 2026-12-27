@@ -437,48 +437,18 @@ pub fn build_model() -> Model {
     Model::new(pkgs)
 }
 
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use earth_water_cycle_model::*;
-    use sysml_analyze::{audit_model_with_stdlib, lint_model};
-    use sysml_emit::emit_model;
+    use sysml_analyze::lint_model;
 
     #[test]
-    fn earth_water_cycle_audits_zero_errors_zero_warnings_zero_orphans() {
-        let model = build_model();
-        let sysml = emit_model(&model);
-        let audit = audit_model_with_stdlib("earth_water_cycle", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert!(
-            audit.ok,
-            "earth_water_cycle audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-        assert_eq!(
-            audit.validation_errors, 0,
-            "validation errors: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-        assert_eq!(
-            audit.validation_warnings, 0,
-            "validation warnings: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-        assert!(
-            audit.orphan_requirements.is_empty(),
-            "orphan requirements: {:?}",
-            audit.orphan_requirements
-        );
-    }
-
-    #[test]
-    fn earth_water_cycle_lints_clean() {
-        let model = build_model();
-        let lint = lint_model("earth_water_cycle", &model);
-        assert!(lint.clean, "earth_water_cycle lint failed: {lint:#?}");
-        assert_eq!(
-            lint.summary.info_count, 0,
-            "earth_water_cycle lint infos: {:#?}",
-            lint.findings
-        );
+    fn lint_has_not_even_a_note() {
+        let lint = lint_model("earth_water_cycle", &build_model());
+        assert_eq!(lint.summary.info_count, 0, "{:#?}", lint.findings);
     }
 
     #[test]

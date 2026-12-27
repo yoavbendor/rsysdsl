@@ -389,40 +389,18 @@ pub fn build_model() -> Model {
     Model::new(pkgs)
 }
 
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use solar_system_model::*;
-    use sysml_analyze::{audit_model_with_stdlib, lint_model};
-    use sysml_emit::emit_model;
+    use sysml_analyze::audit_model_with_stdlib;
 
     #[test]
-    fn solar_system_audits_zero_errors_zero_warnings_zero_orphans() {
-        let model = build_model();
-        let sysml = emit_model(&model);
-        let audit = audit_model_with_stdlib("solar-system", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert!(
-            audit.validation_ok,
-            "OMG stdlib validation failed: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-        assert_eq!(
-            audit.validation_warnings, 0,
-            "OMG stdlib warnings: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-        assert!(
-            audit.findings.is_empty(),
-            "audit findings not empty: {:#?}\n--- SYSML ---\n{sysml}",
-            audit.findings
-        );
-        assert!(audit.ok);
-    }
-
-    #[test]
-    fn solar_system_lints_clean() {
-        let model = build_model();
-        let lint = lint_model("solar-system", &model);
-        assert!(lint.clean, "solar-system lint failed: {:#?}", lint.findings);
+    fn the_audit_has_not_even_a_note() {
+        let audit = audit_model_with_stdlib("solar-system", &build_model(), None, None, true);
+        assert!(audit.findings.is_empty(), "{:#?}", audit.findings);
     }
 
     #[test]

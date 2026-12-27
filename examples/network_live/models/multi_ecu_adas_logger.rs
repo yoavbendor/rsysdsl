@@ -668,3 +668,5 @@ pub fn model() -> Network {
     net.sim.trace_level = TraceLevel::Events;
     net
 }
+
+sysml_net::sysml_checks!(model);

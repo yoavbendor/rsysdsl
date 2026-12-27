@@ -1,6 +1,5 @@
-//! Prints the network as SysML: `cargo run -q --bin emit > {{SNAKE}}.sysml`.
+//! Writes the model as SysML (`rsysdsl check` runs it). Nothing to edit here.
 
-fn main() {
-    let sysml = {{SNAKE}}::network().to_sysml();
-    print!("{}", sysml.expect("the network has a SysML form"));
+fn main() -> std::process::ExitCode {
+    {{SNAKE}}::emit_sysml()
 }

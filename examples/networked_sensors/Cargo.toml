@@ -8,8 +8,12 @@ repository.workspace = true
 description = "Networked sensors (gPTP + TSN on switched Ethernet): Baseline8 model and its discrete-event simulation on sysml-sim"
 
 [dependencies]
+sysml-emit = { workspace = true }
 sysml-ir = { workspace = true }
 sysml-lift = { workspace = true }
 sysml-net = { workspace = true }
 sysml-sim = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+sysml-analyze = { workspace = true }

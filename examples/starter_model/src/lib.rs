@@ -143,25 +143,18 @@ pub fn build_model() -> Model {
     Model::new(vec![starter_architecture::sysml_package()])
 }
 
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_analyze::audit_model_with_stdlib;
     use sysml_emit::emit_model;
 
     #[test]
-    fn starter_model_emits_and_audits_zero_errors_zero_warnings() {
-        let model = build_model();
-        let sysml = emit_model(&model);
+    fn the_sensor_is_connected_to_the_controller() {
+        let sysml = emit_model(&build_model());
         assert!(sysml.contains("package StarterArchitecture"));
         assert!(sysml.contains("interface sensorToController : SensorBus connect sensor.telemetryOut to controller.telemetryIn;"));
-
-        let audit = audit_model_with_stdlib("starter_model", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert!(
-            audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
-            "starter_model audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
     }
 
     #[test]

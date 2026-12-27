@@ -238,11 +238,7 @@ pub fn generate_rust_dsl_with_drops(
         emit_model_fn(model, &mut out);
     }
     if opts.emit_main_emitter {
-        out.push_str(
-            "\nfn main() {\n    \
-             let text = ::sysml_emit::emit_model(&sysml_model());\n    \
-             print!(\"{text}\");\n}\n",
-        );
+        out.push_str("\nfn main() -> ::std::process::ExitCode {\n    emit_sysml()\n}\n");
     }
     (out, dropped)
 }
@@ -273,7 +269,7 @@ fn emit_external_stubs(stubs: &BTreeMap<String, DefCategory>, out: &mut String) 
     out.push_str("}\n\n");
 }
 
-/// `sysml_model()`, which puts the packages together again.
+/// `sysml_model()`, which puts the packages together again, and the line that checks it.
 fn emit_model_fn(model: &Model, out: &mut String) {
     let _ = writeln!(
         out,
@@ -288,7 +284,7 @@ fn emit_model_fn(model: &Model, out: &mut String) {
         };
         let _ = writeln!(out, "        {function}(),");
     }
-    out.push_str("    ])\n}\n");
+    out.push_str("    ])\n}\n\n::sysml_emit::sysml_checks!(sysml_model);\n");
 }
 
 /// `#[sysml::comment(...)]`

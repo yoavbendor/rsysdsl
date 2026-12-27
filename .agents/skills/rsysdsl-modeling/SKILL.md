@@ -52,7 +52,7 @@ Use this skill to incrementally build and validate **System as Code** models in 
 - [ ] Every Visio arrow has a `#[sysml::item]` payload, `#[sysml::port]` (`out_item`/`in_item` or `symmetric`), and `#[sysml::interface]`.
 - [ ] One top-level assembly `#[sysml::part]` composes all boxes as `#[sysml::part]` fields and wires every arrow with `#[sysml::connect(...)]`.
 - [ ] Only import `ScalarValues::*` / `SI::*` / `ISQ::*` / `ModelingMetadata::*` in packages that use them.
-- [ ] Passes `cargo test` + `cargo run -q --bin emit-<kebab> -- -o target/<snake>.sysml --omit-std` + `rsysdsl audit --files target/<snake>.sysml --stdlib --strict` (TBDs are expected in the skeleton).
+- [ ] Passes `rsysdsl check` (writes `target/<snake>.sysml`, audits and lints it) and `cargo test` (TBDs are expected in the skeleton).
 
 ### Phase 2: Spec Corpus -> Requirements & Provenance
 - [ ] **Model ALL source requirements** (never skip requirements or leave a part-only model with 0 requirements). Each requirement has a stable, unique `id = "REQ-..."`, concise `///` doc, and `#[sysml::rationale("Source: <doc> §<sec>")]`.

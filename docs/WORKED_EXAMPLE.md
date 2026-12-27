@@ -67,6 +67,9 @@ sysml_net::network! {
         net.sim.warmup_s = ms(200.0);
     }
 }
+
+// Checks this network in `cargo test` and lets `src/bin/emit.rs` write it. Every network needs it.
+sysml_net::sysml_checks!(network);
 ```
 
 The requirement is in `satisfy`: `front_video` has to meet its `deadline_s`, with nothing lost. The
@@ -117,6 +120,9 @@ first report
 ```
 
 Without `--once` it stays and does this again after every save.
+
+The last line of the model, `sysml_checks!`, makes `cargo test` check the network too: that its SysML
+is valid, and that no address, loop or buffer is wrong. It finds the mistake of the next step.
 
 ## 4. The change that breaks it
 

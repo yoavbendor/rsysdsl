@@ -109,7 +109,7 @@ PACKAGE_FILES = ("types.rs", "requirements.rs", "subsystems.rs", "context.rs")
 
 V3_RULES = (
     "\n\n### Workflow (loop v3): skeleton first, then fill\n"
-    "The crate is split: one file per package, @FILES@. `src/lib.rs` (`build_model` + tests) is fixed; never write it. Each package file holds "
+    "The crate is split: one file per package, @FILES@. `src/lib.rs` (`build_model` + `sysml_checks!`) is fixed; never write it. Each package file holds "
     "the whole `#[sysml::package(..., require_source)] pub mod ... { ... }` block, doc comment included.\n"
     "1. **Research** with `run_docmem` until you know the parts, the instances named in the goal, and the stated limits.\n"
     "2. **Skeleton phase.** Write all four files with the real architecture: abstract bases, `specializes`, part "

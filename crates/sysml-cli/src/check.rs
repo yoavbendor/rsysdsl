@@ -2,15 +2,19 @@
 //! designed to minimize cognitive load for small LLMs and human engineers.
 
 use serde::Serialize;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
-use sysml_analyze::review::audit_rule_fix;
+use sysml_analyze::advice::audit_fix;
+use sysml_analyze::model_checks::{lint_problems, unused_allowances};
 use sysml_analyze::{
-    audit_units_with_lib, discover_omg_stdlib, lint_model, AuditFinding, Severity,
+    audit_units_with_lib, discover_omg_stdlib, lint_model, AuditFinding, LintFinding, LintReport,
+    Severity,
 };
+use sysml_emit::checks::Allowed;
 use sysml_lift::lift_sysml_units;
+
+mod model_crate;
+use model_crate::ModelCrate;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckDiagnostic {
@@ -93,33 +97,6 @@ pub fn suggest_rustc_fix(message: &str, rendered: &str) -> String {
         .into()
 }
 
-/// Discover the emit binary name and package name from a crate's `Cargo.toml`.
-pub fn parse_cargo_emit_info(cargo_toml: &str) -> (String, Option<String>) {
-    let mut pkg_name = String::from("model");
-    let mut emit_bin: Option<String> = None;
-    let mut section = "";
-    for raw in cargo_toml.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') {
-            section = line;
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("name") {
-            if let Some(val) = rest.trim_start().strip_prefix('=') {
-                let val = val.trim().trim_matches('"').trim_matches('\'');
-                if section == "[package]" {
-                    pkg_name = val.to_string();
-                } else if section == "[[bin]]"
-                    && (val == "emit" || val.starts_with("emit-") || val.starts_with("emit_"))
-                {
-                    emit_bin = Some(val.to_string());
-                }
-            }
-        }
-    }
-    (pkg_name, emit_bin)
-}
-
 /// Run the full `cargo check -> emit -> audit -> lint` pipeline on a model crate directory.
 pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, String> {
     let model = ModelCrate::open(crate_dir)?;
@@ -159,9 +136,10 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     if !skip_lint {
         let lint = lint_model(model.name.replace('-', "_"), &lifted);
         report.stage_reached = "lint".into();
-        let shown = lint.findings.iter().filter(|f| asks_the_modeler(f));
-        report.diagnostics.extend(shown.map(of_lint));
-        if !lint.clean {
+        let allowed = model.allowed(emitter);
+        let shown = shown_of_lint(&lint, &allowed);
+        report.diagnostics.extend(shown);
+        if !lint_problems(&lint, &allowed).is_empty() {
             return Ok(report);
         }
     }
@@ -172,6 +150,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     let unreachable: Vec<_> = machines.iter().flat_map(unreachable_states).collect();
     report.ok = unreachable.is_empty();
     report.diagnostics.extend(unreachable);
+    report.diagnostics.extend(model.missing_line());
     Ok(report)
 }
 
@@ -188,118 +167,6 @@ impl CheckDiagnostic {
     }
 }
 
-/// The crate of a model.
-struct ModelCrate {
-    dir: PathBuf,
-    name: String,
-    /// The program in it that writes the SysML.
-    emitter: Option<String>,
-}
-
-impl ModelCrate {
-    fn open(dir: &Path) -> Result<Self, String> {
-        let path = fs::canonicalize(dir);
-        let dir = path.map_err(|e| format!("cannot access '{}': {e}", dir.display()))?;
-        let manifest = dir.join("Cargo.toml");
-        if !manifest.is_file() {
-            return Err(format!(
-                "no Cargo.toml found in '{}' (pass the model crate directory, e.g. `rsysdsl check ~/my_sys/my_model`)",
-                dir.display()
-            ));
-        }
-        let text = fs::read_to_string(&manifest);
-        let text = text.map_err(|e| format!("failed to read '{}': {e}", manifest.display()))?;
-        let (name, declared) = parse_cargo_emit_info(&text);
-        let has_usual = dir.join("src/bin/emit.rs").is_file();
-        let emitter = declared.or_else(|| has_usual.then(|| "emit".to_string()));
-        Ok(Self { dir, name, emitter })
-    }
-
-    fn cargo(&self, command: &[&str]) -> Command {
-        let mut cargo = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
-        cargo.args(command).arg("--manifest-path");
-        cargo.arg(self.dir.join("Cargo.toml"));
-        cargo
-    }
-
-    /// Compiles the model. Returns what is wrong with it.
-    fn compile(&self) -> Result<Vec<CheckDiagnostic>, String> {
-        let mut cargo = self.cargo(&["check"]);
-        cargo.args(["--message-format=json", "--color=never"]);
-        let run = cargo.output();
-        let run = run.map_err(|e| format!("failed to invoke cargo check: {e}"))?;
-        if run.status.success() {
-            return Ok(Vec::new());
-        }
-        let messages = String::from_utf8_lossy(&run.stdout);
-        let mut out: Vec<_> = messages.lines().filter_map(compiler_error).collect();
-        if out.is_empty() {
-            let text = String::from_utf8_lossy(&run.stderr);
-            let message = match text.trim() {
-                "" => "cargo check failed",
-                text => text,
-            };
-            let fix = "fix: run `cargo check` inside the crate directory to inspect build setup.";
-            let severity = Severity::Error;
-            out.push(CheckDiagnostic::new(
-                "rustc",
-                severity,
-                message.into(),
-                fix.into(),
-            ));
-        }
-        Ok(out)
-    }
-
-    fn text_file(&self) -> PathBuf {
-        let name = self.name.replace('-', "_");
-        self.dir.join("target").join(format!("{name}.sysml"))
-    }
-
-    /// Lets the model write itself to `file`. Returns what went wrong, if anything did.
-    fn emit(&self, emitter: &str, file: &Path) -> Result<Option<CheckDiagnostic>, String> {
-        if let Some(parent) = file.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let mut cargo = self.cargo(&["run", "-q"]);
-        cargo.args(["--bin", emitter, "--", "-o"]);
-        let run = cargo.arg(file).arg("--omit-std").output();
-        let run = run.map_err(|e| format!("failed to invoke emit binary `{emitter}`: {e}"))?;
-        if run.status.success() {
-            return Ok(None);
-        }
-        let message = String::from_utf8_lossy(&run.stderr).trim().to_string();
-        let fix =
-            format!("fix: verify `{emitter}` builds and writes valid SysML via build_model().");
-        Ok(Some(CheckDiagnostic {
-            file: Some("src/bin/emit.rs".into()),
-            ..CheckDiagnostic::new("emit", Severity::Error, message, fix)
-        }))
-    }
-}
-
-/// The error in a line of the JSON that cargo writes.
-fn compiler_error(line: &str) -> Option<CheckDiagnostic> {
-    let line: serde_json::Value = serde_json::from_str(line).ok()?;
-    let error = &line["message"];
-    if line["reason"] != "compiler-message" || error["level"] != "error" {
-        return None;
-    }
-    let message = error["message"].as_str().unwrap_or("compiler error");
-    if message.starts_with("aborting due to") || message.starts_with("could not compile") {
-        return None;
-    }
-    let spans = error["spans"].as_array().map_or(&[][..], Vec::as_slice);
-    let primary = spans.iter().find(|s| s["is_primary"] == true);
-    let at = primary.or(spans.first());
-    let fix = suggest_rustc_fix(message, error["rendered"].as_str().unwrap_or(""));
-    Some(CheckDiagnostic {
-        file: at.and_then(|s| Some(s["file_name"].as_str()?.to_string())),
-        line: at.and_then(|s| Some(s["line_start"].as_u64()? as u32)),
-        ..CheckDiagnostic::new("rustc", Severity::Error, message.into(), fix)
-    })
-}
-
 fn of_audit(f: &AuditFinding) -> CheckDiagnostic {
     let message = format!("[{}] {}: {}", f.rule, f.element, f.message);
     CheckDiagnostic::new(
@@ -311,11 +178,27 @@ fn of_audit(f: &AuditFinding) -> CheckDiagnostic {
 }
 
 /// Lint findings that `check` shows: the warnings, and the one note that is about a wrong run, not about style.
-fn asks_the_modeler(f: &sysml_analyze::LintFinding) -> bool {
+fn asks_the_modeler(f: &LintFinding) -> bool {
     f.severity != Severity::Info || f.code == "skipped_steps"
 }
 
-fn of_lint(f: &sysml_analyze::LintFinding) -> CheckDiagnostic {
+/// What lint has to say to the modeler, without the warnings that the model allows with a reason.
+fn shown_of_lint(lint: &LintReport, allowed: &[Allowed<'_>]) -> Vec<CheckDiagnostic> {
+    let is_allowed = |f: &LintFinding| {
+        let names_it = |a: &Allowed| a.rule == f.code && a.element == f.element;
+        f.severity == Severity::Warning && allowed.iter().any(names_it)
+    };
+    let notes = lint.findings.iter().filter(|f| !is_allowed(f));
+    let mut out: Vec<_> = notes.filter(|f| asks_the_modeler(f)).map(of_lint).collect();
+    out.extend(
+        unused_allowances(lint, allowed).into_iter().map(|p| {
+            CheckDiagnostic::new("lint", Severity::Error, p.what, format!("fix: {}", p.fix))
+        }),
+    );
+    out
+}
+
+fn of_lint(f: &LintFinding) -> CheckDiagnostic {
     let message = format!("[{}] {}: {}", f.code, f.element, f.message);
     CheckDiagnostic::new(
         "lint",
@@ -363,6 +246,9 @@ pub fn render_check_markdown(report: &CheckReport) -> String {
         );
         if let Some(line) = readiness_line {
             out.push_str(&line);
+        }
+        for d in report.diagnostics.iter().filter(|d| d.stage == "checks") {
+            out.push_str(&format!("[{}] {}\n   {}\n", d.severity, d.message, d.fix));
         }
         return out;
     }
@@ -442,121 +328,11 @@ mod tests {
         )
         .contains("EXACTLY two #[sysml::end]"));
     }
-
-    #[test]
-    fn parses_emit_bin_name_from_cargo_toml() {
-        let toml = r#"
-[package]
-name = "solar-pump"
-
-[[bin]]
-name = "emit-solar-pump"
-path = "src/bin/emit.rs"
-"#;
-        let (pkg, bin) = parse_cargo_emit_info(toml);
-        assert_eq!(pkg, "solar-pump");
-        assert_eq!(bin.as_deref(), Some("emit-solar-pump"));
-    }
-}
-
-/// What to do about one finding of the audit.
-fn audit_fix(f: &AuditFinding) -> String {
-    // The element is `<id> (<name>)`.
-    let requirement = f.element.trim_end_matches(')').split_once(" (");
-    if let ("orphan-requirement", Some((id, name))) = (f.rule.as_str(), requirement) {
-        return format!(
-            "add `#[sysml::satisfy(req = {name}, id = \"{id}\")]` on the realizing #[sysml::part]."
-        );
-    }
-    if let Some((_, fix)) = audit_rule_fix(&f.rule) {
-        return fix.to_string();
-    }
-    let hint = snake_redefines_hint(&f.message)
-        .or_else(|| redefines_type_hint(&f.message))
-        .or_else(|| taken_name_hint(&f.message));
-    hint.unwrap_or_else(|| match f.severity {
-        Severity::Error => "check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into(),
-        _ => "resolve OMG stdlib warning (use `#[sysml::port(redefines)]` when reusing inherited ports).".into(),
-    })
-}
-
-/// `redefines = "hull_thickness"` passes the compile-time ancestor check (which accepts both the
-/// Rust and the SysML field name) but is emitted verbatim, so the strict audit reports an
-/// unresolved reference. Point at the emitted camelCase name instead of imports.
-fn snake_redefines_hint(message: &str) -> Option<String> {
-    let rest = message.split("unresolved reference `").nth(1)?;
-    let name = rest.split('`').next()?;
-    if !name.contains('_') || name.contains("::") || name.contains('.') {
-        return None;
-    }
-    let mut camel = String::new();
-    let mut up = false;
-    for ch in name.chars() {
-        if ch == '_' {
-            up = !camel.is_empty();
-        } else if up {
-            camel.extend(ch.to_uppercase());
-            up = false;
-        } else {
-            camel.push(ch);
-        }
-    }
-    Some(format!(
-        "`{name}` looks like a Rust field name; if it is a `redefines = \"...\"` target, use the emitted SysML name `redefines = \"{camel}\"` (inherited features are emitted in camelCase)."
-    ))
-}
-
-/// Hint for "feature redefines `x` but none of its declared types conform to the target's type `T`":
-/// the new type must specialize the old one.
-fn redefines_type_hint(message: &str) -> Option<String> {
-    let rest = message
-        .split("none of its declared types conform to the target's type `")
-        .nth(1)?;
-    let target = rest.split('`').next()?;
-    let feature = message
-        .split("redefines `")
-        .nth(1)
-        .and_then(|r| r.split('`').next())
-        .unwrap_or("it");
-    Some(format!(
-        "a redefinition of `{feature}` must keep its type or narrow it: make the new type specialize `{target}` \
-         (`#[sysml::specializes({target})]`, or `#[sysml::module(variant_of = {target})]` in a product line), or type \
-         the original usage by an abstract base both specialize; otherwise declare a new usage instead of redefining."
-    ))
-}
-
-/// Hint for a name that the element inherits from the SysML library, such as a state called `Done`.
-fn taken_name_hint(message: &str) -> Option<String> {
-    let (before, after) = message.split_once("` duplicates the inherited member name from `")?;
-    let name = before.rsplit('`').next()?;
-    let owner = after.split('`').next()?;
-    let example = match name {
-        "done" => " (`Finished`)",
-        "start" => " (`Starting`)",
-        _ => "",
-    };
-    Some(format!(
-        "`{name}` is taken: every element of this kind already has a `{name}` from the SysML library's `{owner}`. Give yours another name{example}."
-    ))
 }
 
 #[cfg(test)]
-mod advice_tests {
-    use super::{asks_the_modeler, audit_fix, redefines_type_hint, AuditFinding, Severity};
-
-    #[test]
-    fn a_state_named_done_is_told_to_take_another_name() {
-        let fix = audit_fix(&AuditFinding {
-            rule: "openmbee:strict-warning:semantics".into(),
-            severity: Severity::Error,
-            element: "m.sysml:5:15".into(),
-            message: "`done` duplicates the inherited member name from `StateAction` — redefine it (`:>>`) or rename it [validateNamespaceDistinguishibility]".into(),
-        });
-        assert!(
-            fix.contains("`done` is taken") && fix.contains("`Finished`"),
-            "{fix}"
-        );
-    }
+mod shown_tests {
+    use super::{asks_the_modeler, Severity};
 
     #[test]
     fn check_shows_warnings_and_skipped_steps_but_no_other_notes() {
@@ -573,41 +349,5 @@ mod advice_tests {
         assert!(shown(Severity::Warning, "unreachable_state"));
         assert!(shown(Severity::Info, "skipped_steps"));
         assert!(!shown(Severity::Info, "dead_end_state"));
-    }
-
-    #[test]
-    fn a_missing_satisfy_can_be_copied_from_the_advice() {
-        let fix = audit_fix(&AuditFinding {
-            rule: "orphan-requirement".into(),
-            severity: Severity::Error,
-            element: "SYS-REQ-001 (MaxMass)".into(),
-            message: String::new(),
-        });
-        let line = "`#[sysml::satisfy(req = MaxMass, id = \"SYS-REQ-001\")]`";
-        assert!(fix.contains(line), "{fix}");
-    }
-
-    #[test]
-    fn names_the_target_type() {
-        let m = "file.sysml:105:44: feature redefines `processor` but none of its declared types conform to the target's type `Stm32Processor`";
-        let h = redefines_type_hint(m).unwrap();
-        assert!(
-            h.contains("specialize `Stm32Processor`") && h.contains("`processor`"),
-            "{h}"
-        );
-        assert!(redefines_type_hint("unresolved reference `x`").is_none());
-    }
-}
-
-#[cfg(test)]
-mod snake_redefines_hint_tests {
-    use super::snake_redefines_hint;
-
-    #[test]
-    fn suggests_camel_case_for_snake_reference() {
-        let hint = snake_redefines_hint("[openmbee:strict-warning:model_ref] x.sysml:211:23: unresolved reference `hull_thickness`").unwrap();
-        assert!(hint.contains("redefines = \"hullThickness\""), "{hint}");
-        assert!(snake_redefines_hint("unresolved reference `Mass`").is_none());
-        assert!(snake_redefines_hint("unresolved reference `SI::kg`").is_none());
     }
 }

@@ -339,46 +339,9 @@ pub const PRODUCT_LINE_LAYERS: [(&str, &str); 4] = [
     ("products", "Products"),
 ];
 
-/// Tests for a split crate: generic (audit + lint + TBD ledger), so they keep passing once
-/// the placeholders are replaced by the real model.
-const SPLIT_TESTS: &str = r#"#[cfg(test)]
-mod tests {
-    use super::*;
-    use sysml_analyze::{audit_model_with_stdlib, lint_model};
-    use sysml_emit::emit_model;
-
-    #[test]
-    fn model_emits_and_audits_zero_errors_zero_warnings() {
-        let model = build_model();
-        let sysml = emit_model(&model);
-        assert!(sysml.contains("package {{PASCAL}}Context"));
-
-        let audit = audit_model_with_stdlib("{{SNAKE}}", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert!(
-            audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
-            "{{SNAKE}} audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-    }
-
-    #[test]
-    fn model_is_lint_clean() {
-        let report = lint_model("{{SNAKE}}", &build_model());
-        assert!(report.clean, "lint findings: {:#?}", report.findings);
-    }
-
-    #[test]
-    fn every_tbd_has_a_reason() {
-        for t in sysml_analyze::collect_tbd_ledger(&build_model()) {
-            assert!(!t.reason.trim().is_empty(), "TBD without a reason: {t:#?}");
-        }
-    }
-}
-"#;
-
 /// Cut each `#[sysml::package]` module (with the doc comment above it) out of the rendered
 /// single-file `lib.rs` into its own file, leave `include!("<module>.rs");` in its place, and
-/// swap the placeholder-specific tests for [`SPLIT_TESTS`]. Every package gets
+/// drop the tests of the placeholders. Every package gets
 /// `require_source`, so a valued attribute without a `/// Source:` line is a compile error.
 pub fn split_lib(
     lib: &str,
@@ -450,11 +413,8 @@ pub fn split_lib_layers(
             .find("#[cfg(test)]")
             .ok_or("scaffold template has no tests module")?;
         out.truncate(tests_at);
-        out.push_str(
-            &SPLIT_TESTS
-                .replace("{{PASCAL}}", &names.pascal)
-                .replace("{{SNAKE}}", &names.snake),
-        );
+        out.truncate(out.trim_end().len());
+        out.push('\n');
     }
     let listed = layers
         .iter()
@@ -521,7 +481,7 @@ pub fn scaffold_network(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldRepo
     let names = derive_names(name)?;
     let root = checkout()?;
     let target = user_dir(&names, dir, &root)?;
-    let sysml_net = root.join("crates/sysml-net").display().to_string();
+    let crates = root.join("crates").display().to_string();
     let files: Vec<(PathBuf, String)> = [
         ("Cargo.toml", NETWORK_CARGO),
         ("src/lib.rs", NETWORK_TEMPLATE),
@@ -530,7 +490,7 @@ pub fn scaffold_network(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldRepo
     ]
     .map(|(path, template)| {
         let text = render(template, &names, false);
-        let text = text.replace("{{SYSML_NET}}", &sysml_net.replace('\\', "/"));
+        let text = text.replace("{{CRATES}}", &crates.replace('\\', "/"));
         (target.join(path), text)
     })
     .into();

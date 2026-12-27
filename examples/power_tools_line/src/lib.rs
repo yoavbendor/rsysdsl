@@ -373,38 +373,19 @@ pub fn build_model() -> Model {
     ])
 }
 
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sysml_analyze::product_line::product_matrix;
     use sysml_analyze::{audit_model_with_stdlib, lint_model};
-    use sysml_emit::emit_model;
 
     #[test]
-    fn product_line_audits_strict_zero_warnings() {
-        let model = build_model();
-        let audit = audit_model_with_stdlib("power_tools_line", &model, None, None, true);
-        assert!(
-            audit.ok && audit.validation_warnings == 0,
-            "{audit:#?}\n{}",
-            emit_model(&model)
-        );
-    }
-
-    #[test]
-    fn product_line_lints_clean_with_only_the_product_specific_part_reported() {
+    fn lint_reports_only_the_product_specific_part() {
         let report = lint_model("power_tools_line", &build_model());
-        assert!(
-            report.clean && report.summary.warning_count == 0,
-            "{:#?}",
-            report.findings
-        );
-        let pl: Vec<&str> = report
-            .findings
-            .iter()
-            .map(|f| f.code.as_str())
-            .filter(|c| c.starts_with("PL"))
-            .collect();
+        let codes = report.findings.iter().map(|f| f.code.as_str());
+        let pl: Vec<&str> = codes.filter(|c| c.starts_with("PL")).collect();
         assert_eq!(pl, ["PL004"]);
     }
 
@@ -520,25 +501,16 @@ mod tests {
         assert!(html.contains("pick('HammerDrill');"));
     }
 
-    /// Each product's slice and the variation view are valid SysML on their own.
+    /// The products as one SysML `variation` (`emit --as-variation`) are valid SysML too.
     #[test]
-    fn product_slices_and_variation_view_audit_strict() {
-        let model = build_model();
-        for p in [
-            Some("Drill"),
-            Some("HammerDrill"),
-            Some("ImpactDriver"),
-            Some("CircularSaw"),
-            None,
-        ] {
-            let view = sysml_emit::emit_cli::product_line_view(&model, p, p.is_none()).unwrap();
-            let audit = audit_model_with_stdlib("power_tools_line_view", &view, None, None, true);
-            assert!(
-                audit.ok && audit.validation_warnings == 0,
-                "{p:?}: {audit:#?}\n{}",
-                emit_model(&view)
-            );
-        }
+    fn variation_view_audits_strict() {
+        let view = sysml_emit::emit_cli::product_line_view(&build_model(), None, true).unwrap();
+        let audit = audit_model_with_stdlib("power_tools_line_view", &view, None, None, true);
+        assert!(
+            audit.ok && audit.validation_warnings == 0,
+            "{:#?}",
+            audit.findings
+        );
     }
 
     /// Per-product mass (reported to 10 g): the core counted once, features and variants added.

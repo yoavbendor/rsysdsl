@@ -517,3 +517,5 @@ pub fn baseline8() -> Network {
     net.satisfy("ControlStreamsOnTime", "steering", kind);
     net
 }
+
+sysml_net::sysml_checks!(baseline8);
