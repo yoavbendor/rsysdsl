@@ -74,6 +74,17 @@ pub struct ControlRequest {
     pub cmd: ControlCommand,
 }
 
+/// Read a large value by way of a JSON value. Inside a tagged or flattened type, serde would
+/// otherwise compile one more reader for every type in it: 0.35 MiB for a network.
+fn from_json_value<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
 /// Supported control commands (`op`-tagged JSON).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -101,6 +112,7 @@ pub enum ControlCommand {
         expected_revision: Option<u64>,
     },
     SetSpec {
+        #[serde(deserialize_with = "from_json_value")]
         spec: Box<NetSpec>,
         #[serde(default)]
         apply_mode: ApplyMode,

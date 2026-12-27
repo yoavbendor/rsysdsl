@@ -2397,3 +2397,29 @@ fn native_run_with_feed_backpressures_without_dropping() {
     assert_eq!(stats.packets_parsed, 200);
     assert_eq!(stats.packets_injected, 200);
 }
+
+/// A whole network as JSON text, the way a page or an agent sends it.
+#[test]
+fn set_spec_reads_a_network_from_json_text() {
+    let mut sess = ControlSession::new(LiveSim::new(mini_sensor_net(0.05)).unwrap());
+    let send = |sess: &mut ControlSession, spec: &serde_json::Value| -> serde_json::Value {
+        let request = serde_json::json!({
+            "v": 1, "id": "s", "op": "set_spec", "spec": spec, "apply_mode": "restart",
+        });
+        serde_json::from_str(&sess.handle_json(&request.to_string())).unwrap()
+    };
+    let get = r#"{"v":1,"id":"g","op":"get_spec"}"#;
+    let before: serde_json::Value = serde_json::from_str(&sess.handle_json(get)).unwrap();
+    let mut spec = before["result"].clone();
+    spec["sim"]["duration_s"] = 0.125.into();
+    let answer = send(&mut sess, &spec);
+    assert_eq!(answer["ok"], true, "{answer}");
+    let after: serde_json::Value = serde_json::from_str(&sess.handle_json(get)).unwrap();
+    assert!(after["result"] == spec, "the network changed on its way");
+
+    spec["sim"]["duration_s"] = "long".into();
+    let answer = send(&mut sess, &spec);
+    assert_eq!(answer["error"]["code"], "invalid_request", "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("\"long\""), "{message}");
+}
