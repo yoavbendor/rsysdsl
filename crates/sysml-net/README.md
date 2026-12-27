@@ -24,6 +24,7 @@ SysML (SysmlStdNet + your config) --lift--> IR --elaborate--/               \-> 
 | `src/net/` | The Rust model: the SysmlStdNet vocabulary as typed parts (`mod.rs`), lowering to `NetSpec` (`lower.rs`), Baseline8 in Rust (`reference.rs`), laws (`dynamics.rs`), drafts (`draft.rs`). |
 | `src/sim/domains.rs` | gPTP domains: trees, a clock per node and domain, time steps. |
 | `src/net/management.rs`, `src/sim/mcu.rs` | A switch's management controller: the model, and the CPU in the run. |
+| `src/sim/startup.rs` | Nodes and links that come up late or go away. |
 | `src/sim/live.rs` | `LiveSim`: a run that keeps its Rust model live; mid-run changes and laws. |
 | `src/net/from_sysml.rs`, `to_sysml.rs` | SysML → `Network` (specialization, redefinitions, `:> ports` subsetting, `--set`) and `Network` → SysML. |
 | `src/net/typed.rs`, `src/rules.rs` | `network!`: a network whose structure rustc checks; the rules on numbers it shares with the simulator. |
@@ -174,6 +175,8 @@ Every state is registered under its SysML path, for example:
 | `<sys>.<node>.egress[<port>].txBusy`, `.linkErrors` | |
 | `<sys>.<bridge>.sharedBufferUsed` | B |
 | `<sys>.<bridge>.management.cpuBusy`, `.queue`, `.drops`, `.state` | with a management controller |
+| `<sys>.<node>.power.powerState` | `off`, `starting`, `running`; for a node that is not on all the time |
+| `<sys>.<link>.linkState` | `down`, `training`, `up`; for a link that is not up all the time |
 | `<sys>.<node>.stack.reassemblyBytes`, `.reassemblyDrops` | |
 | `<sys>.<stream>.framesReleased`, `.framesDelivered`, `.framesLost`, `.deadlineMisses`, `.lastLatency` | |
 | `<sys>.<gm>.clock.syncSequence` | |
@@ -683,6 +686,45 @@ every domain through that switch, together.
 
 `examples/network_live/models/managed_switch.rs` is a model of all this.
 (`tests/switch_management.rs`)
+
+## Late power-up, power failure and cables
+
+By default everything is on and connected before the run starts. A node's `power` and a link's
+cable times change that:
+
+```sysml
+part brake : Ecu {
+    port :>> eth : EthPort;
+    part :>> power { :>> onAt = 0.5 [s]; :>> bootTime = 0.3 [s]; }   // also offAt, onAgainAt
+}
+interface l : Link connect brake.eth to sw.p1 { :>> linkUpTime = 0.05 [s]; }
+// also connectedAt, disconnectedAt, reconnectedAt
+```
+
+In Rust: `*net.power_mut("brake")? = PowerSupply::late(ms(500.0), ms(300.0))` and
+`net.link_mut("l")?.link_up_time_s = ms(50.0)`. The times are simulation times.
+
+What a node and a link do is in the library, as the state machines `PowerState` and `LinkState`; the
+simulator runs those.
+
+- **A node that is off or starting** releases no frames and takes none in. When it runs, its gPTP
+  starts from nothing and its clock has to lock. A power failure loses the received parts of
+  datagrams. A switch's management controller boots (its own `bootTime`) once the switch runs.
+- **A link is up** when its cable is in, both ends have power and `linkUpTime` has passed. When it
+  goes down, what waits in the queues of its two ports and what is on the wire is lost, and a switch
+  forgets the addresses it learned there. Such a frame is dropped as `link down`, one that reaches a
+  node that is still starting as `node not running`; both count as lost.
+
+**Results.** The summary's `startup` has for every node: power on, running, clock first locked, and
+the first frame of every stream it listens to. A run that starts to count before a stream's first
+frame says so in a warning. What to read there: how long a late ECU is without its
+data, and whether it is its boot, its link or its clock that takes the time.
+
+- The `settleTime` of a `SyncAccuracy` requirement counts from when the node runs.
+- The times are part of the model's plan: a live run cannot change them while it runs.
+- Not simulated: a supply voltage that sags, wake-up by a network message, sleep.
+
+(`tests/startup.rs`)
 
 ## Model values only
 

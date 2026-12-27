@@ -6,8 +6,8 @@
 pub use crate::net::vocabulary::net_vocabulary::{
     BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IpVersion,
     LoopProtection, MacLearning, MeterTraffic, MipiChannelSpec, PipelineInput, PipelineSpec,
-    PipelineTrigger, PortVectorMode, StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress,
-    TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
+    PipelineTrigger, PortVectorMode, PowerSupply, StaticGroupEntry, StaticMacEntry, TcamAction,
+    TcamEgress, TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
 };
 use crate::net::{Bridge, EthPort, GptpDomain, HostStack, Nic, PortClock, PtpClock};
 use sysml_dsl::measures::*;
@@ -187,6 +187,9 @@ pub struct NodeSpec {
     /// End stations: relay gPTP Sync/Follow_Up as a boundary clock without L2 data switching.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gptp_relay: bool,
+    /// When the node has power, and how long it takes to start.
+    #[serde(default, skip_serializing_if = "PowerSupply::is_always_on")]
+    pub power: PowerSupply,
 }
 
 /// A token bucket: data frames leave at most at `rate_bps` on average, with at most `burst_b`
@@ -205,11 +208,33 @@ pub struct LinkSpec {
     pub propagation_delay_s: Seconds,
     pub delay_asymmetry_s: Seconds,
     pub bit_error_rate: f64,
+    /// When the cable is in, and how long the link then takes to come up.
+    #[serde(default, skip_serializing_if = "CableSpec::is_always_up")]
+    pub cable: CableSpec,
     /// The slower of the two port speeds.
     pub speed_bps: BitsPerSecond,
     /// Configuration checks allowed on this link (`allow`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
+}
+
+/// The start-up of a link, as its [`crate::net::Link`] says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CableSpec {
+    pub connected_at_s: Seconds,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disconnected_at_s: Option<Seconds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconnected_at_s: Option<Seconds>,
+    pub link_up_time_s: Seconds,
+}
+
+impl CableSpec {
+    /// The cable is in from the start and stays in, and the link is up at once.
+    pub fn is_always_up(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

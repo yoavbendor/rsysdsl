@@ -62,6 +62,7 @@ mod ptp;
 mod receive;
 mod record;
 mod setup;
+mod startup;
 mod summary;
 mod timeline;
 mod timing_tree;
@@ -84,6 +85,7 @@ use ptp::*;
 use record::CaptureRt;
 pub use record::{simulate_with_capture, CaptureRequest, CaptureResult};
 pub use setup::fragment_sizes;
+pub use startup::{FirstFrame, LinkStartSummary, NodeStartSummary, StartupSummary};
 pub use summary::{
     ClockSummary, CrossDomainSummary, PortPdelaySummary, PortSummary, QueueSummary,
     RequirementVerdict, RunSummary, StreamSummary,
@@ -259,6 +261,8 @@ enum Ev {
         epoch: u32,
         what: mcu::McuEv,
     },
+    /// Power, a cable, or the end of a start-up.
+    Startup(startup::StartupEv),
     /// `ix`: which of the node's link ends (`NodeRt::pdelay`) measures.
     PdelayTimer {
         node: u32,
@@ -353,6 +357,14 @@ struct ShaperRt {
     at: u64,
     /// A pending `ShaperReady`, so one is not scheduled per frame.
     wake: Option<u64>,
+}
+
+impl PortRt {
+    /// The egress queue a frame goes to.
+    fn queue_of(&self, frame: &Frame) -> usize {
+        let of_pcp = self.pcp_to_queue[frame.pcp as usize & 7];
+        frame.queue_override.unwrap_or(of_pcp) as usize
+    }
 }
 
 impl ShaperRt {
@@ -483,6 +495,8 @@ pub struct NetSim {
     routes: Vec<Vec<u32>>,
     gptp: Gptp,
     multicast: Multicast,
+    /// Only for a network in which something is not there from the start.
+    startup: Option<startup::Startup>,
     /// Only for a network in which a frame can become several.
     copies: Option<copies::CopyTracker>,
     pipelines: Pipelines,
@@ -575,6 +589,7 @@ impl NetSim {
         self.schedule_initial_mipi(&mut q);
         self.schedule_initial_pipelines(&mut q);
         self.initial_gptp_events(&mut q);
+        self.begin_startup(&mut q);
         self.start_mcus(&mut q);
         q.schedule(SimTimeNs(0), Ev::Sample);
         q
@@ -589,19 +604,7 @@ impl NetSim {
                 group,
                 release_t,
             } => self.on_group_release(now, stream, k, group, release_t, q),
-            Ev::TxDone { port } => {
-                let pi = port as usize;
-                let (node, held, busy_id) = {
-                    let p = &mut self.ports[pi];
-                    p.busy = false;
-                    (p.node, p.tx_holding.take(), p.id_busy)
-                };
-                if let Some((slot, bytes)) = held {
-                    self.release_shared_tx(now, node, slot, bytes);
-                }
-                self.obs.set(now, busy_id, 0.0);
-                self.start_tx(now, pi, q);
-            }
+            Ev::TxDone { port } => self.on_tx_done(now, port as usize, q),
             Ev::ShaperReady { port } => {
                 let p = &mut self.ports[port as usize];
                 if let Some(sh) = p.shaper.as_mut() {
@@ -620,6 +623,7 @@ impl NetSim {
             } => self.on_rx(now, port as usize, frame, rx_start, q),
             Ev::Enqueue { port, frame } => self.enqueue(now, port as usize, frame, q),
             Ev::Mcu { node, epoch, what } => self.on_mcu(now, node as usize, epoch, what, q),
+            Ev::Startup(what) => self.on_startup(now, what, q),
             Ev::SyncTimer { dom } => self.on_sync_timer(now, dom as usize, q),
             Ev::TimeStep { dom, ix } => self.on_time_step(now, dom as usize, ix as usize),
             Ev::PdelayTimer { node, ix } => {

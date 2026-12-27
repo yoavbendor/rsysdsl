@@ -80,8 +80,12 @@ impl NetSim {
         }
     }
 
+    /// The talker sends nothing: an external feed does, or it does not run.
     fn stream_muted(&self, si: usize) -> bool {
         let s = &self.streams[si];
+        if !self.runs(s.talker) {
+            return true;
+        }
         match s.mcast {
             Some((gi, _)) => self.multicast.groups[gi as usize]
                 .first_ports
@@ -192,6 +196,27 @@ impl NetSim {
         );
     }
 
+    /// The group a stream is sent to (index + 1, or 0), and the talker's ports it leaves by.
+    fn first_ports(&self, si: usize) -> (u16, Vec<u32>) {
+        let s = &self.streams[si];
+        let (mcast, mut ports) = match s.mcast {
+            Some((gi, _)) => (
+                gi + 1,
+                self.multicast.groups[gi as usize].first_ports.clone(),
+            ),
+            None => (0, vec![self.routes[s.route as usize][0]]),
+        };
+        ports.retain(|&p| !self.ports[p as usize].external_replace_tx);
+        (mcast, ports)
+    }
+
+    /// The talker went away in the middle of frame `k`.
+    fn lose_release(&mut self, now: u64, si: usize, k: u32) {
+        for m in self.members(si) {
+            self.lose_frame(now, m, k);
+        }
+    }
+
     pub(super) fn on_group_release(
         &mut self,
         now: u64,
@@ -201,15 +226,10 @@ impl NetSim {
         _release_t: u64,
         q: &mut EventQueue<Ev>,
     ) {
-        let s = &self.streams[si as usize];
-        let (mcast, mut first_ports) = match s.mcast {
-            Some((gi, _)) => (
-                gi + 1,
-                self.multicast.groups[gi as usize].first_ports.clone(),
-            ),
-            None => (0, vec![self.routes[s.route as usize][0]]),
-        };
-        first_ports.retain(|&p| !self.ports[p as usize].external_replace_tx);
+        if !self.runs(self.streams[si as usize].talker) {
+            return self.lose_release(now, si as usize, k);
+        }
+        let (mcast, first_ports) = self.first_ports(si as usize);
         if first_ports.is_empty() {
             return;
         }
@@ -280,132 +300,130 @@ impl NetSim {
     }
 
     pub(super) fn enqueue(&mut self, now: u64, port: usize, frame: Frame, q: &mut EventQueue<Ev>) {
-        let p = &self.ports[port];
-        let qi = frame
-            .queue_override
-            .unwrap_or(p.pcp_to_queue[frame.pcp as usize & 7]) as usize;
-        let node = p.node;
-        let slot_id = frame.shared_slot;
-        let is_bridge = self.nodes[node].bridge.is_some();
-        if p.frame_size_limits
-            .is_some_and(|limits| frame.bytes > limits.tx)
-        {
-            let at = p.loc;
-            if is_bridge {
-                self.abandon_shared_enqueue(node, slot_id);
-            }
-            self.log(
-                now,
-                EventKind::Drop,
-                at,
-                &frame,
-                qi as u8,
-                0.0,
-                Note::EgressFrameTooLarge,
-            );
-            self.mark_lost(now, &frame, port);
-            return;
+        if self.link_down(port) {
+            return self.refuse_link(now, port, &frame);
         }
-        let q_cost = charged_bytes(frame.bytes, p.cell_size_b);
-        let over_queue = p.cap_b[qi].is_some_and(|c| p.q_bytes[qi] + q_cost > c)
-            || p.max_frames
-                .is_some_and(|m| p.queues[qi].len() >= m as usize);
-        let (s_cost, over_shared) = if is_bridge {
-            let n = &self.nodes[node];
-            let s_cost = charged_bytes(frame.bytes, n.shared_cell_size_b);
-            let over = if slot_id == 0 {
-                n.shared_cap.is_some_and(|c| n.shared_used + s_cost > c)
-            } else {
-                let s = &n.shared_slots[(slot_id - 1) as usize];
-                !s.charged && n.shared_cap.is_some_and(|c| n.shared_used + s.bytes > c)
-            };
-            (s_cost, over)
-        } else {
-            (0, false)
-        };
-        if over_queue || over_shared {
+        self.enqueue_on_link(now, port, frame, q);
+    }
+
+    fn enqueue_on_link(&mut self, now: u64, port: usize, frame: Frame, q: &mut EventQueue<Ev>) {
+        let p = &self.ports[port];
+        let queue = p.queue_of(&frame);
+        let (node, slot) = (p.node, frame.shared_slot);
+        let is_bridge = self.nodes[node].bridge.is_some();
+        if let Some(why) = self.no_room(port, queue, &frame) {
             if is_bridge {
-                self.abandon_shared_enqueue(node, slot_id);
+                self.abandon_shared_enqueue(node, slot);
             }
-            let id = self.ports[port].ids[qi].drops;
-            self.obs.add(now, id, 1.0);
-            let at = self.ports[port].loc;
-            self.log(
-                now,
-                EventKind::Drop,
-                at,
-                &frame,
-                qi as u8,
-                0.0,
-                if over_queue {
-                    Note::QueueFull
-                } else {
-                    Note::SharedBufferFull
-                },
-            );
-            self.mark_lost(now, &frame, port);
-            return;
+            return self.drop_at_queue(now, port, queue, &frame, why);
         }
         if self.obs.full() {
             let at = self.ports[port].loc;
-            self.log(
-                now,
-                EventKind::Enqueue,
-                at,
-                &frame,
-                qi as u8,
-                0.0,
-                Note::None,
-            );
+            let (kind, why) = (EventKind::Enqueue, Note::None);
+            self.log(now, kind, at, &frame, queue as u8, 0.0, why);
         }
-        if let Some(t) = self.traffic.as_mut().filter(|_| is_bridge) {
-            let gptp = matches!(frame.payload, Payload::Ptp { .. });
-            let ingress = frame.ingress_port.filter(|&i| self.ports[i].node == node);
-            if let Some(ingress) = ingress.filter(|_| !gptp) {
-                let multicast = frame.pkt.as_ref().is_some_and(|p| p.dst_mac()[0] & 1 != 0);
-                t.count_forwarded(ingress, port, multicast, frame.bytes);
-            }
+        if self.traffic.is_some() && is_bridge {
+            self.count_forwarded(node, port, &frame);
         }
+        let bytes = frame.bytes;
         let p = &mut self.ports[port];
-        p.queues[qi].push_back(frame);
-        p.q_bytes[qi] += q_cost;
-        let (occ, cnt, qb, ql) = (
-            p.ids[qi].occupancy,
-            p.ids[qi].frames,
-            p.q_bytes[qi] as f64,
-            p.queues[qi].len() as f64,
-        );
-        self.obs.set(now, occ, qb);
-        self.obs.set(now, cnt, ql);
+        p.q_bytes[queue] += charged_bytes(bytes, p.cell_size_b);
+        p.queues[queue].push_back(frame);
+        let ids = &p.ids[queue];
+        let (occupancy, frames) = (ids.occupancy, ids.frames);
+        let (held_b, held) = (p.q_bytes[queue] as f64, p.queues[queue].len() as f64);
+        self.obs.set(now, occupancy, held_b);
+        self.obs.set(now, frames, held);
         if is_bridge {
-            let n = &mut self.nodes[node];
-            let mut changed = false;
-            if slot_id == 0 {
-                n.shared_used += s_cost;
-                changed = true;
-            } else {
-                let s = &mut n.shared_slots[(slot_id - 1) as usize];
-                s.pending_enqueues = s.pending_enqueues.saturating_sub(1);
-                s.live_ports += 1;
-                if !s.charged {
-                    s.charged = true;
-                    n.shared_used += s.bytes;
-                    changed = true;
-                }
-            }
-            if changed {
-                if let Some(id) = n.id_shared {
-                    let v = n.shared_used as f64;
-                    self.obs.set(now, id, v);
-                }
-            }
+            self.hold_shared(now, node, slot, bytes);
         }
         if !self.ports[port].busy {
             self.start_tx(now, port, q);
         }
         // Count frames that waited in the queue, excluding immediate transmission.
         let p = &mut self.ports[port];
-        p.queue_peaks_b[qi] = p.queue_peaks_b[qi].max(p.q_bytes[qi]);
+        p.queue_peaks_b[queue] = p.queue_peaks_b[queue].max(p.q_bytes[queue]);
+    }
+
+    /// Why `frame` cannot wait in `queue` of `port`.
+    fn no_room(&self, port: usize, queue: usize, frame: &Frame) -> Option<Note> {
+        let p = &self.ports[port];
+        if p.frame_size_limits.is_some_and(|l| frame.bytes > l.tx) {
+            return Some(Note::EgressFrameTooLarge);
+        }
+        let cost = charged_bytes(frame.bytes, p.cell_size_b);
+        let waiting = p.queues[queue].len();
+        if p.cap_b[queue].is_some_and(|cap| p.q_bytes[queue] + cost > cap)
+            || p.max_frames.is_some_and(|max| waiting >= max as usize)
+        {
+            return Some(Note::QueueFull);
+        }
+        let n = &self.nodes[p.node];
+        let cap = n.shared_cap.filter(|_| n.bridge.is_some())?;
+        let cost = match frame.shared_slot {
+            0 => charged_bytes(frame.bytes, n.shared_cell_size_b),
+            slot => {
+                let s = &n.shared_slots[(slot - 1) as usize];
+                if s.charged {
+                    return None;
+                }
+                s.bytes
+            }
+        };
+        (n.shared_used + cost > cap).then_some(Note::SharedBufferFull)
+    }
+
+    fn drop_at_queue(&mut self, now: u64, port: usize, queue: usize, frame: &Frame, why: Note) {
+        if why != Note::EgressFrameTooLarge {
+            self.obs.add(now, self.ports[port].ids[queue].drops, 1.0);
+        }
+        let at = self.ports[port].loc;
+        self.log(now, EventKind::Drop, at, frame, queue as u8, 0.0, why);
+        self.mark_lost(now, frame, port);
+    }
+
+    /// For the view: a frame a bridge passes on from one of its ports to `port`.
+    fn count_forwarded(&mut self, node: usize, port: usize, frame: &Frame) {
+        let ingress = frame.ingress_port.filter(|&i| self.ports[i].node == node);
+        let gptp = matches!(frame.payload, Payload::Ptp { .. });
+        let (Some(t), Some(ingress), false) = (self.traffic.as_mut(), ingress, gptp) else {
+            return;
+        };
+        let multicast = (frame.pkt.as_ref()).is_some_and(|p| p.dst_mac()[0] & 1 != 0);
+        t.count_forwarded(ingress, port, multicast, frame.bytes);
+    }
+
+    /// The shared buffer of a bridge holds one more frame; copies of a frame share their place.
+    fn hold_shared(&mut self, now: u64, node: usize, slot: u32, bytes: u32) {
+        let n = &mut self.nodes[node];
+        if slot == 0 {
+            n.shared_used += charged_bytes(bytes, n.shared_cell_size_b);
+        } else {
+            let s = &mut n.shared_slots[(slot - 1) as usize];
+            s.pending_enqueues = s.pending_enqueues.saturating_sub(1);
+            s.live_ports += 1;
+            if s.charged {
+                return;
+            }
+            s.charged = true;
+            n.shared_used += s.bytes;
+        }
+        if let Some(id) = n.id_shared {
+            let v = n.shared_used as f64;
+            self.obs.set(now, id, v);
+        }
+    }
+
+    /// The last bit of a frame has left `port`.
+    pub(super) fn on_tx_done(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) {
+        let p = &mut self.ports[port];
+        p.busy = false;
+        let (node, held, busy_id) = (p.node, p.tx_holding.take(), p.id_busy);
+        if let Some((slot, bytes)) = held {
+            self.release_shared_tx(now, node, slot, bytes);
+        }
+        self.obs.set(now, busy_id, 0.0);
+        self.start_tx(now, port, q);
     }
 
     /// Strict priority; on a shaped NIC a data frame also waits until the bucket holds its bytes.

@@ -368,11 +368,9 @@ impl NetSim {
     }
 
     /// The node's gPTP software is not running.
-    pub(super) fn mcu_down(&self, node: usize) -> bool {
-        self.nodes[node]
-            .mcu
-            .as_ref()
-            .is_some_and(|m| m.is_booting())
+    pub(super) fn gptp_stopped(&self, node: usize) -> bool {
+        let mcu = self.nodes[node].mcu.as_ref();
+        mcu.is_some_and(|m| m.is_booting()) || !self.runs(node)
     }
 
     fn mcu_at(&mut self, at: u64, node: usize, what: McuEv, q: &mut EventQueue<Ev>) {
@@ -394,7 +392,7 @@ impl NetSim {
             }
             self.schedule_background(0, node, q);
             self.schedule_events(0, node, &[], q);
-            if self.management(node).cold_start {
+            if self.management(node).cold_start && self.runs(node) {
                 self.mcu_boot(0, node, true, q);
             }
         }
@@ -778,9 +776,22 @@ impl NetSim {
         due.map(|s| s_to_ns(Seconds(s)).max(now + 1))
     }
 
-    /// The CPU starts from reset: everything it was doing and knew about gPTP is gone.
-    /// `resets_switch`: the switch core, too.
-    fn mcu_boot(&mut self, now: u64, node: usize, resets_switch: bool, q: &mut EventQueue<Ev>) {
+    /// The CPU starts from reset.
+    pub(super) fn mcu_boot(
+        &mut self,
+        now: u64,
+        node: usize,
+        resets_switch: bool,
+        q: &mut EventQueue<Ev>,
+    ) {
+        self.mcu_stop(now, node, resets_switch);
+        let boot_ns = s_to_ns(self.management(node).boot_time_s);
+        self.mcu_at(now + boot_ns, node, McuEv::Booted, q);
+    }
+
+    /// Everything the CPU was doing and knew about gPTP is gone. `resets_switch`: what the switch
+    /// core has, too.
+    pub(super) fn mcu_stop(&mut self, now: u64, node: usize, resets_switch: bool) {
         self.mcu_dispatch(now, node, Restart {});
         let m = self.mcu(node);
         m.epoch += 1;
@@ -804,13 +815,11 @@ impl NetSim {
             self.mcu_drop(now, node, task);
         }
         self.forget_gptp(now, node);
-        let boot_ns = s_to_ns(self.management(node).boot_time_s);
-        self.mcu_at(now + boot_ns, node, McuEv::Booted, q);
     }
 
     /// A restarted gPTP stack knows neither its links nor its grandmaster. The switch's hardware
     /// clocks run on at the last rate.
-    fn forget_gptp(&mut self, now: u64, node: usize) {
+    pub(super) fn forget_gptp(&mut self, now: u64, node: usize) {
         for ix in 0..self.nodes[node].pdelay.len() {
             let pd = &mut self.nodes[node].pdelay[ix];
             pd.outstanding = false;
@@ -848,6 +857,7 @@ impl NetSim {
             m.down_ns += now - since;
         }
         m.working = true;
+        self.note_running(now, node);
         self.mcu_work(node, Vec::new(), |_, work| restore_settings(work));
         self.mcu_step(now, node, q);
     }

@@ -1012,6 +1012,20 @@ pub mod net_vocabulary {
         pub delay_asymmetry_s: Seconds,
         #[sysml::attr(dimensionless)]
         pub bit_error_rate: f64,
+        /// When the cable is plugged in; 0: before the run starts. The times of the cable are
+        /// simulation times.
+        #[sysml::attr(name = "connectedAt")]
+        pub connected_at_s: Seconds,
+        /// When the cable breaks or is pulled out; `None`: never.
+        #[sysml::attr(name = "disconnectedAt")]
+        pub disconnected_at_s: Option<Seconds>,
+        /// When it is in again after `disconnectedAt`; `None`: never.
+        #[sysml::attr(name = "reconnectedAt")]
+        pub reconnected_at_s: Option<Seconds>,
+        /// How long the two ends take to find each other's signal, once both have power and the
+        /// cable is in ([`LinkState`]). Until then a frame sent into the link is lost.
+        #[sysml::attr(name = "linkUpTime")]
+        pub link_up_time_s: Seconds,
         /// Checks this link may fail on purpose ("l2_loop: <reason>").
         #[sysml::attr(with = allowed)]
         pub allow: Vec<Allow>,
@@ -1046,6 +1060,93 @@ pub mod net_vocabulary {
         #[serde(skip)]
         #[sysml::attr(dimensionless)]
         pub max_frames: Option<u32>,
+    }
+
+    /// The supply voltage is there.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct PowerOn {}
+
+    /// The supply voltage is gone.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct PowerOff {}
+
+    /// A node's power supply: when it is switched on, and how long the node then takes to run.
+    ///
+    /// The defaults are a node that runs from the start. Until it runs it sends nothing, takes
+    /// nothing in and knows nothing about gPTP; its links are down while it has no power. The
+    /// times of the supply are simulation times.
+    #[sysml::part(values)]
+    #[sysml::exhibit(name = "powerState", state = PowerState)]
+    #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct PowerSupply {
+        /// 0: before the run starts.
+        #[sysml::attr(name = "onAt")]
+        pub on_at_s: Seconds,
+        /// From power-on until the node's software runs. A switch with a management controller
+        /// counts the controller's own `bootTime` after this.
+        #[sysml::attr(name = "bootTime")]
+        pub boot_time_s: Seconds,
+        /// When the power fails or is switched off; `None`: never.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::attr(name = "offAt")]
+        pub off_at_s: Option<Seconds>,
+        /// When it is back after `offAt`; `None`: never.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::attr(name = "onAgainAt")]
+        pub on_again_at_s: Option<Seconds>,
+    }
+
+    /// Whether a node works.
+    #[sysml::state(subject = PowerSupply)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PowerState {
+        #[sysml::transition(on = PowerOn, to = Starting)]
+        Off,
+        /// It has power, and its software is not up yet.
+        #[sysml::transition(on = PowerOff, to = Off)]
+        #[sysml::transition(after = subject.boot_time_s, to = Running)]
+        Starting,
+        #[sysml::transition(on = PowerOff, to = Off)]
+        Running,
+    }
+
+    /// The cable is in, and both ends have power.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SignalFound {}
+
+    /// The cable is out, or an end has no power.
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct SignalLost {}
+
+    /// A link that comes up or goes down during the run.
+    ///
+    /// The simulator runs this one, one for every [`Link`] that is not up all the time.
+    #[sysml::part(values)]
+    #[sysml::exhibit(name = "linkState", state = LinkState)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub struct LinkStartup {
+        /// The link's `linkUpTime`.
+        #[sysml::attr(name = "linkUpTime")]
+        pub link_up_time_s: Seconds,
+    }
+
+    /// Whether frames get through a link.
+    #[sysml::state(subject = LinkStartup)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LinkState {
+        #[sysml::transition(on = SignalFound, to = Training)]
+        Down,
+        /// The two ends agree on their signals.
+        #[sysml::transition(on = SignalLost, to = Down)]
+        #[sysml::transition(after = subject.link_up_time_s, to = Up)]
+        Training,
+        #[sysml::transition(on = SignalLost, to = Down)]
+        Up,
     }
 
     /// The controller begins to write a new image to its flash.
@@ -1452,7 +1553,7 @@ pub mod net_vocabulary {
     /// switch whose gPTP is run by a controller on an internal port adds `part management :
     /// SwitchManagement { ... }`; without one gPTP costs no time.
     ///
-    /// A saved network has the ports, the clock and the grandmaster ability at the node
+    /// A saved network has the ports, the clock, the power and the grandmaster ability at the node
     /// instead, and older names for two of the values (`rename`).
     #[sysml::part(values)]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1487,6 +1588,9 @@ pub mod net_vocabulary {
         #[serde(skip)]
         #[sysml::attr(name = "isGrandmasterCapable")]
         pub grandmaster_capable: bool,
+        #[serde(skip)]
+        #[sysml::part]
+        pub power: PowerSupply,
         #[serde(skip)]
         #[sysml::port]
         pub ports: Vec<EthPort>,
@@ -1573,6 +1677,9 @@ pub mod net_vocabulary {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[sysml::attr]
         pub gptp_relay: bool,
+        #[serde(default, skip_serializing_if = "PowerSupply::is_always_on")]
+        #[sysml::part]
+        pub power: PowerSupply,
         /// The shaper applies to each port.
         #[sysml::part]
         pub nic: Nic,

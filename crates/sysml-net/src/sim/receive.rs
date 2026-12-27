@@ -12,6 +12,10 @@ impl NetSim {
         q: &mut EventQueue<Ev>,
     ) {
         frame.ingress_port = Some(port);
+        if let Some(why) = self.lost_on_arrival(port, rx_start) {
+            self.switch_discard(now, port, &frame, why);
+            return;
+        }
         // At the wire, before this port's PHY.
         let wire_t = rx_start - self.ports[port].phy_rx_ns;
         self.capture_frame(now, wire_t, port, &frame, Direction::Ingress);
@@ -39,16 +43,8 @@ impl NetSim {
             }
         };
         if !is_ptp && frame.mirrored && self.nodes[node].bridge.is_none() {
-            let at = self.ports[port].loc;
-            return self.log(
-                now,
-                EventKind::MirrorReceive,
-                at,
-                &frame,
-                0,
-                0.0,
-                Note::None,
-            );
+            let (kind, at) = (EventKind::MirrorReceive, self.ports[port].loc);
+            return self.log(now, kind, at, &frame, 0, 0.0, Note::None);
         }
         let decision = self.classify(now, port, &mut frame, hit);
         match (l2, decision) {
@@ -459,6 +455,7 @@ impl NetSim {
         }
         let tr = self.streams[si as usize].frames.remove(&k).unwrap();
         self.count_frame(now, done, si as usize, &tr);
+        self.note_first_frame(done, si as usize);
         if self.obs.full() {
             let (lat, span) = (tr.max_dgram_lat, done - tr.release_t);
             let (kind, note) = (EventKind::FrameDone, Note::FrameDone);

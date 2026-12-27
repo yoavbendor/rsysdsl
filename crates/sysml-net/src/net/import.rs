@@ -192,6 +192,7 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
     Ok(Bridge {
         clock: n.clock.clone(),
         grandmaster_capable: n.grandmaster_capable,
+        power: n.power,
         ports,
         egress: Egress {
             queue_capacity_b: queue_capacity(&n.ports)?,
@@ -220,6 +221,7 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
         clock: n.clock.clone(),
         grandmaster_capable: n.grandmaster_capable,
         gptp_relay: n.gptp_relay,
+        power: n.power,
         nic: import_nic(n)?,
         stack: n.host.clone(),
         eth,
@@ -344,6 +346,10 @@ fn import_link(l: &LinkSpec, spec: &NetSpec) -> Result<Link, String> {
         propagation_delay_s: l.propagation_delay_s,
         delay_asymmetry_s: l.delay_asymmetry_s,
         bit_error_rate: l.bit_error_rate,
+        connected_at_s: l.cable.connected_at_s,
+        disconnected_at_s: l.cable.disconnected_at_s,
+        reconnected_at_s: l.cable.reconnected_at_s,
+        link_up_time_s: l.cable.link_up_time_s,
         allow: l.allow.clone(),
     })
 }

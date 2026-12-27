@@ -9,8 +9,8 @@
 use super::*;
 use crate::rules::is_vlan_id;
 use crate::spec::{
-    ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec,
-    ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
+    CableSpec, ControlLoopSpec, GptpSpec, LinkSpec, NetSpec, NodeKind, NodeSpec, PortSpec,
+    RequirementSpec, ShaperSpec, SimSpec, StreamSpec, TrafficSpec,
 };
 
 impl Network {
@@ -253,6 +253,7 @@ fn lower_bridge(
         nic: None,
         cores: None,
         gptp_relay: false,
+        power: b.power,
     }
 }
 
@@ -304,6 +305,7 @@ fn lower_station(
         nic: Some(nic),
         cores: None,
         gptp_relay: st.gptp_relay,
+        power: st.power,
     }
 }
 
@@ -339,6 +341,7 @@ fn lower_bridge_settings(b: &Bridge, ctx: &str, w: &mut Vec<String>) -> Bridge {
     Bridge {
         clock: PtpClock::default(),
         grandmaster_capable: false,
+        power: PowerSupply::default(),
         ports: Vec::new(),
         egress: Egress {
             pcp_to_queue: None,
@@ -500,6 +503,12 @@ fn lower_links(
             propagation_delay_s: l.propagation_delay_s,
             delay_asymmetry_s: l.delay_asymmetry_s,
             bit_error_rate: l.bit_error_rate,
+            cable: CableSpec {
+                connected_at_s: l.connected_at_s,
+                disconnected_at_s: l.disconnected_at_s,
+                reconnected_at_s: l.reconnected_at_s,
+                link_up_time_s: l.link_up_time_s,
+            },
             speed_bps: nodes[ai].ports[api]
                 .link_speed_bps
                 .min(nodes[bi].ports[bpi].link_speed_bps),

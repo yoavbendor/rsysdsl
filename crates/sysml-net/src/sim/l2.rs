@@ -357,6 +357,11 @@ impl L2Runtime {
         }
     }
 
+    /// The link on this port went down: nobody it was heard from is there any more.
+    pub(super) fn forget_port(&mut self, port: usize) {
+        self.learned.retain(|_, entry| entry.port != port);
+    }
+
     fn destination(&self, now: u64, fid: u16, dest: [u8; 6]) -> Option<usize> {
         let key = (fid, dest);
         self.static_entries.get(&key).copied().or_else(|| {

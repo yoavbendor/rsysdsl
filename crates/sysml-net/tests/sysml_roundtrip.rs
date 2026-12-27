@@ -204,11 +204,21 @@ fn egress() -> Egress {
     }
 }
 
+fn power() -> PowerSupply {
+    PowerSupply {
+        on_at_s: ms(250.0),
+        boot_time_s: ms(40.0),
+        off_at_s: Some(ms(700.0)),
+        on_again_at_s: Some(ms(800.0)),
+    }
+}
+
 fn station(n: u8) -> EndStation {
     EndStation {
         clock: clock(),
         grandmaster_capable: true,
         gptp_relay: true,
+        power: power(),
         nic: Nic {
             tx_queues: 4,
             interrupt_coalescing_s: us(50.0),
@@ -437,6 +447,7 @@ fn everything() -> Network {
             }],
             clock: clock(),
             grandmaster_capable: true,
+            power: power(),
             ports: vec![port("p1", 1), port("p2", 2), port("p3", 3)],
             egress: egress(),
             parser_depth_b: 96,
@@ -483,6 +494,10 @@ fn everything() -> Network {
     l.propagation_delay_s = ns(100.0);
     l.delay_asymmetry_s = ns(2.0);
     l.bit_error_rate = 1e-12;
+    l.connected_at_s = ms(10.0);
+    l.disconnected_at_s = Some(ms(500.0));
+    l.reconnected_at_s = Some(ms(600.0));
+    l.link_up_time_s = ms(3.0);
     l.allow = vec![Allow {
         check: "link_overload".into(),
         reason: "ends differ; intended".into(),
@@ -664,8 +679,12 @@ fn every_value_of_the_vocabulary_round_trips() {
     let mut missing = Vec::new();
     for m in &library.members {
         let (ty, attributes) = match m {
-            // The simulator makes one for each clock: no network has one of its own.
-            sysml_ir::PackageMember::PartDef(d) if d.name == "ServoLoop" => continue,
+            // The simulator makes one for each clock and link: no network has one of its own.
+            sysml_ir::PackageMember::PartDef(d)
+                if ["ServoLoop", "LinkStartup"].contains(&d.name.as_str()) =>
+            {
+                continue
+            }
             sysml_ir::PackageMember::PartDef(d) => (&d.name, &d.attributes),
             sysml_ir::PackageMember::PortDef(d) => (&d.name, &d.attributes),
             sysml_ir::PackageMember::InterfaceDef(d) => (&d.name, &d.attributes),

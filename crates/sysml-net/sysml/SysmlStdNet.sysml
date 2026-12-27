@@ -518,6 +518,24 @@ library package SysmlStdNet {
             doc /* A->b is propagationDelay + delayAsymmetry/2. */
         }
         attribute bitErrorRate : Real default 0.0;
+        attribute connectedAt : DurationValue default 0.0 [s] {
+            doc /*
+                When the cable is plugged in; 0: before the run starts. The times of the cable are
+                simulation times.
+            */
+        }
+        attribute disconnectedAt : DurationValue[0..1] {
+            doc /* When the cable breaks or is pulled out; absent: never. */
+        }
+        attribute reconnectedAt : DurationValue[0..1] {
+            doc /* When it is in again after `disconnectedAt`; absent: never. */
+        }
+        attribute linkUpTime : DurationValue default 0.0 [s] {
+            doc /*
+                How long the two ends take to find each other's signal, once both have power and the
+                cable is in ([`LinkState`]). Until then a frame sent into the link is lost.
+            */
+        }
         attribute allow : String[0..*] {
             doc /* Checks this link may fail on purpose ("l2_loop: <reason>"). */
         }
@@ -543,6 +561,82 @@ library package SysmlStdNet {
         attribute expressQueueMask : Natural default 128;
         attribute gcl : GateControlList[0..1];
         part queues[1..8] : EgressQueue;
+    }
+
+    item def PowerOn {
+        doc /* The supply voltage is there. */
+    }
+
+    item def PowerOff {
+        doc /* The supply voltage is gone. */
+    }
+
+    part def PowerSupply {
+        doc /* A node's power supply: when it is switched on, and how long the node then takes to run. */
+        attribute onAt : DurationValue default 0.0 [s] {
+            doc /* 0: before the run starts. */
+        }
+        attribute bootTime : DurationValue default 0.0 [s] {
+            doc /*
+                From power-on until the node's software runs. A switch with a management controller
+                counts the controller's own `bootTime` after this.
+            */
+        }
+        attribute offAt : DurationValue[0..1] {
+            doc /* When the power fails or is switched off; absent: never. */
+        }
+        attribute onAgainAt : DurationValue[0..1] {
+            doc /* When it is back after `offAt`; absent: never. */
+        }
+        exhibit state powerState : PowerState;
+    }
+
+    state def PowerState {
+        doc /* Whether a node works. */
+        ref part target : PowerSupply;
+        entry;
+        then off;
+        state off;
+        state starting {
+            doc /* It has power, and its software is not up yet. */
+        }
+        state running;
+        transition first off accept PowerOn then starting;
+        transition first starting accept PowerOff then off;
+        transition first starting accept after target.bootTime then running;
+        transition first running accept PowerOff then off;
+    }
+
+    item def SignalFound {
+        doc /* The cable is in, and both ends have power. */
+    }
+
+    item def SignalLost {
+        doc /* The cable is out, or an end has no power. */
+    }
+
+    part def LinkStartup {
+        doc /* A link that comes up or goes down during the run. */
+        attribute linkUpTime : DurationValue default 0.0 [s] {
+            doc /* The link's `linkUpTime`. */
+        }
+        exhibit state linkState : LinkState;
+    }
+
+    state def LinkState {
+        doc /* Whether frames get through a link. */
+        ref part target : LinkStartup;
+        entry;
+        then down;
+        state down;
+        state training {
+            doc /* The two ends agree on their signals. */
+        }
+        state up;
+        transition first down accept SignalFound then training;
+        transition first training accept SignalLost then down;
+        transition first training accept after target.linkUpTime then up;
+        transition first up accept SignalLost then down;
     }
 
     item def UpdateStarted {
@@ -896,6 +990,7 @@ library package SysmlStdNet {
             doc /* Require a TCAM egress decision for data crossing this bridge. */
         }
         part clock : PtpClock;
+        part power : PowerSupply;
         part egress : EgressPort;
         part tcam[0..*] : TcamRule {
             doc /*
@@ -955,6 +1050,7 @@ library package SysmlStdNet {
             */
         }
         part clock : PtpClock;
+        part power : PowerSupply;
         part nic : Nic {
             doc /* The shaper applies to each port. */
         }
