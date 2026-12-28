@@ -14,7 +14,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::sim::domains::{self, clock_path, main_clock_domains};
-use crate::spec::{NetSpec, NodeKind};
+use crate::spec::{NetSpec, NodeKind, NodeSpec};
 
 /// Default number of time buckets.
 pub const BUCKETS: usize = 600;
@@ -504,24 +504,7 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         links,
         ports,
         clocks: clocks(spec),
-        management: spec
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(node, n)| {
-                let m = n.bridge.as_ref()?.management.as_ref()?;
-                Some(VManagement {
-                    node,
-                    port: m.port.clone(),
-                    speed_bps: m.link_speed_bps,
-                    queue_limit: m.queue_limit,
-                    cpu: Vec::new(),
-                    queue_max: Vec::new(),
-                    drops: Vec::new(),
-                    state: Vec::new(),
-                })
-            })
-            .collect(),
+        management: managements(spec),
         servo_states: Vec::new(),
         ptp_domain: spec.gptp.profile.domain_number,
         summary,
@@ -530,6 +513,24 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         rolling: false,
         watermark: (!spec.checked).then_some(sysml_ir::checked::WATERMARK),
     }
+}
+
+/// The management port of each switch that has one, with nothing recorded yet.
+fn managements(spec: &NetSpec) -> Vec<VManagement> {
+    let of_node = |(node, n): (usize, &NodeSpec)| {
+        let m = n.bridge.as_ref()?.management.as_ref()?;
+        Some(VManagement {
+            node,
+            port: m.port.clone(),
+            speed_bps: m.link_speed_bps,
+            queue_limit: m.queue_limit,
+            cpu: Vec::new(),
+            queue_max: Vec::new(),
+            drops: Vec::new(),
+            state: Vec::new(),
+        })
+    };
+    spec.nodes.iter().enumerate().filter_map(of_node).collect()
 }
 
 /// One row for each clock and gPTP domain that it follows, and one for a clock that follows none.

@@ -1552,65 +1552,8 @@ pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String 
     model.watermarked(viewer_page(model, options))
 }
 
-fn viewer_page(model: &Model, options: &ViewerOptions) -> String {
-    let snapshot = build_viewer_snapshot(model, options.initial_view);
-    let snapshot_json =
-        serde_json::to_string(&snapshot).expect("ViewerSnapshot serialization cannot fail");
-    let safe_snapshot_json = escape_script_tag(&snapshot_json);
-    let safe_title_html = sysml_ir::escape_html(&options.title);
-    let safe_title_js = escape_script_tag(
-        &serde_json::to_string(&options.title).unwrap_or_else(|_| "\"sysml\"".into()),
-    );
-    let theme_attr = options.theme.as_str();
-
-    let safe_shell = escape_script_tag(ASSET_SHELL_JS);
-    let safe_runtime = escape_script_tag(ASSET_RUNTIME_JS);
-    let safe_d3 = escape_script_tag(ASSET_D3_JS);
-    let safe_elk = escape_script_tag(ASSET_ELK_JS);
-    let safe_cy = escape_script_tag(ASSET_CYTOSCAPE_JS);
-    let safe_cy_elk = escape_script_tag(ASSET_CYTOSCAPE_ELK_JS);
-    let safe_cy_svg = escape_script_tag(ASSET_CYTOSCAPE_SVG_JS);
-
-    let mut html = String::with_capacity(
-        safe_shell.len()
-            + safe_runtime.len()
-            + safe_d3.len()
-            + safe_elk.len()
-            + safe_cy.len()
-            + safe_cy_elk.len()
-            + safe_cy_svg.len()
-            + safe_snapshot_json.len()
-            + 8192,
-    );
-
-    html.push_str("<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"");
-    html.push_str(theme_attr);
-    html.push_str("\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>");
-    html.push_str(&safe_title_html);
-    html.push_str("</title>\n<style id=\"rsysdsl-theme-style\">");
-    html.push_str(STANDALONE_THEME_CSS);
-    html.push_str("</style>\n<script>");
-    html.push_str(&safe_shell);
-    html.push_str("</script>\n<script>");
-    html.push_str(&safe_runtime);
-    html.push_str("</script>\n<script>");
-    html.push_str(&safe_d3);
-    html.push_str("</script>\n<script>");
-    html.push_str(&safe_elk);
-    html.push_str("</script>\n<script>");
-    html.push_str(&safe_cy);
-    html.push_str("</script>\n<script>");
-    html.push_str(&safe_cy_elk);
-    html.push_str("</script>\n<script>");
-    html.push_str(&safe_cy_svg);
-    html.push_str("</script>\n</head>\n<body>\n<script>\n(function() {\n");
-    html.push_str("  const MODEL_TITLE = ");
-    html.push_str(&safe_title_js);
-    html.push_str(";\n  const SNAPSHOT = ");
-    html.push_str(&safe_snapshot_json);
-    html.push_str(";\n  window.__RSYSDSL_SNAPSHOT__ = SNAPSHOT;\n");
-    html.push_str(
-        r#"
+/// Builds the page around the drawing and starts it.
+const MOUNT_JS: &str = r#"
   if (globalThis.SysMLDiagramShell) {
     const shellStyle = document.createElement('style');
     shellStyle.id = 'sysml-shell-style';
@@ -1661,8 +1604,52 @@ fn viewer_page(model: &Model, options: &ViewerOptions) -> String {
   }
 
   window.dispatchEvent(new MessageEvent('message', { data: SNAPSHOT }));
-"#,
+"#;
+
+fn viewer_page(model: &Model, options: &ViewerOptions) -> String {
+    let snapshot = build_viewer_snapshot(model, options.initial_view);
+    let snapshot_json =
+        serde_json::to_string(&snapshot).expect("ViewerSnapshot serialization cannot fail");
+    let safe_snapshot_json = escape_script_tag(&snapshot_json);
+    let safe_title_html = sysml_ir::escape_html(&options.title);
+    let safe_title_js = escape_script_tag(
+        &serde_json::to_string(&options.title).unwrap_or_else(|_| "\"sysml\"".into()),
     );
+    let theme_attr = options.theme.as_str();
+
+    let scripts = [
+        ASSET_SHELL_JS,
+        ASSET_RUNTIME_JS,
+        ASSET_D3_JS,
+        ASSET_ELK_JS,
+        ASSET_CYTOSCAPE_JS,
+        ASSET_CYTOSCAPE_ELK_JS,
+        ASSET_CYTOSCAPE_SVG_JS,
+    ]
+    .map(escape_script_tag);
+
+    let size: usize = scripts.iter().map(|s| s.len()).sum();
+    let mut html = String::with_capacity(size + safe_snapshot_json.len() + 8192);
+
+    html.push_str("<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"");
+    html.push_str(theme_attr);
+    html.push_str("\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>");
+    html.push_str(&safe_title_html);
+    html.push_str("</title>\n<style id=\"rsysdsl-theme-style\">");
+    html.push_str(STANDALONE_THEME_CSS);
+    html.push_str("</style>\n");
+    for script in &scripts {
+        html.push_str("<script>");
+        html.push_str(script);
+        html.push_str("</script>\n");
+    }
+    html.push_str("</head>\n<body>\n<script>\n(function() {\n");
+    html.push_str("  const MODEL_TITLE = ");
+    html.push_str(&safe_title_js);
+    html.push_str(";\n  const SNAPSHOT = ");
+    html.push_str(&safe_snapshot_json);
+    html.push_str(";\n  window.__RSYSDSL_SNAPSHOT__ = SNAPSHOT;\n");
+    html.push_str(MOUNT_JS);
 
     let dim_sets = product_dim_sets(model);
     if !dim_sets.is_empty() {

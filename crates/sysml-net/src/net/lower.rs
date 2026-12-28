@@ -40,8 +40,31 @@ impl Network {
         warnings.extend(self.open_loops(&system));
         let requirements = self.lower_requirements(&streams, &nodes);
         warnings.extend(self.drafts.iter().map(|d| d.warning()));
-        // By name, as the elaborator orders them (its parts are a BTreeMap) and as the warning
-        // lists them.
+        let mut spec = NetSpec {
+            system,
+            nodes,
+            links,
+            streams,
+            gptp,
+            other_domains,
+            sim,
+            requirements,
+            control_loops: self.lower_loops(),
+            mipi_channels: self.mipi_channels.clone(),
+            pipelines: self.pipelines.clone(),
+            services: self.services.clone(),
+            warnings,
+            code_defaults: Vec::new(),
+            findings: Vec::new(),
+            checked: self.checked,
+        };
+        spec.findings = crate::check::check_config(&spec);
+        Ok(spec)
+    }
+
+    /// By name, as the elaborator orders them (its parts are a BTreeMap) and as the warning
+    /// lists them.
+    fn lower_loops(&self) -> Vec<ControlLoopSpec> {
         let mut control_loops: Vec<ControlLoopSpec> = self
             .loops
             .iter()
@@ -62,26 +85,7 @@ impl Network {
             })
             .collect();
         control_loops.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut spec = NetSpec {
-            system,
-            nodes,
-            links,
-            streams,
-            gptp,
-            other_domains,
-            sim,
-            requirements,
-            control_loops,
-            mipi_channels: self.mipi_channels.clone(),
-            pipelines: self.pipelines.clone(),
-            services: self.services.clone(),
-            warnings,
-            code_defaults: Vec::new(),
-            findings: Vec::new(),
-            checked: self.checked,
-        };
-        spec.findings = crate::check::check_config(&spec);
-        Ok(spec)
+        control_loops
     }
 
     /// The control loops are simulated without their effect on what they control.

@@ -11,7 +11,6 @@ sysml-analyze/src/design_space.rs DesignSpace::evaluate_model 98
 sysml-analyze/src/design_space.rs DesignSpace::new 195
 sysml-analyze/src/design_space.rs resolve_range 65
 sysml-analyze/src/expr_eval.rs Evaluator::binary 88
-sysml-analyze/src/expr_eval.rs Evaluator::eval 76
 sysml-analyze/src/ir_validate.rs validate 81
 sysml-analyze/src/layer_proposal.rs layers 77
 sysml-analyze/src/lint.rs collect_nonlib_reqs 106
@@ -95,7 +94,6 @@ sysml-net/src/control.rs resolve_patch_path 63
 sysml-net/src/feed.rs PcapNgFeeder::enqueue_packet 72
 sysml-net/src/feed.rs PcapNgFeeder::poll_tx_bytes 69
 sysml-net/src/net/import.rs import_requirements 61
-sysml-net/src/net/lower.rs Network::to_spec 62
 sysml-net/src/net/lower.rs lower_streams 76
 sysml-net/src/net/packet.rs Window::splice_at_12 79
 sysml-net/src/net/vocabulary.rs to_sysml 67
@@ -121,7 +119,7 @@ sysml-net/src/sim/transmit.rs NetSim::on_group_release 76
 sysml-net/src/sim/transmit.rs NetSim::start_tx 102
 sysml-net/src/view.rs LiveView::bucket 80
 sysml-net/src/view.rs fold_bundle 109
-sysml-net/src/view.rs frame 80
+sysml-net/src/view.rs frame 64
 sysml-net/src/view.rs layout 91
 sysml-net/src/wire.rs parse_ptp_message 115
 sysml-net/src/wire.rs ptp_message 64
@@ -140,4 +138,3 @@ sysml-view/src/viewer.rs SnapshotBuilder::convert_part_def 126
 sysml-view/src/viewer.rs SnapshotBuilder::convert_part_usage 81
 sysml-view/src/viewer.rs SnapshotBuilder::convert_requirement_def 63
 sysml-view/src/viewer.rs dim_detached_behaviour 74
-sysml-view/src/viewer.rs render_standalone_html 121
