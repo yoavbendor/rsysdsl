@@ -1,0 +1,423 @@
+//! AST for the `.msysml` Hybrid Declarative + Incremental Patch Micro-DSL.
+
+use sysml_ir::product_line::PlRole;
+use sysml_ir::{BudgetRole, Direction, FmeaEntry, SafetyGoalMeta, TbdPhase};
+
+/// A parsed `.msysml` script (full model or incremental patch).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MicroScript {
+    pub use_std: bool,
+    pub items: Vec<ScriptItem>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ScriptItem {
+    Pkg(PkgStmt),
+}
+
+/// Either `pkg Name (...) { ... }`, `upsert pkg Name (...) { ... }`, or `in pkg Name { ... }`.
+#[derive(Debug, Clone)]
+pub(crate) struct PkgStmt {
+    pub name: String,
+    pub mode: PkgMode,
+    pub is_library: bool,
+    pub layer: Option<String>,
+    pub doc: Option<String>,
+    pub items: Vec<PkgItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PkgMode {
+    Declare,
+    Upsert,
+    Patch,
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum PkgItem {
+    Import(String),
+    SubPkg(PkgStmt),
+    Port(PortDecl),
+    Item(ItemDecl),
+    Enum(EnumDecl),
+    AttrDef(AttrDefDecl),
+    Interface(InterfaceDecl),
+    ConnectionDef(ConnDefDecl),
+    FlowDef(FlowDefDecl),
+    FlowUsage(FlowUsageDecl),
+    Part(PartDecl),
+    PkgPartUsage(PartUsageDecl),
+    Variation(VariationDecl),
+    Req(ReqDecl),
+    Verify(VerifyDecl),
+    Analysis(AnalysisDecl),
+    Calc(CalcDecl),
+    Action(ActionDecl),
+    State(StateDecl),
+    ViewDef(ViewDefDecl),
+    ViewUsage(ViewUsageDecl),
+    MetadataDef(MetadataDefDecl),
+    Alloc(String, String),
+    LogicClause(LogicClauseDecl),
+    SetAttr(SetAttrPatch),
+    Remove(RemovePatch),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EnumDecl {
+    pub name: String,
+    pub doc: Option<String>,
+    pub variants: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AttrDefDecl {
+    pub name: String,
+    pub is_abstract: bool,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub attrs: Vec<AttrDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ConnDefDecl {
+    pub name: String,
+    pub is_abstract: bool,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub ends: Vec<(String, String)>,
+    pub attrs: Vec<AttrDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FlowDefDecl {
+    pub name: String,
+    pub is_abstract: bool,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub attrs: Vec<AttrDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FlowUsageDecl {
+    pub name: Option<String>,
+    pub type_name: Option<String>,
+    pub item_type: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PortionDecl {
+    pub is_snapshot: bool,
+    pub name: String,
+    pub type_name: String,
+    pub doc: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct VerifyDecl {
+    pub name: String,
+    pub subject: Option<String>,
+    pub doc: Option<String>,
+    pub verifies: Vec<(String, Option<String>)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AnalysisDecl {
+    pub name: String,
+    pub subject: Option<String>,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub asserts: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ViewDefDecl {
+    pub name: String,
+    pub is_abstract: bool,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ViewUsageDecl {
+    pub name: String,
+    pub type_name: Option<String>,
+    pub doc: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MetadataDefDecl {
+    pub name: String,
+    pub is_abstract: bool,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub attrs: Vec<AttrDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LogicClauseDecl {
+    pub is_rule: bool,
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SetAttrPatch {
+    pub target_def: String,
+    pub attr_name: String,
+    pub value: AttrValue,
+    pub unit: Option<UnitSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RemovePatch {
+    pub target_def: String,
+    pub member: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TbdSpec {
+    pub reason: String,
+    pub owner: Option<String>,
+    pub resolve_by: TbdPhase,
+    pub raw_phase: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum UnitSpec {
+    Symbol(String),
+    Dimensionless,
+    Tbd(TbdSpec),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum AttrValue {
+    None,
+    Expr(String),
+    Tbd(TbdSpec),
+    /// Error case: `TBD(...)` combined with a concrete default value.
+    TbdWithDefault(TbdSpec, String),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AttrDecl {
+    pub name: String,
+    pub redefines: bool,
+    pub direction: Option<Direction>,
+    pub type_name: Option<String>,
+    pub value: AttrValue,
+    pub unit: Option<UnitSpec>,
+    pub custom_unit: Option<String>,
+    pub budget_role: Option<BudgetRole>,
+    pub budget_aggregate: bool,
+    pub is_evidence: bool,
+    pub doc: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DirectedItemDecl {
+    pub direction: Direction,
+    pub name: String,
+    pub type_name: String,
+    pub redefines: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PortDecl {
+    pub name: String,
+    pub is_symmetric: bool,
+    pub is_abstract: bool,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub items: Vec<DirectedItemDecl>,
+    pub attrs: Vec<AttrDecl>,
+    pub tbd: Option<TbdSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ItemDecl {
+    pub name: String,
+    pub is_abstract: bool,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub attrs: Vec<AttrDecl>,
+    pub tbd: Option<TbdSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EndDecl {
+    pub name: String,
+    pub type_name: String,
+    pub conjugated: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct InterfaceDecl {
+    pub name: String,
+    pub is_abstract: bool,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub ends: Vec<EndDecl>,
+    pub attrs: Vec<AttrDecl>,
+    pub tbd: Option<TbdSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct VariationDecl {
+    pub name: String,
+    pub base: String,
+    pub variants: Vec<(String, String)>,
+    pub doc: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PartUsageDecl {
+    pub name: String,
+    pub type_name: String,
+    pub redefines: bool,
+    pub multiplicity: Option<sysml_ir::Multiplicity>,
+    pub doc: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PortUsageDecl {
+    pub name: String,
+    pub type_name: Option<String>,
+    pub conjugated: bool,
+    pub redefines: bool,
+    pub multiplicity: Option<sysml_ir::Multiplicity>,
+    pub doc: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ConnectDecl {
+    pub name: Option<String>,
+    pub via: Option<String>,
+    pub from: String,
+    pub to: String,
+    pub tbd: Option<TbdSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BindDecl {
+    pub attr: String,
+    pub expr: Option<String>,
+    pub total: Option<BudgetRole>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SatisfyDecl {
+    pub req: String,
+    pub id: Option<String>,
+    pub by: Option<String>,
+    pub bindings: Vec<BindDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AsilDecompDecl {
+    pub goal: String,
+    pub left_part: String,
+    pub left_asil: String,
+    pub right_part: String,
+    pub right_asil: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PartDecl {
+    pub name: String,
+    pub is_abstract: bool,
+    pub is_individual: bool,
+    pub pl_role: Option<PlRole>,
+    pub core: Option<String>,
+    pub variant_of: Option<String>,
+    pub features: Vec<String>,
+    pub requires: Vec<String>,
+    pub excludes: Vec<String>,
+    pub adapts: Vec<(String, String)>,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub attrs: Vec<AttrDecl>,
+    pub parts: Vec<PartUsageDecl>,
+    pub ports: Vec<PortUsageDecl>,
+    pub connects: Vec<ConnectDecl>,
+    pub flows: Vec<FlowUsageDecl>,
+    pub bindings: Vec<(String, String)>,
+    pub portions: Vec<PortionDecl>,
+    pub allocates: Vec<(String, String)>,
+    pub performs: Vec<String>,
+    pub exhibits: Vec<String>,
+    pub satisfies: Vec<SatisfyDecl>,
+    pub independent: Vec<(String, String)>,
+    pub fmea: Vec<FmeaEntry>,
+    pub asil_decomps: Vec<AsilDecompDecl>,
+    pub tbd: Option<TbdSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ReqDecl {
+    pub name: String,
+    pub id: Option<String>,
+    pub subject: Option<String>,
+    pub strength: Option<String>,
+    pub rationale: Option<String>,
+    pub safety_goal: Option<SafetyGoalMeta>,
+    pub specializes: Vec<String>,
+    pub doc: Option<String>,
+    pub attrs: Vec<AttrDecl>,
+    pub requires: Vec<String>,
+    pub logic_lines: Vec<String>,
+    pub tbd: Option<TbdSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CalcDecl {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub locals: Vec<(String, String)>,
+    pub return_unit: String,
+    pub rate_of: Option<String>,
+    pub doc: Option<String>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ActionDecl {
+    pub name: String,
+    pub subject_param: Option<(String, String)>,
+    pub doc: Option<String>,
+    pub assigns: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ModeDecl {
+    pub name: String,
+    pub entry: Option<String>,
+    pub do_action: Option<String>,
+    pub exit: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TransDecl {
+    pub trigger: Option<String>,
+    pub after_expr: Option<String>,
+    pub after_unit: Option<String>,
+    pub when_expr: Option<String>,
+    pub from: String,
+    pub to: String,
+    pub guard: Option<String>,
+    pub effect: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StateDecl {
+    pub name: String,
+    pub subject: Option<String>,
+    pub initial: Option<String>,
+    pub doc: Option<String>,
+    pub modes: Vec<ModeDecl>,
+    pub transitions: Vec<TransDecl>,
+    pub tbd: Option<TbdSpec>,
+}

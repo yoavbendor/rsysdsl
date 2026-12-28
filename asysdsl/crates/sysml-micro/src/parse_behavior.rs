@@ -1,0 +1,391 @@
+//! Parsers for `req`, `calc`, `action`, `state`, and `logic_rule`/`logic_fact`.
+
+use sysml_ir::SafetyGoalMeta;
+
+use crate::ast::{ActionDecl, CalcDecl, LogicClauseDecl, ModeDecl, ReqDecl, StateDecl, TransDecl};
+use crate::lexer::Tok;
+use crate::parse_util::{
+    parse_attr_decl, parse_raw_expr, parse_specializes, parse_tbd_args, Cursor,
+};
+
+pub(crate) fn parse_req_decl(
+    c: &mut Cursor,
+    doc: Option<String>,
+) -> Result<ReqDecl, (usize, String)> {
+    let name = c.expect_ident()?;
+    let id = match c.peek().kind.clone() {
+        Tok::Str(s) => {
+            c.bump();
+            Some(s)
+        }
+        _ => None,
+    };
+    let subject = if c.eat_kw("on") {
+        Some(c.expect_ident()?)
+    } else {
+        None
+    };
+    let specializes = parse_specializes(c)?;
+    let mut decl = ReqDecl {
+        name,
+        id,
+        subject,
+        strength: None,
+        rationale: None,
+        safety_goal: None,
+        specializes,
+        doc,
+        attrs: Vec::new(),
+        requires: Vec::new(),
+        logic_lines: Vec::new(),
+        tbd: None,
+    };
+    parse_req_tags(c, &mut decl)?;
+    if c.eat_sym('{') {
+        parse_req_body(c, &mut decl)?;
+        c.expect_sym('}')?;
+    }
+    c.eat_semi();
+    Ok(decl)
+}
+
+fn parse_req_tags(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, String)> {
+    while c.eat_sym('@') {
+        let tag = c.expect_ident()?;
+        match tag.as_str() {
+            "rationale" => {
+                c.expect_sym('(')?;
+                decl.rationale = Some(c.expect_str()?);
+                c.expect_sym(')')?;
+            }
+            "strength" => {
+                c.expect_sym('(')?;
+                decl.strength = Some(match c.peek().kind.clone() {
+                    Tok::Ident(s) | Tok::Str(s) => {
+                        c.bump();
+                        s
+                    }
+                    _ => return c.err("expected strength name"),
+                });
+                c.expect_sym(')')?;
+            }
+            "safety_goal" => decl.safety_goal = Some(parse_safety_goal(c)?),
+            "tbd" | "TBD" => decl.tbd = Some(parse_tbd_args(c)?),
+            other => return c.err(format!("unknown requirement tag `@{other}`")),
+        }
+    }
+    Ok(())
+}
+
+fn parse_safety_goal(c: &mut Cursor) -> Result<SafetyGoalMeta, (usize, String)> {
+    c.expect_sym('(')?;
+    let mut meta = SafetyGoalMeta::default();
+    while !c.at_sym(')') && !c.at_eof() {
+        let key = c.expect_ident()?;
+        c.expect_sym(':')?;
+        match key.as_str() {
+            "asil" => meta.asil = c.expect_ident()?,
+            "safe_state" => meta.safe_state = c.expect_str()?,
+            "ftti_ms" => match c.peek().kind.clone() {
+                Tok::Num(n) => {
+                    c.bump();
+                    meta.ftti_ms = Some(
+                        n.parse::<u32>()
+                            .map_err(|_| (c.line(), "invalid ftti_ms".into()))?,
+                    );
+                }
+                _ => return c.err("expected integer for ftti_ms"),
+            },
+            other => return c.err(format!("unknown @safety_goal key `{other}`")),
+        }
+        if !c.eat_sym(',') {
+            break;
+        }
+    }
+    c.expect_sym(')')?;
+    Ok(meta)
+}
+
+fn parse_req_body(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, String)> {
+    while !c.at_sym('}') && !c.at_eof() {
+        let doc = c.take_docs();
+        if c.eat_kw("attr") {
+            decl.attrs.push(parse_attr_decl(c, None, doc)?);
+        } else if c.eat_kw("require") {
+            decl.requires.push(parse_raw_expr(c, &[';', '}'])?);
+            c.eat_semi();
+        } else if c.eat_kw("logic") {
+            decl.logic_lines.push(c.expect_str()?);
+            c.eat_semi();
+        } else {
+            return c.err(format!(
+                "unexpected token in req `{}`: {:?}",
+                decl.name,
+                c.peek().kind
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_calc_decl(
+    c: &mut Cursor,
+    doc: Option<String>,
+) -> Result<CalcDecl, (usize, String)> {
+    let name = c.expect_ident()?;
+    c.expect_sym('(')?;
+    let mut params = Vec::new();
+    while !c.at_sym(')') && !c.at_eof() {
+        let pname = c.expect_ident()?;
+        c.expect_sym(':')?;
+        let unit = parse_unit_text(c)?;
+        params.push((pname, unit));
+        if !c.eat_sym(',') {
+            break;
+        }
+    }
+    c.expect_sym(')')?;
+    let return_unit = if matches!(c.peek().kind, Tok::Arrow) {
+        c.bump();
+        parse_unit_text(c)?
+    } else {
+        "1".into()
+    };
+    let rate_of = if c.eat_sym('(') {
+        let key = c.expect_ident()?;
+        if key != "rate_of" {
+            return c.err(format!("unknown calc option `{key}`, expected `rate_of`"));
+        }
+        c.expect_sym(':')?;
+        let target = c.expect_ident()?;
+        c.expect_sym(')')?;
+        Some(target)
+    } else {
+        None
+    };
+    c.expect_sym('{')?;
+    let mut locals = Vec::new();
+    while c.eat_kw("let") {
+        let lname = c.expect_ident()?;
+        c.expect_sym('=')?;
+        let lexpr = crate::parse_util::parse_calc_let_expr(c, &[';', '}'])?;
+        c.eat_semi();
+        locals.push((lname, lexpr));
+    }
+    let body = crate::parse_util::parse_calc_expr(c, &[';', '}'])?;
+    c.eat_semi();
+    c.expect_sym('}')?;
+    Ok(CalcDecl {
+        name,
+        params,
+        locals,
+        return_unit,
+        rate_of,
+        doc,
+        body,
+    })
+}
+
+fn parse_unit_text(c: &mut Cursor) -> Result<String, (usize, String)> {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    while !c.at_eof() {
+        if depth == 0 && (c.at_sym(',') || c.at_sym(')') || c.at_sym('{') || c.at_sym('(')) {
+            break;
+        }
+        match c.peek().kind.clone() {
+            Tok::Ident(s) | Tok::Num(s) => {
+                c.bump();
+                out.push_str(&s);
+            }
+            Tok::Sym(ch @ ('*' | '/' | '^' | '(' | ')')) => {
+                if ch == '(' {
+                    depth += 1;
+                } else if ch == ')' {
+                    depth = depth.saturating_sub(1);
+                }
+                c.bump();
+                out.push(ch);
+            }
+            _ => break,
+        }
+    }
+    if out.is_empty() {
+        return c.err("expected unit symbol");
+    }
+    Ok(out)
+}
+
+pub(crate) fn parse_action_decl(
+    c: &mut Cursor,
+    doc: Option<String>,
+) -> Result<ActionDecl, (usize, String)> {
+    let name = c.expect_ident()?;
+    let mut subject_param = None;
+    if c.eat_sym('(') {
+        if !c.at_sym(')') {
+            let pname = c.expect_ident()?;
+            c.expect_sym(':')?;
+            let _ = c.eat_sym('&');
+            let _ = c.eat_kw("mut");
+            let ty = c.expect_ident()?;
+            subject_param = Some((pname, ty));
+        }
+        c.expect_sym(')')?;
+    }
+    let mut assigns = Vec::new();
+    if c.eat_sym('{') {
+        while !c.at_sym('}') && !c.at_eof() {
+            let lhs = crate::parse_part::parse_dotted(c)?;
+            c.expect_sym('=')?;
+            let rhs = parse_raw_expr(c, &[';', '}'])?;
+            c.eat_semi();
+            assigns.push((lhs, rhs));
+        }
+        c.expect_sym('}')?;
+    }
+    c.eat_semi();
+    Ok(ActionDecl {
+        name,
+        subject_param,
+        doc,
+        assigns,
+    })
+}
+
+pub(crate) fn parse_state_decl(
+    c: &mut Cursor,
+    doc: Option<String>,
+) -> Result<StateDecl, (usize, String)> {
+    let name = c.expect_ident()?;
+    let subject = if c.eat_kw("on") {
+        Some(c.expect_ident()?)
+    } else {
+        None
+    };
+    let tbd = crate::parse_util::parse_opt_tbd_tag(c)?;
+    let mut decl = StateDecl {
+        name,
+        subject,
+        initial: None,
+        doc,
+        modes: Vec::new(),
+        transitions: Vec::new(),
+        tbd,
+    };
+    if c.eat_sym('{') {
+        while !c.at_sym('}') && !c.at_eof() {
+            let _ = c.take_docs();
+            if c.eat_kw("initial") {
+                decl.initial = Some(c.expect_ident()?);
+                c.eat_semi();
+            } else if c.eat_kw("mode") {
+                decl.modes.push(parse_mode(c)?);
+            } else if c.eat_kw("on") {
+                let trig = Some(c.expect_ident()?);
+                decl.transitions
+                    .push(parse_trans(c, trig, None, None, None)?);
+            } else if c.eat_kw("when") {
+                let wexpr = parse_raw_expr(c, &[';'])?;
+                decl.transitions
+                    .push(parse_trans(c, None, None, None, Some(wexpr))?);
+            } else if c.eat_kw("after") {
+                let expr = parse_raw_expr(c, &[';'])?;
+                let unit = match c.peek().kind.clone() {
+                    Tok::Bracket(u) => {
+                        c.bump();
+                        Some(u)
+                    }
+                    _ => None,
+                };
+                decl.transitions
+                    .push(parse_trans(c, None, Some(expr), unit, None)?);
+            } else {
+                return c.err(format!(
+                    "unexpected token in state `{}`: {:?}",
+                    decl.name,
+                    c.peek().kind
+                ));
+            }
+        }
+        c.expect_sym('}')?;
+    }
+    c.eat_semi();
+    Ok(decl)
+}
+
+fn parse_mode(c: &mut Cursor) -> Result<ModeDecl, (usize, String)> {
+    let name = c.expect_ident()?;
+    let (mut entry, mut do_action, mut exit) = (None, None, None);
+    while !c.at_eof() {
+        if c.eat_kw("entry") {
+            c.expect_sym(':')?;
+            entry = Some(c.expect_ident()?);
+        } else if c.eat_kw("do") {
+            c.expect_sym(':')?;
+            do_action = Some(c.expect_ident()?);
+        } else if c.eat_kw("exit") {
+            c.expect_sym(':')?;
+            exit = Some(c.expect_ident()?);
+        } else {
+            break;
+        }
+    }
+    c.eat_semi();
+    Ok(ModeDecl {
+        name,
+        entry,
+        do_action,
+        exit,
+    })
+}
+
+fn parse_trans(
+    c: &mut Cursor,
+    trigger: Option<String>,
+    after_expr: Option<String>,
+    after_unit: Option<String>,
+    when_expr: Option<String>,
+) -> Result<TransDecl, (usize, String)> {
+    if !c.eat_kw("from") {
+        return c.err("expected `from` in transition");
+    }
+    let from = c.expect_ident()?;
+    if !matches!(c.peek().kind, Tok::Arrow) {
+        return c.err("expected `->` in transition");
+    }
+    c.bump();
+    let to = c.expect_ident()?;
+    let guard = if c.eat_kw("when") {
+        Some(parse_raw_expr(c, &[';', '}'])?)
+    } else {
+        None
+    };
+    let effect = if c.eat_kw("effect") {
+        c.expect_sym(':')?;
+        Some(c.expect_ident()?)
+    } else {
+        None
+    };
+    c.eat_semi();
+    Ok(TransDecl {
+        trigger,
+        after_expr,
+        after_unit,
+        when_expr,
+        from,
+        to,
+        guard,
+        effect,
+    })
+}
+
+pub(crate) fn parse_logic_clause(
+    c: &mut Cursor,
+    is_rule: bool,
+) -> Result<LogicClauseDecl, (usize, String)> {
+    let id = c.expect_ident()?;
+    let text = c.expect_str()?;
+    c.eat_semi();
+    Ok(LogicClauseDecl { is_rule, id, text })
+}

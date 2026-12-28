@@ -1,0 +1,28 @@
+//! `sysml-micro` — Hybrid Declarative + Incremental Patch Micro-DSL, in-memory static checker,
+//! and direct zero-LLVM `sysml-ir -> WebAssembly` behavioral JIT compiler.
+
+mod ast;
+mod check;
+mod check_exprs;
+mod check_pl_safety;
+mod check_ports;
+mod check_types;
+mod diag;
+mod lexer;
+mod logic_solver;
+mod lower;
+mod lower_ir_ext;
+mod parse_behavior;
+mod parse_ir_ext;
+mod parse_part;
+mod parse_util;
+mod parser;
+mod session;
+mod wasm_encode;
+mod wasm_jit;
+mod wasm_validate;
+
+pub use diag::{MicroDiagnostic, MicroReport, MicroTimings};
+pub use session::MicroSession;
+pub use wasm_jit::{CompiledWasm, WasmLayout};
+pub use wasm_validate::validate_wasm_bytes;
