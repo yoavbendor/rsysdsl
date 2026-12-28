@@ -97,6 +97,38 @@ pub fn emit_net_sysml(spec: &NetSpec) -> String {
                     max_loss_ratio
                 ));
             }
+            RequirementSpec::DomainSyncAccuracy {
+                id,
+                domain,
+                max_offset_s,
+                settle_time_s,
+            } => {
+                out.push_str(&format!(
+                    "    satisfy requirement {id} : SyncAccuracy {{ attribute :>> maxOffset = {:.9} [s]; attribute :>> settleTime = {:.6} [s]; }} by {domain};\n",
+                    max_offset_s, settle_time_s
+                ));
+            }
+            RequirementSpec::CrossDomainAccuracy {
+                id,
+                node,
+                max_error_s,
+                settle_time_s,
+                ..
+            } => {
+                out.push_str(&format!(
+                    "    satisfy requirement {id} : CrossDomainAccuracy {{ attribute :>> maxError = {:.9} [s]; attribute :>> settleTime = {:.6} [s]; }} by {node};\n",
+                    max_error_s, settle_time_s
+                ));
+            }
+            RequirementSpec::PipelineDeadline {
+                id,
+                pipeline,
+                max_overrun_drops,
+            } => {
+                out.push_str(&format!(
+                    "    satisfy requirement {id} : PipelineDeadline {{ attribute :>> maxOverrunDrops = {max_overrun_drops}; }} by {pipeline};\n"
+                ));
+            }
         }
     }
 

@@ -366,6 +366,75 @@ impl PortSpec {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticGroupEntry {
+    #[serde(default = "default_vlan_one")]
+    pub vid: u16,
+    pub group: String,
+    #[serde(default)]
+    pub ports: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagementCpuSpec {
+    #[serde(default = "default_mcu_queue")]
+    pub max_queue: usize,
+    #[serde(default = "default_ptp_rx_s")]
+    pub ptp_rx_s: f64,
+    #[serde(default = "default_ptp_tx_s")]
+    pub ptp_tx_s: f64,
+    #[serde(default = "default_ts_read_s")]
+    pub timestamp_read_s: f64,
+    #[serde(default)]
+    pub background_load: f64,
+    #[serde(default = "default_table_write_s")]
+    pub table_write_s: f64,
+    #[serde(default = "default_flash_write_s")]
+    pub flash_write_s: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reboot_at_s: Option<f64>,
+    #[serde(default = "default_reboot_dur_s")]
+    pub reboot_duration_s: f64,
+}
+
+fn default_mcu_queue() -> usize {
+    32
+}
+fn default_ptp_rx_s() -> f64 {
+    50e-6
+}
+fn default_ptp_tx_s() -> f64 {
+    20e-6
+}
+fn default_ts_read_s() -> f64 {
+    50e-6
+}
+fn default_table_write_s() -> f64 {
+    100e-6
+}
+fn default_flash_write_s() -> f64 {
+    45e-3
+}
+fn default_reboot_dur_s() -> f64 {
+    1.0
+}
+
+impl Default for ManagementCpuSpec {
+    fn default() -> Self {
+        Self {
+            max_queue: default_mcu_queue(),
+            ptp_rx_s: default_ptp_rx_s(),
+            ptp_tx_s: default_ptp_tx_s(),
+            timestamp_read_s: default_ts_read_s(),
+            background_load: 0.0,
+            table_write_s: default_table_write_s(),
+            flash_write_s: default_flash_write_s(),
+            reboot_at_s: None,
+            reboot_duration_s: default_reboot_dur_s(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BridgeSpec {
     #[serde(default)]
@@ -380,6 +449,8 @@ pub struct BridgeSpec {
     pub multicast_entries: Option<u32>,
     #[serde(default)]
     pub unknown_multicast: UnknownMulticast,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub static_groups: Vec<StaticGroupEntry>,
     #[serde(default)]
     pub loop_protection: LoopProtection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -390,6 +461,9 @@ pub struct BridgeSpec {
     /// Optional management CPU capacity in messages/sec (default: 2000 msg/s when modeled).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management_capacity_mps: Option<f64>,
+    /// Optional detailed management CPU controller model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management: Option<ManagementCpuSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
 }
@@ -407,10 +481,12 @@ impl Default for BridgeSpec {
             shared_buffer_b: None,
             multicast_entries: None,
             unknown_multicast: UnknownMulticast::Flood,
+            static_groups: Vec::new(),
             loop_protection: LoopProtection::None,
             tcam_rules: Vec::new(),
             management_bg_load: None,
             management_capacity_mps: None,
+            management: None,
             allow: Vec::new(),
         }
     }
@@ -436,6 +512,18 @@ pub struct NodeSpec {
     pub reassembly_buffer_b: Option<f64>,
     #[serde(default)]
     pub grandmaster_capable: bool,
+    /// Optional primary gPTP domain name for multi-domain networks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_domain: Option<String>,
+    /// Optional secondary gPTP domains this node also tracks (enables cross-domain conversion).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_domains: Vec<String>,
+    /// Late startup: time when power is applied (0.0 = always on).
+    #[serde(default)]
+    pub power_on_s: f64,
+    /// Late startup: boot duration after power_on_s before node transmits/receives.
+    #[serde(default)]
+    pub boot_time_s: f64,
 }
 
 fn default_rx_proc() -> f64 {
@@ -458,6 +546,10 @@ impl NodeSpec {
             reassembly_timeout_s: default_reasm_timeout(),
             reassembly_buffer_b: None,
             grandmaster_capable: matches!(kind, NodeKind::Ecu | NodeKind::Mcu),
+            time_domain: None,
+            other_domains: Vec::new(),
+            power_on_s: 0.0,
+            boot_time_s: 0.0,
         }
     }
 
@@ -473,7 +565,15 @@ impl NodeSpec {
             reassembly_timeout_s: 0.0,
             reassembly_buffer_b: None,
             grandmaster_capable: false,
+            time_domain: None,
+            other_domains: Vec::new(),
+            power_on_s: 0.0,
+            boot_time_s: 0.0,
         }
+    }
+
+    pub fn ready_at_s(&self) -> f64 {
+        self.power_on_s + self.boot_time_s
     }
 
     pub fn port(&self, name: &str) -> Option<(usize, &PortSpec)> {
@@ -498,8 +598,33 @@ pub struct LinkSpec {
     pub delay_ba_s: f64,
     #[serde(default)]
     pub bit_error_rate: f64,
+    #[serde(default)]
+    pub connected_at_s: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnected_at_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnected_at_s: Option<f64>,
+    #[serde(default)]
+    pub link_up_time_s: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
+}
+
+impl LinkSpec {
+    pub fn is_up_at(&self, t_s: f64) -> bool {
+        if t_s < self.connected_at_s + self.link_up_time_s {
+            return false;
+        }
+        if let Some(disc) = self.disconnected_at_s {
+            if t_s >= disc {
+                match self.reconnected_at_s {
+                    Some(rec) => return t_s >= rec + self.link_up_time_s,
+                    None => return false,
+                }
+            }
+        }
+        true
+    }
 }
 
 fn default_link_delay() -> f64 {
@@ -568,6 +693,69 @@ fn default_mtu() -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MipiChannelSpec {
+    pub name: String,
+    pub camera: String,
+    pub ecu: String,
+    pub port: String,
+    #[serde(default = "default_mipi_fps")]
+    pub fps: f64,
+    #[serde(default = "default_mipi_bytes")]
+    pub frame_bytes: u64,
+    #[serde(default = "default_mipi_transfer_s")]
+    pub transfer_s: f64,
+    #[serde(default = "default_mipi_fifo")]
+    pub fifo_depth: usize,
+}
+
+fn default_mipi_fps() -> f64 {
+    30.0
+}
+fn default_mipi_bytes() -> u64 {
+    2_073_600
+}
+fn default_mipi_transfer_s() -> f64 {
+    0.026_666_667
+}
+fn default_mipi_fifo() -> usize {
+    4
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PipelineSpec {
+    pub name: String,
+    pub ecu: String,
+    #[serde(default)]
+    pub trigger_inputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emit_stream: Option<String>,
+    #[serde(default = "default_pipe_proc_s")]
+    pub processing_s: f64,
+    #[serde(default = "default_pipe_inflight")]
+    pub max_in_flight: usize,
+}
+
+fn default_pipe_proc_s() -> f64 {
+    0.002
+}
+fn default_pipe_inflight() -> usize {
+    2
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SomeIpServiceSpec {
+    pub name: String,
+    pub service_id: u16,
+    pub provider: String,
+    #[serde(default)]
+    pub subscribers: Vec<String>,
+    #[serde(default)]
+    pub offer_at_s: f64,
+    #[serde(default)]
+    pub find_at_s: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum RequirementSpec {
     SyncAccuracy {
@@ -576,11 +764,33 @@ pub enum RequirementSpec {
         #[serde(default = "default_settle")]
         settle_time_s: f64,
     },
+    DomainSyncAccuracy {
+        id: String,
+        domain: String,
+        max_offset_s: f64,
+        #[serde(default = "default_settle")]
+        settle_time_s: f64,
+    },
+    CrossDomainAccuracy {
+        id: String,
+        node: String,
+        from_domain: String,
+        to_domain: String,
+        max_error_s: f64,
+        #[serde(default = "default_settle")]
+        settle_time_s: f64,
+    },
     StreamDeadline {
         id: String,
         stream: String,
         #[serde(default)]
         max_loss_ratio: f64,
+    },
+    PipelineDeadline {
+        id: String,
+        pipeline: String,
+        #[serde(default)]
+        max_overrun_drops: u64,
     },
 }
 
@@ -601,12 +811,20 @@ pub struct NetSpec {
     pub trace_level: TraceLevel,
     #[serde(default)]
     pub gptp: GptpDomainSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gptp_domains: Vec<GptpDomainSpec>,
     #[serde(default)]
     pub nodes: Vec<NodeSpec>,
     #[serde(default)]
     pub links: Vec<LinkSpec>,
     #[serde(default)]
     pub streams: Vec<StreamSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mipi_channels: Vec<MipiChannelSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipelines: Vec<PipelineSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<SomeIpServiceSpec>,
     #[serde(default)]
     pub requirements: Vec<RequirementSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -626,11 +844,23 @@ impl NetSpec {
             seed: 1,
             trace_level: TraceLevel::Events,
             gptp: GptpDomainSpec::default(),
+            gptp_domains: Vec::new(),
             nodes: Vec::new(),
             links: Vec::new(),
             streams: Vec::new(),
+            mipi_channels: Vec::new(),
+            pipelines: Vec::new(),
+            services: Vec::new(),
             requirements: Vec::new(),
             metadata: BTreeMap::new(),
+        }
+    }
+
+    pub fn active_domains(&self) -> Vec<&GptpDomainSpec> {
+        if self.gptp_domains.is_empty() {
+            vec![&self.gptp]
+        } else {
+            self.gptp_domains.iter().collect()
         }
     }
 
