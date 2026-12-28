@@ -241,7 +241,7 @@ fn compiler_error(line: &str) -> Option<CheckDiagnostic> {
     }
     let spans = error["spans"].as_array().map_or(&[][..], Vec::as_slice);
     let primary = spans.iter().find(|s| s["is_primary"] == true);
-    let at = primary.or(spans.first());
+    let at = primary.or(spans.first()).map(place_in_the_model);
     let notes = error["children"].as_array().into_iter().flatten();
     let code = at.and_then(marked_code);
     let (message, fix) = problem_and_fix(&CompilerError {
@@ -256,6 +256,18 @@ fn compiler_error(line: &str) -> Option<CheckDiagnostic> {
         code,
         ..CheckDiagnostic::new("rustc", Severity::Error, message, fix)
     })
+}
+
+/// Where the crate itself has the error: a check that a macro writes fails inside the standard
+/// library, and the span says step by step where that code came from. Cargo gives the files of the
+/// crate as relative paths.
+fn place_in_the_model(marked: &serde_json::Value) -> &serde_json::Value {
+    let outward = std::iter::successors(Some(marked), |s| s["expansion"].get("span"));
+    let is_own = |s: &&serde_json::Value| {
+        let file = s["file_name"].as_str();
+        file.is_some_and(|f| !f.starts_with('<') && Path::new(f).is_relative())
+    };
+    outward.into_iter().find(is_own).unwrap_or(marked)
 }
 
 /// The first line of the marked code. A reader of the report may not see line numbers.
@@ -276,6 +288,20 @@ mod tests {
         let network = of("    pub fn network() -> Network = \"lab\";");
         assert_eq!(network.as_deref(), Some("sysml_net network"));
         assert_eq!(of("pub fn mass() -> f64 {"), None);
+    }
+
+    #[test]
+    fn an_error_inside_a_macro_is_placed_in_the_model() {
+        let line = serde_json::json!({"reason": "compiler-message", "message": {
+            "level": "error", "message": "evaluation panicked: too long", "children": [],
+            "spans": [{"file_name": "/rustc/1/library/core/src/panic.rs", "line_start": 62,
+                "is_primary": true, "expansion": {"span": {"file_name": "src/lib.rs",
+                "line_start": 7, "text": [{"text": "    pub power: f64,"}]}}}],
+        }});
+        let found = compiler_error(&line.to_string()).unwrap();
+        assert_eq!(found.file.as_deref(), Some("src/lib.rs"));
+        assert_eq!(found.line, Some(7));
+        assert_eq!(found.code.as_deref(), Some("pub power: f64,"));
     }
 
     #[test]

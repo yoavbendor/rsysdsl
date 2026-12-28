@@ -145,7 +145,9 @@ pub fn expand_part_with(
     ensure_default_derives(&mut item, false);
     let field_table = crate::units_check::sysml_fields_impl(&ident, &item.fields)?;
 
+    let owner = ident.to_string();
     let scope = fields::Scope {
+        name: &owner,
         bases: &attrs.specializes,
         inherits_from_usage: kv.get_str("subsets").is_some() || kv.get_str("redefines").is_some(),
         parts_are_modules: pl.as_ref().is_some_and(|c| c.parts_are_modules),

@@ -430,7 +430,7 @@ impl PortFields {
             ));
         }
         self.redefinition_checks
-            .extend(def.check_redefined(&redefines, "item", "port"));
+            .extend(def.check_redefined(field, &redefines, ("item", "port")));
 
         let direction = direction(&field.attrs);
         self.symmetric &= direction == Some("InOut");

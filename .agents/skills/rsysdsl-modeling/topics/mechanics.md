@@ -2,16 +2,22 @@
 
 Add `use sysml_std::prelude::*;` and specialize these instead of inventing your own:
 
-| You have | Specialize | Its ports |
+| You have | Specialize | Its ports; its own values |
 | --- | --- | --- |
-| a motor | `ElectricMotor`, `BrushlessDcMotor` | `power_in`, `cmd_in`, `mech_out` |
+| a motor | `ElectricMotor`, `BrushlessDcMotor` | `power_in`, `cmd_in`, `mech_out`; `rated_power` |
 | gears, a belt, a shaft | `MechanicalTransmission` | `mech_in`, `mech_out` |
 | a wheel, a brake | `RotatingWheel`, `FrictionBrake` | `drive_in`; `actuation_in` |
-| a pump, a valve, a spray arm | `FluidPump`, `FluidValve`, `FluidDistributor` | `fluid_in`, `fluid_out` |
-| a fan, a housing | `CoolingFan`, `ThermalEnclosure` | `heat_in` |
+| a pump | `FluidPump` | `power_in`, `cmd_in`, `fluid_in`, `fluid_out`; `flow_rate`, `rated_power` |
+| a valve | `FluidValve` | `cmd_in`, `fluid_in`, `fluid_out`; `max_flow_rate`, no power |
+| a spray arm | `FluidDistributor` | `fluid_in`, `fluid_out` |
+| a fan | `CoolingFan` | `power_in`, `heat_in`; `airflow_rate`, `rated_power` |
+| a housing | `ThermalEnclosure` | `heat_in` |
 | a frame, a door switch | `StructuralFrame`, `SafetyInterlockSwitch` | `interlock_status` (switch) |
 | the surroundings | `AmbientEnvironment` | `heat_sink`, `noise_sink` |
 | any other part with a mass | `PhysicalComponent` | `heat_out`, `noise_out` |
+
+`redefines` is only for what the parent has. The electrical power of a valve is an attribute of your own:
+`#[sysml::attr(budget = "power", default = .., unit = "W")]`, without `redefines`.
 
 The links: `MechanicalLink`, `FluidLink`, `ThermalLink`, `AcousticLink`, each from the `out` port to the `in` port.
 
