@@ -40,7 +40,8 @@ pub fn emit_model_split_std(model: &Model) -> (String, String) {
     if uses_units(&own) {
         add_units_package(&mut std);
     }
-    (joined(own), joined(std))
+    let own = sysml_ir::checked::marked(joined(own), model.checked);
+    (own, joined(std))
 }
 
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
@@ -157,6 +158,8 @@ pub fn product_line_view(
 /// `<dir>/<Package>.sysml` per top-level package (`emit --split`).
 pub fn write_split(dir: &Path, model: &Model) -> Result<(), String> {
     for (name, text) in crate::emit::emit_packages_separately(model) {
+        let is_model = !name.starts_with("SysmlStd");
+        let text = sysml_ir::checked::marked(text, model.checked && is_model);
         write_file(&dir.join(format!("{name}.sysml")), &text)?;
     }
     Ok(())

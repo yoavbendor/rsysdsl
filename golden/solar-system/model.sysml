@@ -1414,3 +1414,5 @@ library package SysmlStdUnits {
         attribute symbol : String;
     }
 }
+
+// A crate checks this model with the line sysml_checks!

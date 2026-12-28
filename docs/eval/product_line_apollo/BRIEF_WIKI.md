@@ -8,7 +8,7 @@ You are modeling the Apollo program as a product line with the `rsysdsl` Rust DS
 of facts is the wiki folder `<WIKI>`; there is no other source text. Work alone.
 
 Read only: the pages under `<WIKI>`,
-`<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md`,
+`<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` with its `topics/`,
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/references/PATTERNS.md` (Pattern 11),
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/references/ERRORS.md`.
 Do not read the code, tests, docs or examples of the checkout, and do not use the web.

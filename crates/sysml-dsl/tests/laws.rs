@@ -112,9 +112,7 @@ fn enum_values_and_words_of_sysml() {
 
 #[test]
 fn the_model_has_the_law_and_its_own_names() {
-    let text = emit_model(&Model {
-        packages: vec![tank::sysml_package()],
-    });
+    let text = emit_model(&Model::new(vec![tank::sysml_package()]));
     if let Ok(path) = std::env::var("LAWS_OUT") {
         std::fs::write(path, &text).unwrap();
     }

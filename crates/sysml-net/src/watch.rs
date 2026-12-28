@@ -244,7 +244,9 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
         "{}: {} error(s), {} warning(s), {} note(s), {} draft(s)",
         r.system,
         count("error"),
-        count("warning") + r.warnings.len(),
+        count("warning")
+            + r.warnings.len()
+            + r.run.as_ref().map_or(0, |run| run.run_warnings.len()),
         count("info"),
         r.drafts.len(),
     )];
@@ -279,7 +281,9 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
             .filter(|f| !f.starts_with("allowed"))
             .cloned(),
     );
-    out.extend(r.warnings.iter().map(|w| format!("warning: {w}")));
+    let run_warnings = r.run.iter().flat_map(|run| &run.run_warnings);
+    let warnings = r.warnings.iter().chain(run_warnings);
+    out.extend(warnings.map(|w| format!("warning: {w}")));
     out.extend(r.drafts.iter().cloned());
     out
 }

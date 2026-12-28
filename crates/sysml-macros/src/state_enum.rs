@@ -16,8 +16,9 @@ use crate::field_names::Roots;
 use crate::machine::{self, ActionCall, Actions, RunTransition, Trigger};
 use crate::one_unit;
 use crate::util::{
-    extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, lower_first,
-    quote_opt_str, quote_vec_str, reflect_cfg, specialized, strip_sysml_attrs, KvArgs, RefName,
+    ensure_derives, extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
+    lower_first, quote_opt_str, quote_vec_str, reflect_cfg, specialized, strip_sysml_attrs, KvArgs,
+    RefName,
 };
 use args::{EffectSpec, GuardSpec, TransitionArgs};
 
@@ -50,6 +51,14 @@ fn strip(item: &mut ItemEnum) {
         variant.attrs.retain(|a| !is_sysml_attr(a, "state_type"));
     }
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
+    let of_a_state = [
+        "fmt::Debug",
+        "clone::Clone",
+        "marker::Copy",
+        "cmp::PartialEq",
+        "cmp::Eq",
+    ];
+    ensure_derives(&mut item.attrs, &of_a_state);
 }
 
 pub fn expand(args: TokenStream, mut item: ItemEnum) -> syn::Result<TokenStream> {

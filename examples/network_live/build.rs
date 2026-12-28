@@ -58,6 +58,8 @@ fn read_model(path: PathBuf) -> (String, String) {
         .filter_map(|rest| rest.split('(').next())
         .collect();
     let name = match builders.as_slice() {
+        // Without the line the page gets a watermark.
+        [_] if body.contains("sysml_checks!(") => "checked_network".to_string(),
         [one] => one.trim().to_string(),
         other => panic!(
             "{}: expected one `pub fn <name>() -> Network`, found {}",

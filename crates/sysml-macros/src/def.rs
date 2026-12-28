@@ -1,8 +1,8 @@
 //! What `#[sysml::port]`, `interface`, `item` and `connection` have in common.
 
 use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{Attribute, Field, Ident, Meta, Path};
+use quote::{quote, quote_spanned};
+use syn::{spanned::Spanned, Attribute, Field, Ident, Meta, Path};
 
 use crate::util::{
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr, quote_opt_str,
@@ -52,25 +52,42 @@ impl Def {
         }
     }
 
-    /// A redefined feature must exist in a base, however far up and in whatever crate. Names with
-    /// a path say themselves where they are.
-    pub fn check_redefined(&self, names: &[String], feature: &str, def: &str) -> TokenStream {
-        let start = format!("`redefines` target {feature} `");
-        let end = format!("` does not exist on any specialized ancestor {def}");
-        let names = names
-            .iter()
-            .filter(|n| !self.bases.is_empty() && !n.contains("::") && !n.contains('.'));
-        let checks = names.map(|name| {
-            let bases = &self.bases;
-            quote! {
-                const _: () = assert!(
-                    #(#bases::__sysml_has_field(#name))||*,
-                    concat!(#start, #name, #end)
-                );
-            }
-        });
-        checks.collect()
+    /// The check of the names that this field redefines.
+    pub fn check_redefined(&self, field: &Field, names: &[String], what: Redefined) -> TokenStream {
+        check_redefined(&self.name, &self.bases, field, names, what)
     }
+}
+
+/// What is redefined and in what, in words: `("item", "port")`.
+pub type Redefined = (&'static str, &'static str);
+
+/// A redefined feature must exist in a base, however far up and in whatever crate. Names with a
+/// path say themselves where they are. The error marks the field and names the bases.
+pub fn check_redefined(
+    owner: &str,
+    bases: &[Path],
+    field: &Field,
+    names: &[String],
+    (feature, def): Redefined,
+) -> TokenStream {
+    let base_names: Vec<String> = bases
+        .iter()
+        .map(|b| format!("`{}`", b.segments.last().unwrap().ident))
+        .collect();
+    let end = format!(
+        "does not exist on any specialized ancestor {def} (`{owner}` specializes {})",
+        base_names.join(", ")
+    );
+    let names = names
+        .iter()
+        .filter(|n| !bases.is_empty() && !n.contains("::") && !n.contains('.'));
+    let checks = names.map(|name| {
+        let message = format!("`redefines` target {feature} `{name}` {end}");
+        quote_spanned! {field.ident.span()=>
+            const _: () = assert!(#(#bases::__sysml_has_field(#name))||*, #message);
+        }
+    });
+    checks.collect()
 }
 
 /// `__sysml_has_field`: whether a field of this name, in Rust or SysML, is here or in a

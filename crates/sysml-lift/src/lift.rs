@@ -97,12 +97,23 @@ pub fn lift_sysml_units(units: &[(String, String)]) -> LiftReport {
     let mut ctx = LifterCtx::default();
     let mut packages = Vec::new();
 
+    // Files that hold only library packages do not say whether the model is checked.
+    let (mut marked, mut unmarked) = (false, false);
     for (file_name, src) in units {
-        packages.extend(ctx.lift_file(file_name, src));
+        let read = ctx.lift_file(file_name, src);
+        if !read.iter().all(sysml_ir::is_sysml_std_package) {
+            let is_marked = sysml_ir::checked::is_marked(src);
+            marked |= is_marked;
+            unmarked |= !is_marked;
+        }
+        packages.extend(read);
     }
 
     ctx.stats.unsupported_count = ctx.unsupported.len();
-    let mut model = Model { packages };
+    let mut model = Model {
+        packages,
+        checked: marked && !unmarked,
+    };
     if ctx.has_inner {
         sysml_ir::scope::move_inner_definitions(&mut model);
     }

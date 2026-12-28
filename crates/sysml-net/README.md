@@ -518,7 +518,7 @@ crate provides that binary:
 ```rust
 // src/bin/net-watch-report.rs
 fn main() {
-    sysml_net::watch::emit(&my_network());
+    sysml_net::watch::emit(&checked_network()); // written by `sysml_checks!(my_network)`
 }
 ```
 

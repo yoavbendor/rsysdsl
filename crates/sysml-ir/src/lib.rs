@@ -8,6 +8,7 @@
 //! - `sysml-cli` (agent-native CLI tooling)
 
 pub mod behavior;
+pub mod checked;
 pub mod expr;
 mod formula;
 pub mod index;

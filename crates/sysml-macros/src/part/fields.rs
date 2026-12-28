@@ -7,6 +7,7 @@ use syn::{Field, Fields, Meta, Path, Type};
 
 use crate::attr_usage::build_attr_usage_tokens;
 use crate::def::args_with_body;
+use crate::def::check_redefined;
 use crate::port::item_usage;
 use crate::util::{
     analyze_rust_type, extract_doc, extract_sysml_name_override, inner_type, is_sysml_attr,
@@ -17,6 +18,8 @@ use crate::util::{
 
 /// What the fields need to know about their part.
 pub struct Scope<'a> {
+    /// The name of the part.
+    pub name: &'a str,
     /// The parts it specializes.
     pub bases: &'a [Path],
     /// Rust does not see what a usage inherits from the usages it subsets or redefines.
@@ -160,28 +163,20 @@ impl Scope<'_> {
         }
     }
 
-    /// Each redefined name must exist in a part this one specializes, however far up and in
-    /// whatever crate.
-    fn check_redefinitions(&self, kind: &str, names: &[String], out: &mut FieldsOut) {
-        if self.bases.is_empty() || self.inherits_from_usage {
+    /// Each redefined name must exist in a part this one specializes.
+    fn check_redefinitions(
+        &self,
+        entry: &Entry,
+        kind: &'static str,
+        names: &[String],
+        out: &mut FieldsOut,
+    ) {
+        if self.inherits_from_usage {
             return;
         }
-        let start = format!("`redefines` target {kind} `");
-        for name in names {
-            if name.contains("::") || name.contains('.') {
-                continue;
-            }
-            let in_base = self
-                .bases
-                .iter()
-                .map(|base| quote!(#base::__sysml_has_field(#name)));
-            out.redefinition_checks.push(quote! {
-                const _: () = assert!(
-                    #(#in_base)||*,
-                    concat!(#start, #name, "` does not exist on any specialized ancestor part")
-                );
-            });
-        }
+        let what = (kind, "part");
+        let check = check_redefined(self.name, self.bases, entry.field, names, what);
+        out.redefinition_checks.push(check);
     }
 
     fn part(&self, entry: &Entry, out: &mut FieldsOut) -> syn::Result<()> {
@@ -199,7 +194,7 @@ impl Scope<'_> {
         let is_individual = args.has_flag("individual");
         let redefined = redefines(&args, &snake_to_camel(&entry.rust_name));
         if !args.has_flag("sysml_only") {
-            self.check_redefinitions("field", &redefined, out);
+            self.check_redefinitions(entry, "field", &redefined, out);
         }
         self.check_part_type(entry, &args, out);
         let subsets = quote_vec_str(&args.get_all_str("subsets"));
@@ -273,7 +268,7 @@ impl Scope<'_> {
         let (rust_type, conjugated, rust_mult) = analyze_rust_type(&entry.field.ty);
         let mult = quote_opt_mult(&multiplicity(&args, rust_mult));
         let redefined = redefines(&args, &name);
-        self.check_redefinitions("port", &redefined, out);
+        self.check_redefinitions(entry, "port", &redefined, out);
         let redefined_names = quote_vec_str(&redefined);
         let subsets = quote_vec_str(&args.get_all_str("subsets"));
         let tbd = crate::tbd::tbd_vec_tokens(&entry.field.attrs)?;
@@ -315,7 +310,7 @@ impl Scope<'_> {
             let args = entry.args("attr")?;
             if !args.has_flag("sysml_only") {
                 let redefined = redefines(&args, &entry.sysml_name);
-                self.check_redefinitions("field", &redefined, out);
+                self.check_redefinitions(entry, "field", &redefined, out);
             }
         }
         out.attributes.push(build_attr_usage_tokens(

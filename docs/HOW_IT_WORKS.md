@@ -77,7 +77,9 @@ into one like it, `rsysdsl-examples` ([`examples/showcase`](../examples/showcase
   reads what rsysdsl writes, together with the official OMG library, without an error or a warning.
 - **Every model is checked by one line:** `sysml_checks!(build_model);` adds the strict audit, lint, the gaps
   and every product of a product line to the model's tests (`crates/sysml-emit/src/checks.rs`). CI refuses
-  an example without it (`scripts/model-checks-line.py`).
+  an example without it (`scripts/model-checks-line.py`). A model without the line still runs, but says so: runs
+  print `UNCHECKED MODEL` and pages carry it as a watermark. The line writes `checked_model()` and marks the
+  SysML text; the mark says that the checks exist, not that they pass (`crates/sysml-ir/src/checked.rs`).
 - **SysML survives the round trip.** The 28 files of Airbus' Apollo 11 model go to the IR and back; part of it goes on to
   Rust, is compiled, and gives the same SysML again. Details: [`COVERAGE.md`](../COVERAGE.md).
 - **Rust and SysML mean the same:** generated models with random numbers are computed on both sides and

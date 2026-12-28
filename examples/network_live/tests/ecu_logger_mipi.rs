@@ -29,7 +29,7 @@ fn find_stream<'a>(streams: &'a [StreamSummary], name: &str) -> &'a StreamSummar
 
 #[test]
 fn nominal_simulation_passes_checks_sync_pipelines_and_e2e_latency() {
-    let net = ecu_logger_mipi::model();
+    let net = ecu_logger_mipi::checked_network();
     let spec = net.to_spec().unwrap();
     assert!(
         spec.warnings.is_empty(),

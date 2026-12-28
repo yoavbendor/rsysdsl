@@ -105,7 +105,7 @@ with 0 errors and 0 warnings before finishing.
 
 ### Phase 2–3 Prompt — Crystallizing a Corpus (Provenance, Requirements, States)
 ```text
-Follow Phase 2 and Phase 3 of AGENTS.md on examples/<my_system>.
+Follow Phase 2 and Phase 3 of .agents/skills/rsysdsl-modeling/references/CHECKLISTS.md on examples/<my_system>.
 Read the documents in <docs_folder/>. For each requirement, add a #[sysml::requirement(id = "...")]
 with #[sysml::rationale("Source: <file>, <section>")] provenance, #[sysml::require_constraint(...)]
 for every numeric threshold, and #[sysml::satisfy(...)] on the realizing part.

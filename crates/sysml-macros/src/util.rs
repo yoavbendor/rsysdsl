@@ -428,36 +428,30 @@ pub fn normalize_redefines_name(raw: String) -> String {
 /// Inject missing `Debug` / `Clone` (and `Default` when `include_default` is true, e.g. for
 /// types which do not generate a custom `impl Default`).
 pub fn ensure_default_derives(item: &mut syn::ItemStruct, include_default: bool) {
-    let mut has_debug = false;
-    let mut has_clone = false;
-    let mut has_default = false;
-    for attr in &item.attrs {
-        if attr.path().is_ident("derive") {
-            let _ = attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("Debug") {
-                    has_debug = true;
-                } else if meta.path.is_ident("Clone") {
-                    has_clone = true;
-                } else if meta.path.is_ident("Default") {
-                    has_default = true;
-                }
-                Ok(())
-            });
-        }
+    let wanted: &[&str] = match include_default {
+        true => &["fmt::Debug", "clone::Clone", "default::Default"],
+        false => &["fmt::Debug", "clone::Clone"],
+    };
+    ensure_derives(&mut item.attrs, wanted);
+}
+
+/// Adds those of the `wanted` derives (paths in `core`) that are not there yet.
+pub fn ensure_derives(attrs: &mut Vec<Attribute>, wanted: &[&str]) {
+    let mut present = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("derive")) {
+        let _ = attr.parse_nested_meta(|meta| {
+            present.extend(meta.path.segments.last().map(|s| s.ident.to_string()));
+            Ok(())
+        });
     }
-    let mut missing: Vec<TokenStream> = Vec::new();
-    if !has_debug {
-        missing.push(quote!(::core::fmt::Debug));
-    }
-    if !has_clone {
-        missing.push(quote!(::core::clone::Clone));
-    }
-    if include_default && !has_default {
-        missing.push(quote!(::core::default::Default));
-    }
+    let is_missing = |path: &&&str| !present.iter().any(|p| path.ends_with(&format!("::{p}")));
+    let missing: Vec<Path> = wanted
+        .iter()
+        .filter(is_missing)
+        .map(|path| syn::parse_str(&format!("::core::{path}")).expect("a path in `core`"))
+        .collect();
     if !missing.is_empty() {
-        let attr: Attribute = syn::parse_quote!(#[derive(#(#missing),*)]);
-        item.attrs.push(attr);
+        attrs.push(syn::parse_quote!(#[derive(#(#missing),*)]));
     }
 }
 

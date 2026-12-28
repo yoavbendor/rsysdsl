@@ -267,11 +267,7 @@ fn harmonic_six_fps_system_burst_synced_vs_staggered_vs_free_running() {
             spec.warnings
         );
         let (summary, _) = simulate(spec).unwrap();
-        assert!(
-            summary.warnings.is_empty(),
-            "unexpected sim warnings: {:?}",
-            summary.warnings
-        );
+        assert_eq!(summary.warnings, [sysml_ir::checked::WARNING]);
         for st in &summary.streams {
             assert_eq!(st.frames_lost, 0, "lost frames on {}", st.name);
             assert_eq!(st.frames_delivered, st.frames_released, "{st:?}");

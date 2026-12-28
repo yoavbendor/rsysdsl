@@ -123,8 +123,9 @@ V3_RULES = (
     "lists Source lines whose path or quote does not match what you read; fix them.\n"
     "4. **Finish.** `finish` runs a structural review, the source check and a rubric; fix what it reports, then call "
     "`finish` again.\n"
-    "- Use `rsysdsl_reference` with a topic (skeleton, override, multiplicity, tbd, source, units, requirement, "
-    "connect, instances) when unsure of the syntax, instead of guessing.\n"
+    "- The topic pages the guide lists (`power.md`, `behaviour.md`, ...) come from `rsysdsl_reference`, topic `power`: read "
+    "one before you write that part of the model. It also has short answers (skeleton, override, multiplicity, tbd, "
+    "source, units, requirement, connect, instances) for when you are unsure of the syntax.\n"
 )
 
 VARIANT_PLAN_RULES = (
@@ -802,15 +803,19 @@ def _rsysdsl_skill(repo: Path) -> str:
 
 
 def _rsysdsl_reference(repo: Path, topic: str) -> str:
-    p = repo / ".agents" / "skills" / "rsysdsl-modeling" / "references" / "REFERENCE.md"
+    """One topic page of the guide (`topics/<topic>.md`), or one section of REFERENCE.md."""
+    skill = repo / ".agents" / "skills" / "rsysdsl-modeling"
+    pages = {p.stem: p for p in sorted((skill / "topics").glob("*.md"))}
+    want = Path((topic or "").strip().lower().strip("`")).name.removesuffix(".md")
+    if want in pages:
+        return pages[want].read_text(encoding="utf-8").strip()
+    p = skill / "references" / "REFERENCE.md"
     if not p.exists():
         return f"ERROR: {p} not found"
     text = p.read_text(encoding="utf-8")
     sections = {m.group(1).strip().lower(): m for m in re.finditer(r"^## (.+)$", text, re.M)}
-    keys = list(sections)
-    want = (topic or "").strip().lower()
     if want not in sections:
-        return f"Unknown topic `{topic}`. Topics: {', '.join(keys)}"
+        return f"Unknown topic `{topic}`. Topics: {', '.join([*pages, *sections])}"
     m = sections[want]
     nxt = [o.start() for o in sections.values() if o.start() > m.start()]
     return text[m.start(): min(nxt) if nxt else len(text)].strip()
@@ -962,6 +967,8 @@ def _build_system_prompt(kb: Path, scope: str, goal: str, exclude_note: str,
                   if wiki_root else _docmem_mini_skill())
     if rsysdsl_repo is not None:
         mini_skill += "\n\n" + _rsysdsl_skill(rsysdsl_repo)
+        if product_line:
+            mini_skill += "\n\n" + _rsysdsl_reference(rsysdsl_repo, "product-lines")
     excl = f"\n- **Hard exclusion:** {exclude_note} (never mention excluded variants, even in comments)." if exclude_note else ""
     access = (f"You have `wiki_list`, `wiki_read` and `wiki_grep` to read the knowledge base, a wiki folder at `{wiki_root}`.\n"
               if wiki_root else
@@ -1038,8 +1045,10 @@ TOOLS_OPENAI_V3 = [
         "type": "function",
         "function": {
             "name": "rsysdsl_reference",
-            "description": "Return one topic of the rsysdsl reference (skeleton, override, multiplicity, tbd, source, "
-                           "units, requirement, connect, instances, variation) with a compiling example.",
+            "description": "Return one page of the rsysdsl guide with a compiling example. Topic pages: structure, power, "
+                           "mechanics, communication, requirements, behaviour, simulation, software, safety, "
+                           "product-lines, fixes. Short answers: skeleton, override, multiplicity, tbd, source, "
+                           "units, requirement, connect, instances, variation.",
             "parameters": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]},
         },
     },

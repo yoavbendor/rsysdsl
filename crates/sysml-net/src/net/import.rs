@@ -88,6 +88,7 @@ impl Network {
         net.mipi_channels = spec.mipi_channels.clone();
         net.pipelines = spec.pipelines.clone();
         net.services = spec.services.clone();
+        net.checked = spec.checked;
         Ok(net)
     }
 }

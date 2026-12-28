@@ -29,6 +29,8 @@ more, add `--short 3`. If a build is killed for lack of memory, set `CARGO_BUILD
    Do not present a guess as a fact.
 3. Read every finding, also when the run passes: a finding says what can go wrong in other conditions.
 4. Done means: `all requirements pass`, no `error` finding, every remaining warning explained to the user.
+5. Keep the line `sysml_net::sysml_checks!(network);`. Without it every run warns `UNCHECKED MODEL`, and pages carry it
+   as a watermark.
 
 ## Write
 

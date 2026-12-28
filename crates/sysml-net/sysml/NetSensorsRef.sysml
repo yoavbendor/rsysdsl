@@ -195,3 +195,5 @@ package NetSensorsRef {
         :>> maxLossRatio = 1.0E-6;
     }
 }
+
+// A crate checks this model with the line sysml_checks!

@@ -52,6 +52,7 @@ impl Network {
         let is_a = |ty: &str, base: &str| ix.is_a(ty, base);
         let mut r = Reader::new(&is_a, &system);
         let mut network = Network::new(&system);
+        network.checked = model.checked;
         read_parts(&elements.parts, &scoped, &mut network, &mut r);
         network.links = elements.links.iter().map(|l| l.read(&mut r)).collect();
         read_streams(&ix, &elements, &mut network, &mut r);

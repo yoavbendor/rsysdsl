@@ -11,7 +11,7 @@ the rsysdsl checkout.
 You are improving an rsysdsl model that is incomplete. Your only source of facts is the wiki folder `<WIKI>`
 (one markdown page per source document; `[[Page#Heading]]` links to `Page.md` and that heading). Work alone.
 
-Read only: the pages under `<WIKI>`, the crate's `src/`, `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md`,
+Read only: the pages under `<WIKI>`, the crate's `src/`, `<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` with its `topics/`,
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/references/PATTERNS.md` (Pattern 11),
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/references/ERRORS.md`. You may *run* the two tools named below but not
 read their code, nor anything else of the checkout, and do not use the web.

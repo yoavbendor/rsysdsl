@@ -587,6 +587,8 @@ pub struct Network {
     pub environment: Environment,
     /// Values and parts not decided yet; reported as warnings.
     pub drafts: Vec<Draft>,
+    /// Its crate checks it with `sysml_checks!` (see [`sysml_ir::checked`]).
+    pub checked: bool,
 }
 
 impl Network {

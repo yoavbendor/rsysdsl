@@ -1,5 +1,5 @@
-error[E0080]: evaluation panicked: `redefines` target item `sample` does not exist on any specialized ancestor port
-  --> tests/ui/bad_item_redefines.rs:15:1
+error[E0080]: evaluation panicked: `redefines` target item `sample` does not exist on any specialized ancestor port (`ChildPort` specializes `BasePort`)
+  --> tests/ui/bad_item_redefines.rs:20:9
    |
-15 | #[sysml::port]
-   | ^^^^^^^^^^^^^^ evaluation of `_` failed here
+20 |     pub sample: Reading,
+   |         ^^^^^^ evaluation of `_` failed here

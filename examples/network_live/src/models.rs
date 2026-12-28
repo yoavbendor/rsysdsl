@@ -16,11 +16,14 @@ pub mod tcam_two_switch;
 /// Every model with its name.
 pub fn all() -> [(&'static str, sysml_net::net::Network); 6] {
     [
-        ("ecu_logger_mipi", ecu_logger_mipi::model()),
-        ("harmonic_burst_lab", harmonic_burst_lab::model()),
-        ("managed_switch", managed_switch::managed_switch()),
-        ("multi_ecu_adas_logger", multi_ecu_adas_logger::model()),
-        ("multicast_fanout", multicast_fanout::multicast_fanout()),
-        ("tcam_two_switch", tcam_two_switch::tcam_two_switch()),
+        ("ecu_logger_mipi", ecu_logger_mipi::checked_network()),
+        ("harmonic_burst_lab", harmonic_burst_lab::checked_network()),
+        ("managed_switch", managed_switch::checked_network()),
+        (
+            "multi_ecu_adas_logger",
+            multi_ecu_adas_logger::checked_network(),
+        ),
+        ("multicast_fanout", multicast_fanout::checked_network()),
+        ("tcam_two_switch", tcam_two_switch::checked_network()),
     ]
 }

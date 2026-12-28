@@ -52,7 +52,8 @@ fn port_peak_queue_bytes(summary: &RunSummary, suffix: &str) -> f64 {
 
 #[test]
 fn harmonic_burst_lab_checks_burst_comparison_pcapng_and_round_trip() {
-    let run_mode = |net: Network, label: &str| -> (NetSpec, RunSummary) {
+    let run_mode = |mut net: Network, label: &str| -> (NetSpec, RunSummary) {
+        net.checked = true; // Variants of a model with the line.
         let spec = net.to_spec().unwrap();
         assert!(
             spec.warnings.is_empty(),
@@ -220,7 +221,7 @@ fn harmonic_burst_lab_checks_burst_comparison_pcapng_and_round_trip() {
 
 #[test]
 fn multi_ecu_adas_logger_checks_dual_domains_mipi_pipelines_round_trip_and_live() {
-    let net = multi_ecu_adas_logger::model();
+    let net = multi_ecu_adas_logger::checked_network();
     let spec = net.to_spec().unwrap();
     assert!(
         spec.warnings.is_empty(),

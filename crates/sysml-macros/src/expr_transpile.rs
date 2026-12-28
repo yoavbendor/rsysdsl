@@ -168,7 +168,7 @@ impl Translator<'_> {
         let name = ident.to_string();
         match self.ctx {
             ExprContext::Requirement { fields } => match fields.get(&name) {
-                Some(sysml) => Ok((sysml.clone(), quote!(self.#ident))),
+                Some(sysml) => Ok((quoted(sysml), quote!(self.#ident))),
                 None => {
                     let known = fields.keys().collect::<Vec<_>>();
                     refuse(ident, format!("unknown requirement attribute `{name}` in #[sysml::require_constraint]; expected one of: {known:?}"))
@@ -197,7 +197,7 @@ impl Translator<'_> {
             }
         };
         let name = member.to_string();
-        let sysml = crate::field_names::quoted(&snake_to_camel(&name));
+        let sysml = quoted(&snake_to_camel(&name));
         match &*f.base {
             Expr::Path(root) => {
                 let Some(root) = root.path.get_ident() else {
@@ -225,7 +225,7 @@ impl Translator<'_> {
                     );
                 }
                 match fields.get(&member.to_string()) {
-                    Some(sysml) => Ok((sysml.clone(), quote!(self.#member))),
+                    Some(sysml) => Ok((quoted(sysml), quote!(self.#member))),
                     None => refuse(member, format!("unknown requirement field `self.{member}`")),
                 }
             }

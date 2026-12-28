@@ -145,7 +145,7 @@ fn run(net: &Network) -> RunSummary {
     let spec = net.to_spec().unwrap();
     assert_eq!(spec.warnings, Vec::<String>::new());
     let (r, _) = simulate(spec).unwrap();
-    assert_eq!(r.warnings, Vec::<String>::new());
+    assert_eq!(r.warnings, [sysml_ir::checked::WARNING]);
     r
 }
 

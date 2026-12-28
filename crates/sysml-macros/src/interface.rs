@@ -109,9 +109,9 @@ impl InterfaceFields {
             if field.attrs.iter().any(|a| is_sysml_attr(a, "attr")) {
                 let redefines = redefined(&args_with_body(&field.attrs, "attr")?, &name);
                 out.redefinition_checks.extend(def.check_redefined(
+                    field,
                     &redefines,
-                    "field",
-                    "interface",
+                    ("field", "interface"),
                 ));
                 let usage = build_attr_usage_tokens(&rust_name, &field.ty, &field.attrs)?;
                 out.attributes.push(usage);

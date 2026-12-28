@@ -23,7 +23,8 @@ use crate::text::{definition, of_type, when, Text};
 /// get `private import ScalarValues::*;` automatically, and undefined `custom_unit` symbols
 /// are declared in an auto-included `library package CustomUnitMetadata`.
 pub fn emit_model(model: &Model) -> String {
-    joined(emit_packages_separately(model))
+    let text = joined(emit_packages_separately(model));
+    sysml_ir::checked::marked(text, model.checked)
 }
 
 /// The packages of [`emit_packages_separately`] as one text.
