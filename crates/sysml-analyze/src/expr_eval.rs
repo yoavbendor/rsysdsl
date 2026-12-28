@@ -79,6 +79,15 @@ impl Num {
         }
     }
 
+    /// The value in `unit`: as it is when either has no factor.
+    pub(crate) fn value_in(&self, unit: &str) -> Option<f64> {
+        let factors = self.dim.unit.scale.zip(DimVal::from_unit(unit).unit.scale);
+        match factors.filter(|_| self.dim.kind == DimKind::Known) {
+            Some((from, to)) => self.value.map(|v| rescale(v, from, to)),
+            None => self.value,
+        }
+    }
+
     fn computed(value: Option<f64>, in_unit: DimVal<'_>, why: Vec<String>) -> Self {
         let DimVal { kind, unit, label } = in_unit;
         let is_plain = label == PLAIN.label;

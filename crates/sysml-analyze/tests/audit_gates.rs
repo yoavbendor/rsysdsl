@@ -354,6 +354,49 @@ fn a_design_that_breaks_its_requirement_is_reported() {
     assert_eq!(message, "`Lamp` does not meet `mass <= limit`: misses by 3");
 }
 
+/// 1 kg against at most 500 g: too much by 500 g, and the limit has to become 1000 g.
+#[test]
+fn what_is_missed_is_in_the_unit_of_the_limit() {
+    for (constraint, limit, unit, missed, needed) in [
+        ("mass <= limit", 500.0, "g", 500.0, 1000.0),
+        ("limit >= mass", 500.0, "g", 500.0, 1000.0),
+        ("(mass + mass) <= limit", 500.0, "g", 1500.0, 2000.0),
+        ("mass >= limit", 1500.0, "g", 500.0, 1000.0),
+        ("mass <= limit", 0.25, "kg", 0.75, 1.0),
+    ] {
+        let text = format!(
+            "package P {{
+                requirement def <'R-1'> Mass {{
+                    doc /* The weight of the lamp. */
+                    attribute mass : Real [1] = 0.0 [kg];
+                    attribute limit : Real [1] = {limit} [{unit}];
+                    require constraint {{ {constraint} }}
+                }}
+                part def Lamp {{
+                    attribute weight : Real [1] = 1.0 [kg];
+                    satisfy requirement : Mass {{ attribute :>> mass = weight; }}
+                }}
+            }}"
+        );
+        let findings = audit(&text, None, false).findings;
+        let failed = findings.iter().find(|f| f.rule == "requirement-fails");
+        let expected = format!("`Lamp` does not meet `{constraint}`: misses by {missed} {unit}");
+        assert_eq!(failed.unwrap().message, expected);
+        // A limit is moved when no choice meets it.
+        let choice = "part def Bulb; variation part def Choice :> Bulb { variant part led : Bulb; }
+                part def Lamp { part bulb : Choice; ";
+        let text = text.replace("part def Lamp {", choice);
+        let model = sysml_lift::lift_sysml_source("m.sysml", &text).model;
+        let report = sysml_analyze::refute_requirements(&model, &Default::default());
+        let limits: Vec<_> = report
+            .relaxations
+            .iter()
+            .map(|r| r.required_limit)
+            .collect();
+        assert_eq!(limits, [Some(needed)], "{constraint}");
+    }
+}
+
 #[test]
 fn a_part_can_supply_a_value_of_the_same_name() {
     let same = |part: &str| {

@@ -1094,7 +1094,7 @@ impl<'m> DesignSpace<'m> {
         let bound: BTreeSet<&str> = sat.bindings.iter().map(|b| b.attribute.as_str()).collect();
         match ev.eval(atom, &scope) {
             Ok(v) => {
-                let margin = margin_of(atom, &scope, ev);
+                let margin = margin_of(atom, &bound, &scope, ev);
                 match v.truth() {
                     Some(t) => Outcome {
                         verdict: if t { Verdict::Pass } else { Verdict::Fail },
@@ -1195,21 +1195,30 @@ fn combine_instances(per: Vec<Outcome>) -> Outcome {
     }
 }
 
-/// Signed slack of a comparison atom (`l <= r` -> `r - l`), when both sides are known numbers.
-fn margin_of(atom: &Expr, scope: &RequirementScope<'_>, ev: &Evaluator<'_>) -> Option<f64> {
+/// Signed slack of a comparison atom (`l <= r` -> `r - l`) in the unit of the limit, when both
+/// sides are known numbers.
+fn margin_of(
+    atom: &Expr,
+    bound: &BTreeSet<&str>,
+    scope: &RequirementScope<'_>,
+    ev: &Evaluator<'_>,
+) -> Option<f64> {
     let Expr::Bin(op, l, r) = atom else {
         return None;
     };
-    let a = ev.eval(l, scope).ok()?.as_f64()?;
-    let b = ev.eval(r, scope).ok()?.as_f64()?;
-    match op {
-        BinOp::Le | BinOp::Lt => Some(b - a),
-        BinOp::Ge | BinOp::Gt => Some(a - b),
-        _ => None,
-    }
+    let (more, less) = match op {
+        BinOp::Le | BinOp::Lt => (r, l),
+        BinOp::Ge | BinOp::Gt => (l, r),
+        _ => return None,
+    };
+    let slack = Expr::Bin(BinOp::Sub, more.clone(), less.clone());
+    let Value::Num(slack) = ev.eval(&slack, scope).ok()? else {
+        return None;
+    };
+    slack.value_in(&comparison_meta(atom, scope, bound).0)
 }
 
-/// Unit and limit attribute of a comparison atom. The limit is a side that is a plain reference
+/// Unit and limit attribute of a comparison atom: the unit of the limit, if it has one. The limit is a side that is a plain reference
 /// to an unbound, non-evidence requirement attribute with a literal value.
 fn comparison_meta(
     atom: &Expr,
@@ -1226,15 +1235,16 @@ fn comparison_meta(
         Expr::Ref(p) if p.len() == 1 => Some(p[0].clone()),
         _ => None,
     };
-    let unit = [l, r]
-        .iter()
-        .find_map(|e| name(e).and_then(|n| scope.unit_of(&n)))
-        .unwrap_or_default();
     let is_limit = |e: &Expr| {
         let n = name(e)?;
         (!bound.contains(n.as_str()) && !scope.is_evidence(&n) && scope.literal_of(&n).is_some())
             .then_some(n)
     };
+    let unit = [is_limit(r), is_limit(l), name(l), name(r)]
+        .into_iter()
+        .flatten()
+        .find_map(|n| scope.unit_of(&n))
+        .unwrap_or_default();
     let upper = matches!(op, BinOp::Le | BinOp::Lt);
     // `x <= L` / `L >= x`: raising L relaxes; `L <= x` / `x >= L`: lowering L relaxes.
     match (is_limit(r), is_limit(l)) {
