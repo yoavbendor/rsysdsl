@@ -236,7 +236,12 @@ function decodeB64(b64) {
   console.log('VM_PARITY_BIT_EXACT_OK', nBytes.length, mBytes.length);
 })().catch(e => { console.error(e); process.exit(1); });
 "#;
-    let out = Command::new("/opt/nvm/current/bin/node")
+    let node_bin = if Command::new("node").arg("--version").output().is_ok() {
+        "node"
+    } else {
+        "/opt/nvm/current/bin/node"
+    };
+    let out = Command::new(node_bin)
         .arg("-e")
         .arg(js)
         .arg(&np)

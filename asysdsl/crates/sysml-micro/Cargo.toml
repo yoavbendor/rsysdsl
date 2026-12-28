@@ -16,6 +16,7 @@ sysml-analyze = { workspace = true }
 sysml-lift = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+wasmi = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
