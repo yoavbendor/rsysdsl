@@ -168,3 +168,49 @@ fn all_13_golden_rsysdsl_models_compile_validate_and_execute_in_wasmi() {
         total_bytes, total_exports, total_reqs, total_states, total_calcs_checked
     );
 }
+
+#[test]
+fn all_13_golden_models_roundtrip_to_msysml_and_wasm() {
+    let dir = golden_dir();
+    let mut total_msysml_bytes = 0usize;
+    let mut total_wasm_bytes = 0usize;
+
+    for name in GOLDEN_MODELS {
+        let text = std::fs::read_to_string(dir.join(name).join("model.sysml"))
+            .unwrap_or_else(|e| panic!("failed to read golden `{name}`: {e}"));
+        let model = lift_sysml_source(&format!("{name}/model.sysml"), &text).model;
+
+        let msysml = sysml_micro::emit_msysml(&model);
+        assert!(
+            !msysml.trim().is_empty(),
+            "emit_msysml returned empty output for `{name}`"
+        );
+        total_msysml_bytes += msysml.len();
+
+        let mut sess = sysml_micro::MicroSession::new();
+        let rep = sess.apply_patch(&msysml, false);
+        assert!(
+            rep.ok,
+            "round-trip .msysml for golden `{name}` failed static checks:\n{:#?}\n--- msysml ---\n{}",
+            rep.diagnostics, msysml
+        );
+
+        let c1 = sess.emit_wasm();
+        let c2 = sess.emit_wasm();
+        assert_eq!(
+            c1.bytes, c2.bytes,
+            "round-trip WASM for `{name}` non-deterministic"
+        );
+        validate_wasm_bytes(&c1.bytes)
+            .unwrap_or_else(|e| panic!("invalid round-trip WASM for `{name}`: {e}"));
+        let mut vm = WasmRunner::new(&c1.bytes, 5_000_000)
+            .unwrap_or_else(|e| panic!("wasmi failed to load round-trip `{name}`: {e}"));
+        vm.call_void("init_defaults").expect("init_defaults");
+        let _ = vm.call_i32("check_all_reqs").expect("check_all_reqs");
+        total_wasm_bytes += c1.bytes.len();
+    }
+
+    eprintln!(
+        "ALL_13_GOLDEN_MSYSML_ROUNDTRIP_OK: total_msysml={total_msysml_bytes}B total_wasm={total_wasm_bytes}B"
+    );
+}
