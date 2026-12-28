@@ -13,6 +13,7 @@ use sysml_analyze::{
 use sysml_emit::checks::Allowed;
 use sysml_lift::lift_sysml_units;
 
+mod compiler_advice;
 mod model_crate;
 use model_crate::ModelCrate;
 
@@ -22,6 +23,9 @@ pub struct CheckDiagnostic {
     pub severity: Severity,
     pub file: Option<String>,
     pub line: Option<u32>,
+    /// The line of the model that the message is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     pub message: String,
     pub fix: String,
 }
@@ -35,66 +39,6 @@ pub struct CheckReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<sysml_analyze::ReadinessSummary>,
     pub diagnostics: Vec<CheckDiagnostic>,
-}
-
-/// Translate raw `rustc` / proc-macro error text into a concise, actionable 1-line `fix:` hint.
-pub fn suggest_rustc_fix(message: &str, rendered: &str) -> String {
-    let combined = format!("{message}\n{rendered}");
-    if combined.contains("expected `&Conjugated<") && combined.contains("found `&") {
-        if combined.contains("found `&Conjugated<") {
-            return "fix: incompatible port types in #[sysml::connect] — both endpoints must use the same port type (Port <-> Conjugated<Port>).".into();
-        }
-        return "fix: port polarity mismatch — wrap the receiving port field in Conjugated<YourPort>, or swap from/to in #[sysml::connect].".into();
-    }
-    if combined.contains("found `&Conjugated<") && combined.contains("expected `&") {
-        return "fix: port polarity mismatch — `from` must be the un-conjugated output port and `to` must be `Conjugated<Port>`.".into();
-    }
-    if combined.contains("assert_interface_connect_core")
-        || combined.contains("assert_ports_connect_core")
-    {
-        return "fix: check #[sysml::connect] endpoints — `from` and `to` must match the interface's EndA (Port) and EndB (Conjugated<Port>).".into();
-    }
-    if combined.contains("no field `") {
-        return "fix: unknown subsystem or port field name — check exact snake_case field names on the assembly and child part structs.".into();
-    }
-    if combined.contains("AsilDecomposable") {
-        return "fix: invalid ISO 26262 ASIL split — valid splits: AsilD -> (B,B)|(C,A)|(D,QM), AsilC -> (B,A)|(C,QM), AsilB -> (A,A)|(B,QM).".into();
-    }
-    if combined.contains("IndependentFrom") {
-        return "fix: add #[sysml::independent(PartA, PartB)] on the parent assembly struct."
-            .into();
-    }
-    if combined.contains("Specializes<") || combined.contains("Specializes`") {
-        return "fix: add #[sysml::specializes(BasePart)] on the subtype struct (or match the base type of #[sysml::variation(of = ...)]).".into();
-    }
-    if combined.contains("must declare one of:") || combined.contains("unit =") {
-        return "fix: add `unit = \"<SI>\"` (e.g. \"W\", \"V\", \"s\", \"kg\", \"K\"), `dimensionless`, or `tbd_unit = \"reason\"` to this #[sysml::attr].".into();
-    }
-    if combined.contains("dimension mismatch") {
-        return "fix: align SI units on both sides of the comparison/arithmetic operator so their dimensions match.".into();
-    }
-    if combined.contains("unannotated `struct`") || combined.contains("unannotated `enum`") {
-        return "fix: annotate every struct/enum inside #[sysml::package] with #[sysml::item], #[sysml::port], #[sysml::interface], #[sysml::part], #[sysml::requirement], or #[sysml::state].".into();
-    }
-    if combined.contains("forbidden inside #[sysml::package]")
-        || combined.contains("semantic leakage")
-    {
-        return "fix: remove raw Rust fn/impl/static from #[sysml::package]; use #[sysml::calc] pub fn for pure formulas or move helpers to #[cfg(test)].".into();
-    }
-    if combined.contains("PortConnectable<") {
-        return "fix: interface endpoints must connect the SAME port type (`pub src: MyPort` and `pub dst: Conjugated<MyPort>`), never two different port types.".into();
-    }
-    if combined.contains("must declare two `end` port fields") {
-        return "fix: every concrete #[sysml::interface] must have EXACTLY two #[sysml::end] fields (`src: MyPort` and `dst: Conjugated<MyPort>`); do not model subsystems as interfaces.".into();
-    }
-    if combined.contains("SysmlItemCore") {
-        return "fix: port fields (#[sysml::out_item]/#[sysml::in_item]) MUST be a #[sysml::item] struct, never Quantity<f64> or f64.".into();
-    }
-    if combined.contains("cannot find type `") || combined.contains("cannot find value `") {
-        return "fix: import the missing type/item with `use super::<layer>::*;` (Rust) and `#[sysml::import(\"<Pkg>::*\")]` (SysML).".into();
-    }
-    "fix: inspect the compiler error at the file/line above (see MINI_SKILL.md or ERRORS.md)."
-        .into()
 }
 
 /// Run the full `cargo check -> emit -> audit -> lint` pipeline on a model crate directory.
@@ -161,6 +105,7 @@ impl CheckDiagnostic {
             severity,
             file: None,
             line: None,
+            code: None,
             message,
             fix,
         }
@@ -267,67 +212,18 @@ pub fn render_check_markdown(report: &CheckReport) -> String {
             (Some(f), None) => f.clone(),
             _ => d.stage.clone(),
         };
+        let code = d.code.as_ref().map(|c| format!("   code: `{c}`\n"));
+        let code = code.unwrap_or_default();
         out.push_str(&format!(
-            "{}. [{} {}] `{}` — {}\n   {}\n",
+            "{}. [{} {}] `{loc}` — {}\n{code}   {}\n",
             i + 1,
             d.stage,
             d.severity,
-            loc,
             d.message,
             d.fix
         ));
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn translates_polarity_and_asil_and_unit_errors() {
-        assert!(suggest_rustc_fix(
-            "mismatched types",
-            "expected `&Conjugated<ThermalPort>`, found `&ThermalPort`"
-        )
-        .contains("Conjugated<YourPort>"));
-
-        assert!(suggest_rustc_fix(
-            "the trait bound `AsilD: AsilDecomposable<AsilB, AsilA>` is not satisfied",
-            ""
-        )
-        .contains("ISO 26262 ASIL split"));
-
-        assert!(suggest_rustc_fix(
-            "numeric #[sysml::attr] `power` must declare one of: unit = ...",
-            ""
-        )
-        .contains("unit ="));
-
-        assert!(suggest_rustc_fix(
-            "unannotated `struct` is forbidden inside `#[sysml::package]`",
-            ""
-        )
-        .contains("#[sysml::item]"));
-
-        assert!(suggest_rustc_fix(
-            "the trait bound `sysml_dsl::Quantity: SysmlItemCore` is not satisfied",
-            ""
-        )
-        .contains("#[sysml::item]"));
-
-        assert!(suggest_rustc_fix(
-            "the trait bound `types::CommandPort: PortConnectable<StatusPort>` is not satisfied",
-            ""
-        )
-        .contains("SAME port type"));
-
-        assert!(suggest_rustc_fix(
-            "#[sysml::interface] struct must declare two `end` port fields",
-            ""
-        )
-        .contains("EXACTLY two #[sysml::end]"));
-    }
 }
 
 #[cfg(test)]

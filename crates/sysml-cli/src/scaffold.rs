@@ -92,32 +92,23 @@ pub fn derive_names(name: &str) -> Result<ScaffoldNames, String> {
     })
 }
 
-/// Verify commands written into the generated `lib.rs` header, relative to the directory the
-/// author runs them from (the crate itself when standalone, or the workspace root for repo examples).
+/// The two commands for after every change, `rsysdsl check` and `cargo test`, as the header of the
+/// generated `lib.rs` names them.
 fn local_verify_cmds(names: &ScaffoldNames, in_repo_example: bool) -> (String, String) {
-    let out = format!("target/{}.sysml", names.snake);
-    let bin_name = format!("emit-{}", names.kebab);
-    if !in_repo_example {
-        (
-            "cargo test            # run inside this crate's directory".to_string(),
-            format!("cargo run -q --bin {bin_name} -- -o {out} --omit-std"),
-        )
-    } else {
-        (
+    match in_repo_example {
+        true => (
+            format!("rsysdsl check examples/{}", names.snake),
             format!("cargo test -p {}", names.kebab),
-            format!(
-                "cargo run -q -p {} --bin {bin_name} -- -o {out} --omit-std",
-                names.kebab
-            ),
-        )
+        ),
+        false => ("rsysdsl check".into(), "cargo test".into()),
     }
 }
 
 fn render(template: &str, names: &ScaffoldNames, in_repo_example: bool) -> String {
-    let (test_cmd, emit_cmd) = local_verify_cmds(names, in_repo_example);
+    let (check_cmd, test_cmd) = local_verify_cmds(names, in_repo_example);
     template
         .replace("{{TEST_CMD}}", &test_cmd)
-        .replace("{{EMIT_CMD}}", &emit_cmd)
+        .replace("{{CHECK_CMD}}", &check_cmd)
         .replace("{{PASCAL}}", &names.pascal)
         .replace("{{SNAKE}}", &names.snake)
         .replace("{{KEBAB}}", &names.kebab)
@@ -506,8 +497,8 @@ pub fn scaffold_network(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldRepo
         next_steps: vec![
             format!("cd {}", target.display()),
             "rsysdsl net-watch --once".into(),
-            format!("cargo run -q --bin emit > {}.sysml", names.snake),
-            format!("rsysdsl net-sim {}.sysml --out run", names.snake),
+            "rsysdsl check".into(),
+            format!("rsysdsl net-sim target/{}.sysml --out run", names.snake),
             "rsysdsl net-view run -o run.html".into(),
         ],
     })
@@ -591,30 +582,22 @@ pub fn scaffold_with(
         None => None,
     };
 
-    let bin_name = format!("emit-{}", names.kebab);
-    let (test_cmd, emit_cmd, out) = if !in_repo_example {
-        let manifest = target.join("Cargo.toml").display().to_string();
-        let out = target
+    let text = match in_repo_example {
+        true => format!("target/{}.sysml", names.snake),
+        false => target
             .join(format!("target/{}.sysml", names.snake))
             .display()
-            .to_string();
-        (
-            format!("cargo test --manifest-path {manifest}"),
-            format!(
-                "cargo run -q --manifest-path {manifest} --bin {bin_name} -- -o {out} --omit-std"
-            ),
-            out,
-        )
-    } else {
-        let out = format!("target/{}.sysml", names.snake);
-        (
+            .to_string(),
+    };
+    let (test_cmd, dir) = match in_repo_example {
+        true => (
             format!("cargo test -p {}", names.kebab),
-            format!(
-                "cargo run -q -p {} --bin {bin_name} -- -o {out} --omit-std",
-                names.kebab
-            ),
-            out,
-        )
+            format!("examples/{}", names.snake),
+        ),
+        false => {
+            let dir = target.display().to_string();
+            (format!("cargo test --manifest-path {dir}/Cargo.toml"), dir)
+        }
     };
 
     Ok(ScaffoldReport {
@@ -632,17 +615,13 @@ pub fn scaffold_with(
         .collect(),
         files: files.iter().map(|(p, _)| p.display().to_string()).collect(),
         workspace_member,
-        next_steps: vec![
-            test_cmd,
-            emit_cmd,
-            format!("rsysdsl audit --files {out} --stdlib --strict --pretty"),
-            format!("rsysdsl lint --files {out} --strict --format markdown"),
-        ]
-        .into_iter()
-        .chain(
-            product_line.then(|| format!("rsysdsl product-matrix --files {out} --format markdown")),
-        )
-        .collect(),
+        next_steps: vec![format!("rsysdsl check {dir}"), test_cmd]
+            .into_iter()
+            .chain(
+                product_line
+                    .then(|| format!("rsysdsl product-matrix --files {text} --format markdown")),
+            )
+            .collect(),
     })
 }
 

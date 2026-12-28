@@ -114,7 +114,7 @@ This compiles the crate, checks addresses, loops and buffers, and simulates one 
 <!-- generated: watch start -->
 ```text
 == round 1 at 0.0 s ==
-parking: 0 warning(s), 0 draft(s), 0 finding(s) (0 error(s))
+parking: 0 error(s), 0 warning(s), 0 note(s), 0 draft(s)
 run 1 s: all requirements pass; worst clock offset 269.5 ns
 first report
 ```
@@ -159,7 +159,7 @@ It compiles: every name is right. But:
 <!-- generated: watch two_cameras -->
 ```text
 == round 1 at 0.0 s ==
-parking: 0 warning(s), 0 draft(s), 2 finding(s) (1 error(s))
+parking: 1 error(s), 0 warning(s), 1 note(s), 0 draft(s)
 run 1 s: not passed: front_on_time, rear_on_time; worst clock offset 269.5 ns
 info [coherent_burst_backlog] parking.sw.p2 queue 4: front_video, rear_video (2 inputs) converge; backlog <= 105.6 kB, delay <= 0.856 ms (worst alignment 105.6 kB, 0.856 ms)
 error [buffer_overflow_risk] parking.sw: shared buffer 64.0 kB; one port's backlog bound is 105.6 kB
@@ -241,7 +241,7 @@ A larger buffer would do, and costs money. Sending the images at different times
 <!-- generated: watch fixed -->
 ```text
 == round 1 at 0.0 s ==
-parking: 0 warning(s), 0 draft(s), 2 finding(s) (0 error(s))
+parking: 0 error(s), 1 warning(s), 1 note(s), 0 draft(s)
 run 1 s: all requirements pass; worst clock offset 269.5 ns
 info [coherent_burst_backlog] parking.sw.p2 queue 4: front_video, rear_video (2 inputs) converge; backlog <= 2.2 kB, delay <= 0.017 ms (worst alignment 105.6 kB, 0.856 ms)
 warning [buffer_overflow_risk] parking.sw: shared buffer 64.0 kB; with the bursts aligned the worst way (start-up, lost sync) the ports' bounds add up to 105.6 kB

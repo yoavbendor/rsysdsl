@@ -107,3 +107,25 @@ fn an_allowed_warning_passes_and_any_other_fails() {
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("allows the warning W001"), "{text}");
 }
+
+/// The code line belongs to the modeler: its `unit = ..` must not lead to advice about units.
+#[test]
+fn a_compiler_error_shows_the_code_and_the_advice_for_that_error() {
+    let dir = tempfile::tempdir().unwrap();
+    lab(dir.path(), BUILDER, &good(), "");
+    let line = "    #[sysml::attr(default = 45.0, unit = \"W\", tbd_value = \"later\")]";
+    let error = serde_json::json!({"reason": "compiler-message", "message": {
+        "level": "error", "children": [],
+        "rendered": format!("error: both\n{line}\nunit = ..."),
+        "spans": [{"is_primary": true, "file_name": "src/lib.rs", "line_start": 7,
+                   "label": null, "text": [{"text": line}]}],
+        "message": "`draw` has both `tbd_value` and `default`\nhelp: remove one of the two"}});
+    fs::write(dir.path().join("errors"), format!("{error}\n")).unwrap();
+    let (code, text) = check(dir.path());
+    assert_eq!(code, 1, "{text}");
+    let expected = format!(
+        "`src/lib.rs:7` — `draw` has both `tbd_value` and `default`\n   code: `{}`\n   fix: remove one of the two\n",
+        line.trim()
+    );
+    assert!(text.contains(&expected), "{text}");
+}

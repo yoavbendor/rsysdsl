@@ -11,11 +11,9 @@
 //!
 //! Never put every product in one package. Verify after every change:
 //! ```text
-//! {{TEST_CMD}}
-//! {{EMIT_CMD}}
-//! rsysdsl audit --files target/{{SNAKE}}.sysml --stdlib --strict --pretty
-//! rsysdsl lint --files target/{{SNAKE}}.sysml --strict --format markdown
-//! rsysdsl product-matrix --files target/{{SNAKE}}.sysml --format markdown
+//! {{CHECK_CMD}}    # compile, write target/{{SNAKE}}.sysml, audit, lint: a `fix:` for every problem
+//! {{TEST_CMD}}    # the same checks for every gap and product, and your own tests
+//! rsysdsl product-matrix --files target/{{SNAKE}}.sysml --format markdown    # who has what
 //! ```
 //!
 //! Gaps in the source are TBDs, never invented values (`tbd_value = "reason"`).

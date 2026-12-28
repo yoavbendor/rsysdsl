@@ -7,7 +7,8 @@ use std::process::Command;
 use sysml_analyze::Severity;
 use sysml_emit::checks::{Allowed, LIST_ALLOWED};
 
-use super::{suggest_rustc_fix, CheckDiagnostic};
+use super::compiler_advice::{problem_and_fix, CompilerError};
+use super::CheckDiagnostic;
 
 /// Discover the emit binary name and package name from a crate's `Cargo.toml`.
 fn parse_cargo_emit_info(cargo_toml: &str) -> (String, Option<String>) {
@@ -238,12 +239,24 @@ fn compiler_error(line: &str) -> Option<CheckDiagnostic> {
     let spans = error["spans"].as_array().map_or(&[][..], Vec::as_slice);
     let primary = spans.iter().find(|s| s["is_primary"] == true);
     let at = primary.or(spans.first());
-    let fix = suggest_rustc_fix(message, error["rendered"].as_str().unwrap_or(""));
+    let notes = error["children"].as_array().into_iter().flatten();
+    let (message, fix) = problem_and_fix(&CompilerError {
+        message,
+        notes: notes.filter_map(|n| n["message"].as_str()).collect(),
+        labels: spans.iter().filter_map(|s| s["label"].as_str()).collect(),
+    });
     Some(CheckDiagnostic {
         file: at.and_then(|s| Some(s["file_name"].as_str()?.to_string())),
         line: at.and_then(|s| Some(s["line_start"].as_u64()? as u32)),
-        ..CheckDiagnostic::new("rustc", Severity::Error, message.into(), fix)
+        code: at.and_then(marked_code),
+        ..CheckDiagnostic::new("rustc", Severity::Error, message, fix)
     })
+}
+
+/// The first line of the marked code. A reader of the report may not see line numbers.
+fn marked_code(span: &serde_json::Value) -> Option<String> {
+    let line = span["text"][0]["text"].as_str()?.trim();
+    (!line.is_empty()).then(|| line.chars().take(160).collect())
 }
 
 #[cfg(test)]

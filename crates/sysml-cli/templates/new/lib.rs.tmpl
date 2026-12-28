@@ -14,11 +14,9 @@
 //! Verify after every change (`rsysdsl` = `cargo install --path crates/sysml-cli` in the rsysdsl
 //! repo, or run it there as `cargo run -q -p sysml-cli -- ...`):
 //! ```text
-//! {{TEST_CMD}}
-//! {{EMIT_CMD}}
-//! rsysdsl audit --files target/{{SNAKE}}.sysml --stdlib --strict --pretty
-//! rsysdsl lint --files target/{{SNAKE}}.sysml --strict --format markdown
-//! rsysdsl tbd --files target/{{SNAKE}}.sysml --format markdown
+//! {{CHECK_CMD}}    # compile, write target/{{SNAKE}}.sysml, audit, lint: a `fix:` for every problem
+//! {{TEST_CMD}}    # the same checks for every gap and product, and your own tests
+//! rsysdsl tbd --files target/{{SNAKE}}.sysml --format markdown    # the open gaps
 //! ```
 //!
 //! Gaps in the source are TBDs, never invented values: `tbd_value = "reason"` (value not

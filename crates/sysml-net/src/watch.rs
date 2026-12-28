@@ -76,8 +76,9 @@ pub struct StreamFigures {
     pub max_latency_s: Option<f64>,
 }
 
-/// Lower `net`, check it, and run it for `short_s` simulated seconds (its own duration if
-/// shorter; warmup at most half the run). The full trace is off.
+/// Lower `net`, check it, and run it for `short_s` simulated seconds (warmup at most half the run).
+/// A run of up to [`DEFAULT_SHORT_S`] ends with the model's own duration; a longer one was asked for
+/// and takes its full time. The full trace is off.
 pub fn report(net: &Network, short_s: f64) -> WatchReport {
     let mut r = WatchReport {
         system: net.name.clone(),
@@ -108,7 +109,11 @@ pub fn report(net: &Network, short_s: f64) -> WatchReport {
     let (findings, _) = crate::check::check_all(&spec);
     r.findings = findings.iter().map(finding_line).collect();
 
-    spec.sim.duration_s = spec.sim.duration_s.min(Seconds(short_s.max(1e-3)));
+    let asked = Seconds(short_s.max(1e-3));
+    spec.sim.duration_s = match short_s > DEFAULT_SHORT_S {
+        true => asked,
+        false => spec.sim.duration_s.min(asked),
+    };
     spec.sim.warmup_s = spec.sim.warmup_s.min(spec.sim.duration_s / 2.0);
     spec.sim.trace_level = TraceLevel::Summary;
     let settle = spec
@@ -234,13 +239,14 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
     if let Some(e) = &r.error {
         return vec![format!("error: {e}")];
     }
-    let errors = r.findings.iter().filter(|f| f.starts_with("error")).count();
+    let count = |level: &str| r.findings.iter().filter(|f| f.starts_with(level)).count();
     let mut out = vec![format!(
-        "{}: {} warning(s), {} draft(s), {} finding(s) ({errors} error(s))",
+        "{}: {} error(s), {} warning(s), {} note(s), {} draft(s)",
         r.system,
-        r.warnings.len(),
+        count("error"),
+        count("warning") + r.warnings.len(),
+        count("info"),
         r.drafts.len(),
-        r.findings.len()
     )];
     if let Some(run) = &r.run {
         let failed: Vec<&str> = run
@@ -273,6 +279,7 @@ pub fn summary(r: &WatchReport) -> Vec<String> {
             .filter(|f| !f.starts_with("allowed"))
             .cloned(),
     );
+    out.extend(r.warnings.iter().map(|w| format!("warning: {w}")));
     out.extend(r.drafts.iter().cloned());
     out
 }

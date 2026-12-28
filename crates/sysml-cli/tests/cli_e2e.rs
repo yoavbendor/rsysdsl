@@ -300,7 +300,8 @@ fn cli_new_scaffolds_layered_crate_and_refuses_overwrite() {
         "Source: TODO — replace with document reference",
         "\nsysml_emit::sysml_checks!(build_model);\n",
         "sysml_std::std_packages()",
-        "cargo test            # run inside this crate's directory",
+        "//! rsysdsl check    #",
+        "//! cargo test    #",
     ] {
         assert!(lib.contains(needle), "lib.rs missing `{needle}`");
     }

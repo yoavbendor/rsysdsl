@@ -53,7 +53,7 @@ sysml-cli/src/net_serve.rs handle_ingest 63
 sysml-cli/src/net_serve.rs handle_ws_sim 86
 sysml-cli/src/net_serve.rs run_server 69
 sysml-cli/src/scaffold.rs add_workspace_member 61
-sysml-cli/src/scaffold.rs scaffold_with 124
+sysml-cli/src/scaffold.rs scaffold_with 112
 sysml-cli/src/scaffold.rs split_lib_layers 74
 sysml-emit/src/emit_cli.rs run 74
 sysml-ir/src/products.rs drop_dependents 72

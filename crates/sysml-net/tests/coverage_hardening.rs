@@ -1014,3 +1014,42 @@ fn watch_diff_and_allowed_status() {
     assert!(d_reg.iter().any(|l| l.contains("run: pass -> fail")));
     assert!(d_reg.iter().any(|l| l.contains("~ requirement")));
 }
+
+#[test]
+fn a_watch_run_takes_the_time_that_was_asked_for() {
+    let mut net = Network::new("n");
+    net.sim.duration_s = Seconds(0.2);
+    use sysml_net::watch;
+    let seconds = |asked| watch::report(&net, asked).run.unwrap().duration_s;
+    assert_eq!(seconds(0.05), 0.05);
+    assert_eq!(
+        seconds(watch::DEFAULT_SHORT_S),
+        0.2,
+        "ends with the model's own time"
+    );
+    assert_eq!(seconds(1.5), 1.5, "a longer run was asked for");
+}
+
+#[test]
+fn the_head_of_a_watch_report_counts_every_warning() {
+    use sysml_net::watch;
+    let report = watch::WatchReport {
+        system: "lab".into(),
+        warnings: vec!["from the model".into()],
+        findings: vec![
+            "warning [a] x".into(),
+            "info [b] y".into(),
+            "allowed [c] z".into(),
+        ],
+        ..Default::default()
+    };
+    let lines = watch::summary(&report);
+    assert_eq!(
+        lines[0],
+        "lab: 0 error(s), 2 warning(s), 1 note(s), 0 draft(s)"
+    );
+    assert_eq!(
+        lines[1..],
+        ["warning [a] x", "info [b] y", "warning: from the model"]
+    );
+}
