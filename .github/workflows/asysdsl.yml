@@ -59,6 +59,7 @@ jobs:
           SYSML_LIBRARY_DIR: ${{ github.workspace }}/third_party/omg/sysml.library
         run: |
           cargo test -p sysml-micro \
+            --test golden_models_parity \
             --test rsysdsl_parity \
             --test wasm_execution \
             --test differential_and_fuzz \
