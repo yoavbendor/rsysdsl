@@ -16,7 +16,7 @@ recorded reason. Otherwise your whole round is thrown away.
 <FOCUS>
 
 Read only: the pages under `<WIKI>`, the crate (`src/`, and `PRODUCT_TABLE.md` if it has one), `<PROJ>/disputes.jsonl`,
-`<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` and `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11),
+`<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` with the `topics/` pages it lists, `references/PATTERNS.md` (Patterns 1, 3, 4, 8, 11),
 `references/ERRORS.md`, `<RSYSDSL>/docs/LOGIC_REQUIREMENTS.md`. You may *run* the tools below but not read their code or anything else of the checkout. No
 web. Write only inside `<PROJ>/crate` and `<PROJ>/rounds/r<N>/`.
 

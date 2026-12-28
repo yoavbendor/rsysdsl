@@ -5,7 +5,7 @@ Replace `<WORK>` with an empty directory outside the rsysdsl checkout and `<RSYS
 You are modeling the Apollo program as a product line with the `rsysdsl` Rust DSL. Work alone.
 
 Read only: `<WORK>/SOURCE.md` (copy of this folder's SOURCE.md),
-`<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md`,
+`<RSYSDSL>/.agents/skills/rsysdsl-modeling/MINI_SKILL.md` with its `topics/`,
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/references/PATTERNS.md` (Pattern 11),
 `<RSYSDSL>/.agents/skills/rsysdsl-modeling/references/ERRORS.md`.
 Do not read `examples/`, `crates/`, `tests/`, `docs/` or `tools/` of the checkout.

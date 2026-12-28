@@ -55,6 +55,23 @@ def test_reference_topics(tmp_path):
     assert "Topics: skeleton, multiplicity" in loop._rsysdsl_reference(tmp_path, "nope")
 
 
+def test_reference_gives_the_topic_pages_of_the_guide():
+    pages = loop.REPO_ROOT / ".agents" / "skills" / "rsysdsl-modeling" / "topics"
+    listed = next(t for t in loop.TOOLS_ANTHROPIC_V3 if t["name"] == "rsysdsl_reference")["description"]
+    for page in pages.glob("*.md"):
+        text = page.read_text(encoding="utf-8").strip()
+        for topic in (page.stem, page.name, f"topics/{page.name}"):
+            assert loop._rsysdsl_reference(loop.REPO_ROOT, topic) == text
+        assert page.stem in listed
+
+
+def test_a_product_line_prompt_has_its_page():
+    def prompt(**kw):
+        return loop._build_system_prompt(Path("/kb"), "s", "goal", "", loop.REPO_ROOT, **kw)
+    title = "# Product lines: several products"
+    assert title in prompt(product_line=True) and title not in prompt()
+
+
 def test_v3_tools_and_prompt():
     names = [t["name"] for t in loop.TOOLS_ANTHROPIC_V3]
     assert names == ["run_docmem", "rsysdsl_reference", "write_files", "edit_file", "finish"]
