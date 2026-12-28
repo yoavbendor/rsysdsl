@@ -4,7 +4,7 @@
 
 /// WASM value types used by the behavioral JIT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ValType {
+pub enum ValType {
     I32,
     F64,
 }
@@ -20,14 +20,14 @@ impl ValType {
 
 /// Function signature `(params) -> results`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FuncType {
+pub struct FuncType {
     pub params: Vec<ValType>,
     pub results: Vec<ValType>,
 }
 
 /// Helper to build a single WASM function body byte stream.
 #[derive(Default)]
-pub(crate) struct Body {
+pub struct Body {
     locals: Vec<(u32, ValType)>,
     code: Vec<u8>,
 }
@@ -130,8 +130,17 @@ impl Body {
         self.code.push(0x0F);
     }
 
+    pub fn f64_abs(&mut self) {
+        self.code.push(0x99);
+    }
     pub fn f64_neg(&mut self) {
         self.code.push(0x9A);
+    }
+    pub fn f64_min(&mut self) {
+        self.code.push(0xA4);
+    }
+    pub fn f64_max(&mut self) {
+        self.code.push(0xA5);
     }
     pub fn f64_add(&mut self) {
         self.code.push(0xA0);
@@ -202,7 +211,7 @@ impl Body {
 }
 
 /// Complete WASM module builder producing MVP binary bytes.
-pub(crate) struct WasmModule {
+pub struct WasmModule {
     types: Vec<FuncType>,
     funcs: Vec<(u32, Body)>,
     exports: Vec<(String, u8, u32)>,

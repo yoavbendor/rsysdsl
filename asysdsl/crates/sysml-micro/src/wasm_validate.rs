@@ -284,8 +284,9 @@ fn validate_body(body: &[u8], fn_idx: u32) -> Result<(), String> {
             | 0x71
             | 0x72
             | 0x61..=0x66
+            | 0x99
             | 0x9A
-            | 0xA0..=0xA3
+            | 0xA0..=0xA5
             | 0xB7 => {}
             _ => return Err(format!("unsupported opcode 0x{op:02x} in fn {fn_idx}")),
         }
