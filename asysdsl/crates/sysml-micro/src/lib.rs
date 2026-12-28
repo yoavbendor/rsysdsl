@@ -20,9 +20,11 @@ mod parser;
 mod session;
 pub mod wasm_encode;
 mod wasm_jit;
+mod wasm_run;
 mod wasm_validate;
 
 pub use diag::{MicroDiagnostic, MicroReport, MicroTimings};
 pub use session::MicroSession;
 pub use wasm_jit::{CompiledWasm, WasmLayout};
+pub use wasm_run::WasmRunner;
 pub use wasm_validate::validate_wasm_bytes;

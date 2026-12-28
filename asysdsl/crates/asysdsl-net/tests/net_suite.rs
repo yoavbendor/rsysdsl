@@ -10,7 +10,6 @@ use asysdsl_net::{
     BridgeSpec, IpVersion, LinkSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec, StreamSpec,
     TcamAction, TcamRule, TxPattern,
 };
-use std::process::Command;
 use sysml_ir::Verdict;
 use sysml_micro::validate_wasm_bytes;
 
@@ -282,46 +281,29 @@ fn network_wasm_is_deterministic_valid_and_runs_in_v8() {
     assert_eq!(c1.bytes, c2.bytes, "WASM bytes must be deterministic");
     validate_wasm_bytes(&c1.bytes).expect("validator accepts net wasm");
 
-    let dir = tempfile::tempdir().unwrap();
-    let wp = dir.path().join("net.wasm");
-    let lp = dir.path().join("net.layout.json");
-    std::fs::write(&wp, &c1.bytes).unwrap();
-    std::fs::write(&lp, serde_json::to_string(&c1.layout).unwrap()).unwrap();
-
-    let js = r#"
-const fs = require('fs');
-const assert = require('assert');
-(async () => {
-  const bytes = fs.readFileSync(process.argv[1]);
-  assert.strictEqual(WebAssembly.validate(bytes), true);
-  const layout = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  const { instance } = await WebAssembly.instantiate(bytes);
-  const ex = instance.exports;
-  const f64 = new Float64Array(ex.memory.buffer);
-  ex.init();
-  for (let i = 0; i < 10; i++) ex.step_sync();
-  const cam = layout.nodes.find(n => n.name === 'cam1');
-  assert.strictEqual(f64[cam.servo_state_off / 8], 2, 'cam1 must reach Locked (2)');
-  assert.ok(f64[cam.max_offset_s_off / 8] < 1e-6, 'cam1 max offset < 1 us');
-  ex.inject_burst(0);
-  assert.strictEqual(ex.req_sync_ok(), 1);
-  assert.strictEqual(ex.req_vid_ok(), 1);
-  assert.strictEqual(ex.run_verdict(), 1);
-  console.log('NET_WASM_OK', bytes.length, f64[cam.max_offset_s_off / 8]);
-})().catch(e => { console.error(e); process.exit(1); });
-"#;
-    let out = Command::new("/opt/nvm/current/bin/node")
-        .arg("-e")
-        .arg(js)
-        .arg(&wp)
-        .arg(&lp)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+    let mut vm = sysml_micro::WasmRunner::new(&c1.bytes, 1_000_000).expect("wasmi init");
+    vm.call_void("init").unwrap();
+    for _ in 0..10 {
+        vm.call_void("step_sync").unwrap();
+    }
+    let cam = c1
+        .layout
+        .nodes
+        .iter()
+        .find(|n| n.name == "cam1")
+        .expect("cam1 slot");
+    assert_eq!(
+        vm.read_f64(cam.servo_state_off).unwrap(),
+        2.0,
+        "cam1 must reach Locked (2)"
     );
+    assert!(
+        vm.read_f64(cam.max_offset_s_off).unwrap() < 1e-6,
+        "cam1 max offset < 1 us"
+    );
+    vm.call_i32_void("inject_burst", 0).unwrap();
+    assert_eq!(vm.call_i32("req_sync_ok").unwrap(), 1);
+    assert_eq!(vm.call_i32("req_vid_ok").unwrap(), 1);
+    assert_eq!(vm.call_i32("run_verdict").unwrap(), 1);
     let _ = NodeKind::Sensor;
 }
