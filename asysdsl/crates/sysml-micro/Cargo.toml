@@ -1,0 +1,21 @@
+[package]
+name = "sysml-micro"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Hybrid declarative + incremental patch Micro-DSL, in-memory static checker, and direct IR -> WASM JIT PoC"
+
+[dependencies]
+sysml-core = { workspace = true }
+sysml-ir = { workspace = true }
+sysml-std = { workspace = true }
+sysml-emit = { workspace = true }
+sysml-analyze = { workspace = true }
+sysml-lift = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

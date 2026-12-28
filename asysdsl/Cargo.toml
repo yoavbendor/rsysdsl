@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sysml-micro",
+    "crates/asysdsl-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/yoavbendor/rsysdsl"
+
+[workspace.dependencies]
+sysml-core = { path = "../crates/sysml-core" }
+sysml-ir = { path = "../crates/sysml-ir" }
+sysml-std = { path = "../crates/sysml-std" }
+sysml-emit = { path = "../crates/sysml-emit" }
+sysml-analyze = { path = "../crates/sysml-analyze" }
+sysml-lift = { path = "../crates/sysml-lift" }
+sysml-view = { path = "../crates/sysml-view" }
+sysml-micro = { path = "crates/sysml-micro" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
