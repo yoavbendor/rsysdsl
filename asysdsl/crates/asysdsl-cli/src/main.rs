@@ -20,7 +20,7 @@ fn usage() -> &'static str {
     "usage:
   asysdsl check <file.msysml> [--patch <p>]... [--freeze <pkg>]... [--no-stdlib]
   asysdsl emit-wasm <file.msysml> -o <out.wasm> [--layout <out.json>] [--no-stdlib]
-  asysdsl run <file.msysml> [--steps <N>] [--dt <S>] [--fuel <F>] [--no-stdlib]
+  asysdsl run <file.msysml> [--steps <N>] [--dt <S>] [--set <Part::attr>=<number>]... [--event <seconds>:<Event>]... [--fuel <F>] [--no-stdlib]
   asysdsl validate-wasm <file.wasm>
   asysdsl emit-sysml <file.msysml> [-o <out.sysml>] [--no-stdlib]
   asysdsl view <file.msysml> -o <out.html> [--title <t>] [--no-stdlib]
@@ -252,7 +252,7 @@ fn cmd_view(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let full = session.model();
+    let full = session.sysml_model();
     let user_pkgs = full
         .packages
         .into_iter()

@@ -1,0 +1,124 @@
+//! A name is declared once: a second declaration would take the place of the first.
+
+use std::collections::BTreeSet;
+
+use crate::ast::{
+    AttrDecl, CalcDecl, InterfaceDecl, MicroScript, PartDecl, PkgItem, PkgMode, PkgStmt, PortDecl,
+    ReqDecl, ScriptItem, StateDecl,
+};
+use crate::diag::MicroDiagnostic;
+use crate::source_map::SourceMap;
+
+/// What `script` declares twice. A patch that declares anew what an earlier statement declared is
+/// how a definition is changed, so only one statement at a time is looked at.
+pub(crate) fn check_names(script: &MicroScript) -> Vec<MicroDiagnostic> {
+    let mut out = Vec::new();
+    let mut packages = BTreeSet::new();
+    for ScriptItem::Pkg(pkg) in &script.items {
+        if pkg.mode == PkgMode::Declare && !packages.insert(&pkg.name) {
+            out.push(twice_defined(&pkg.name, &pkg.name, pkg.line));
+        }
+        check_package(pkg, &pkg.name, &script.source, &mut out);
+    }
+    out
+}
+
+fn check_package(pkg: &PkgStmt, path: &str, source: &SourceMap, out: &mut Vec<MicroDiagnostic>) {
+    let mut names = BTreeSet::new();
+    for (item, line) in pkg.items.iter().zip(&pkg.item_lines) {
+        if let PkgItem::Remove(r) = item {
+            if r.member.is_none() {
+                names.remove(r.target_def.as_str());
+            }
+        }
+        let Some(name) = item.name() else { continue };
+        let element = format!("{path}::{name}");
+        if !names.insert(name) {
+            out.push(twice_defined(&element, name, *line));
+        }
+        if let PkgItem::SubPkg(sub) = item {
+            check_package(sub, &element, source, out);
+        }
+        for (kind, members) in members(item) {
+            check_members(&element, kind, &members, *line, source, out);
+        }
+    }
+}
+
+fn twice_defined(element: &str, name: &str, line: usize) -> MicroDiagnostic {
+    let mut d = MicroDiagnostic::error(
+        "duplicate_definition",
+        element,
+        format!("`{name}` is defined twice, and only one of them would be in the model"),
+        "give one of them another name; to change a definition, use `in pkg` or `upsert pkg`",
+    );
+    d.line = Some(line);
+    d
+}
+
+fn check_members(
+    element: &str,
+    kind: &str,
+    members: &[&str],
+    line: usize,
+    source: &SourceMap,
+    out: &mut Vec<MicroDiagnostic>,
+) {
+    let mut seen = BTreeSet::new();
+    for name in members {
+        if seen.insert(name) {
+            continue;
+        }
+        let mut d = MicroDiagnostic::error(
+            "duplicate_member",
+            format!("{element}::{name}"),
+            format!("`{element}` declares the {kind} `{name}` twice"),
+            "remove one of them or give it another name",
+        );
+        d.line = source.second_declaration(element, line, name);
+        out.push(d);
+    }
+}
+
+/// The names that `item` declares inside itself, by what must not share a name.
+fn members(item: &PkgItem) -> Vec<(&'static str, Vec<&str>)> {
+    match item {
+        PkgItem::Part(d) => vec![("member", part_members(d))],
+        PkgItem::Req(ReqDecl { attrs, .. }) => vec![("attribute", names_of(attrs))],
+        PkgItem::Item(d) => vec![("attribute", names_of(&d.attrs))],
+        PkgItem::Port(PortDecl { items, attrs, .. }) => {
+            let items = items.iter().map(|i| i.name.as_str());
+            vec![("member", items.chain(names_of(attrs)).collect())]
+        }
+        PkgItem::Interface(InterfaceDecl { ends, attrs, .. }) => {
+            let ends = ends.iter().map(|e| e.name.as_str());
+            vec![("member", ends.chain(names_of(attrs)).collect())]
+        }
+        PkgItem::Calc(CalcDecl { params, locals, .. }) => {
+            let all = params.iter().chain(locals);
+            vec![("value", all.map(|(name, _)| name.as_str()).collect())]
+        }
+        PkgItem::State(StateDecl { modes, .. }) => {
+            vec![("mode", modes.iter().map(|m| m.name.as_str()).collect())]
+        }
+        PkgItem::Enum(d) => vec![("variant", d.variants.iter().map(String::as_str).collect())],
+        PkgItem::Variation(d) => {
+            let variants = d.variants.iter().map(|(name, _)| name.as_str());
+            vec![("variant", variants.collect())]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn names_of(attrs: &[AttrDecl]) -> Vec<&str> {
+    attrs.iter().map(|a| a.name.as_str()).collect()
+}
+
+fn part_members(d: &PartDecl) -> Vec<&str> {
+    let mut out = names_of(&d.attrs);
+    out.extend(d.parts.iter().map(|p| p.name.as_str()));
+    out.extend(d.ports.iter().map(|p| p.name.as_str()));
+    out.extend(d.portions.iter().map(|p| p.name.as_str()));
+    out.extend(d.connects.iter().filter_map(|c| c.name.as_deref()));
+    out
+}

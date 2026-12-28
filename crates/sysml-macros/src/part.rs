@@ -127,9 +127,7 @@ pub fn expand_part_with(
     pl: Option<crate::product_line::PlContext>,
 ) -> syn::Result<TokenStream> {
     let kv: KvArgs = syn::parse2(args)?;
-    let sysml_name = extract_sysml_name_override(&item.attrs)?
-        .or_else(|| kv.get_str("name"))
-        .unwrap_or_else(|| item.ident.to_string());
+    let sysml_name = name_in_the_model(&item, &kv)?;
     let mut attrs = PartAttrs::read(&item)?;
     let ident = item.ident.clone();
 
@@ -192,6 +190,13 @@ pub fn expand_part_with(
         #usage_fn
         #pl_extra
     })
+}
+
+/// The name that the source gives, else the name of the struct.
+fn name_in_the_model(item: &ItemStruct, kv: &KvArgs) -> syn::Result<String> {
+    Ok(extract_sysml_name_override(&item.attrs)?
+        .or_else(|| kv.get_str("name"))
+        .unwrap_or_else(|| item.ident.to_string()))
 }
 
 /// The condition under which the part's model is compiled.

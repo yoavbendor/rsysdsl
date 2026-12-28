@@ -4,15 +4,41 @@ use sysml_ir::{BudgetRole, Direction, TbdPhase};
 
 use crate::ast::{AttrDecl, AttrValue, TbdSpec, UnitSpec};
 use crate::lexer::{Tok, Token};
+use crate::source_map::{DefSpan, SourceMap};
 
 pub(crate) struct Cursor {
     tokens: Vec<Token>,
     pub pos: usize,
+    /// The packages around the current token.
+    pub path: Vec<String>,
+    defs: Vec<DefSpan>,
 }
 
 impl Cursor {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0 }
+        Self {
+            tokens,
+            pos: 0,
+            path: Vec::new(),
+            defs: Vec::new(),
+        }
+    }
+
+    /// Records that the definition `name` of the current package began at token `start` and ends here.
+    pub fn defined(&mut self, name: &str, start: usize) {
+        let path = self.path.iter().map(String::as_str).chain([name]);
+        self.defs.push(DefSpan {
+            path: path.collect::<Vec<_>>().join("::"),
+            start,
+            end: self.pos,
+        });
+    }
+
+    pub fn into_source_map(self) -> SourceMap {
+        SourceMap {
+            tokens: self.tokens,
+            defs: self.defs,
+        }
     }
 
     pub fn peek(&self) -> &Token {
@@ -219,6 +245,8 @@ pub(crate) fn parse_calc_expr(c: &mut Cursor, stops: &[char]) -> Result<String, 
     parse_expr_inner(c, stops, false, false)
 }
 
+/// An expression that a statement of a block ends with: it can have units in it, and it ends where
+/// the next line begins with something else.
 pub(crate) fn parse_calc_let_expr(
     c: &mut Cursor,
     stops: &[char],
@@ -233,7 +261,10 @@ fn is_expr_cont(tok: &Tok, is_prev: bool) -> bool {
         ) => true,
         Tok::Sym('(') => is_prev,
         Tok::Sym(')') => !is_prev,
-        Tok::Ident(kw) => matches!(kw.as_str(), "and" | "or" | "then" | "else"),
+        Tok::Ident(kw) => {
+            matches!(kw.as_str(), "and" | "or" | "then" | "else")
+                || is_prev && matches!(kw.as_str(), "not" | "if")
+        }
         _ => false,
     }
 }
@@ -254,7 +285,7 @@ fn parse_expr_inner(
         if paren == 0 && matches!(c.peek().kind, Tok::Doc(_)) {
             break;
         }
-        if paren == 0 && matches!(&c.peek().kind, Tok::Ident(kw) if is_stmt_stop_kw(kw)) {
+        if paren == 0 && is_next_statement(&c.peek().kind, prev.as_ref()) {
             break;
         }
         if stop_on_bracket && paren == 0 && matches!(c.peek().kind, Tok::Bracket(_)) {
@@ -347,6 +378,13 @@ pub(crate) fn parse_opt_mult(c: &mut Cursor) -> Option<sysml_ir::Multiplicity> {
     }
 }
 
+/// Whether `tok` is a word that begins something else, after an expression that is complete. Where
+/// an operand has to stand, `on` is the name of a value.
+fn is_next_statement(tok: &Tok, prev: Option<&(usize, Tok)>) -> bool {
+    let needs_operand = prev.is_none_or(|(_, p)| is_expr_cont(p, true));
+    matches!(tok, Tok::Ident(kw) if !needs_operand && is_stmt_stop_kw(kw))
+}
+
 fn is_stmt_stop_kw(kw: &str) -> bool {
     matches!(
         kw,
@@ -385,7 +423,7 @@ fn is_stmt_stop_kw(kw: &str) -> bool {
     )
 }
 
-fn tok_text(tok: &Tok) -> String {
+pub(crate) fn tok_text(tok: &Tok) -> String {
     match tok {
         Tok::Ident(s) | Tok::Num(s) => s.clone(),
         Tok::Str(s) => format!("\"{s}\""),

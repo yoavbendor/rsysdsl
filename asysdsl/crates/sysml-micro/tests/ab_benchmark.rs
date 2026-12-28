@@ -206,6 +206,12 @@ fn setup_rust_power_tools_crate(dir: &Path, rsysdsl_root: &Path) -> String {
         dep("sysml-analyze"),
     );
     std::fs::write(crate_dir.join("Cargo.toml"), &cargo).unwrap();
+    // The versions that the repository uses, and not the newest ones of today.
+    std::fs::copy(
+        rsysdsl_root.join("Cargo.lock"),
+        crate_dir.join("Cargo.lock"),
+    )
+    .unwrap();
     std::fs::write(crate_dir.join("src/lib.rs"), &trimmed).unwrap();
     std::fs::write(
         crate_dir.join("src/bin/emit.rs"),
@@ -266,7 +272,7 @@ fn bench_rust_warm_edit(crate_dir: &Path, base_lib: &str, rsysdsl_root: &Path) -
 
 #[test]
 fn ab_benchmark_rust_vs_micro_dsl_and_wasm_jit() {
-    let rsysdsl_root = Path::new("/home/antigravity/yoavbendor/rsysdsl");
+    let rsysdsl_root = &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let tmp = tempfile::tempdir().expect("tempdir");
 
     // 1. Authoring Footprint

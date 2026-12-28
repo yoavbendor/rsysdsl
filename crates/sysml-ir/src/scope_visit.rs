@@ -28,13 +28,18 @@ impl Package {
     /// Every formula in the package, and the path of the definition or package it is in.
     pub fn formulas(&self) -> Vec<(String, Formula)> {
         let mut formulas = Vec::new();
-        visit_package(&mut self.clone(), &mut |scope, place| match place {
-            Place::Formula(f) if !f.trim().is_empty() => {
-                formulas.push((scope.to_string(), std::mem::take(f)));
-            }
-            _ => {}
+        self.clone().for_each_formula(&mut |scope, f| {
+            formulas.push((scope.to_string(), std::mem::take(f)));
         });
         formulas
+    }
+
+    /// Calls `change` with every formula in the package, and the path of what it is in.
+    pub fn for_each_formula(&mut self, change: &mut dyn FnMut(&str, &mut Formula)) {
+        visit_package(self, &mut |scope, place| match place {
+            Place::Formula(f) if !f.trim().is_empty() => change(scope, f),
+            _ => {}
+        });
     }
 }
 

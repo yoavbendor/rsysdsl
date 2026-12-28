@@ -3,11 +3,14 @@
 use sysml_ir::product_line::PlRole;
 use sysml_ir::{BudgetRole, Direction, FmeaEntry, SafetyGoalMeta, TbdPhase};
 
+use crate::source_map::SourceMap;
+
 /// A parsed `.msysml` script (full model or incremental patch).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MicroScript {
     pub use_std: bool,
     pub items: Vec<ScriptItem>,
+    pub source: SourceMap,
 }
 
 #[derive(Debug, Clone)]
@@ -24,6 +27,9 @@ pub(crate) struct PkgStmt {
     pub layer: Option<String>,
     pub doc: Option<String>,
     pub items: Vec<PkgItem>,
+    /// The line of the package, and that of each item.
+    pub line: usize,
+    pub item_lines: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +68,35 @@ pub(crate) enum PkgItem {
     LogicClause(LogicClauseDecl),
     SetAttr(SetAttrPatch),
     Remove(RemovePatch),
+}
+
+impl PkgItem {
+    /// The name that the item declares in its package.
+    pub fn name(&self) -> Option<&str> {
+        Some(match self {
+            Self::SubPkg(d) => &d.name,
+            Self::Port(d) => &d.name,
+            Self::Item(d) => &d.name,
+            Self::Enum(d) => &d.name,
+            Self::AttrDef(d) => &d.name,
+            Self::Interface(d) => &d.name,
+            Self::ConnectionDef(d) => &d.name,
+            Self::FlowDef(d) => &d.name,
+            Self::Part(d) => &d.name,
+            Self::PkgPartUsage(d) => &d.name,
+            Self::Variation(d) => &d.name,
+            Self::Req(d) => &d.name,
+            Self::Verify(d) => &d.name,
+            Self::Analysis(d) => &d.name,
+            Self::Calc(d) => &d.name,
+            Self::Action(d) => &d.name,
+            Self::State(d) => &d.name,
+            Self::ViewDef(d) => &d.name,
+            Self::ViewUsage(d) => &d.name,
+            Self::MetadataDef(d) => &d.name,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -383,10 +418,19 @@ pub(crate) struct CalcDecl {
     pub body: String,
 }
 
+/// `h: &mut Heater`: what an action changes.
+#[derive(Debug, Clone)]
+pub(crate) struct ActionParam {
+    pub name: String,
+    pub type_name: String,
+    /// `h: &Heater`
+    pub read_only: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ActionDecl {
     pub name: String,
-    pub subject_param: Option<(String, String)>,
+    pub subject_param: Option<ActionParam>,
     pub doc: Option<String>,
     pub assigns: Vec<(String, String)>,
 }

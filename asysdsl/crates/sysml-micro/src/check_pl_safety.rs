@@ -111,7 +111,7 @@ fn check_state_transitions(
 fn check_product_line(idx: &SymIndex<'_>, meta: &ProgramMeta, diags: &mut Vec<MicroDiagnostic>) {
     for (pkg, p) in &idx.user_parts {
         let elem = format!("{pkg}::{}", p.name);
-        if let Some(layer) = meta.pkg_layers.get(*pkg) {
+        if let Some(layer) = meta.pkg_layers.get(pkg) {
             check_layer_match(layer, p, &elem, diags);
         }
         let Some(pl) = &p.pl else { continue };
@@ -121,9 +121,7 @@ fn check_product_line(idx: &SymIndex<'_>, meta: &ProgramMeta, diags: &mut Vec<Mi
         ) {
             check_module_children(idx, p, &elem, diags);
         }
-        if let Some(adapts) = meta.pl_adapts.get(&p.name) {
-            check_adapts(idx, p, adapts, &elem, diags);
-        }
+        check_adapts(idx, p, &elem, diags);
         if pl.role == PlRole::Product {
             check_product_features(idx, meta, p, &elem, diags);
         }
@@ -183,14 +181,11 @@ fn check_module_children(
     }
 }
 
-fn check_adapts(
-    idx: &SymIndex<'_>,
-    p: &PartDef,
-    adapts: &[(String, String)],
-    elem: &str,
-    diags: &mut Vec<MicroDiagnostic>,
-) {
-    for (usage, variant) in adapts {
+fn check_adapts(idx: &SymIndex<'_>, p: &PartDef, elem: &str, diags: &mut Vec<MicroDiagnostic>) {
+    // `adapt: { drive = BigMotor }` is a part without a name of its own.
+    let adapted = p.parts.iter().filter(|c| c.name.is_none());
+    let pairs = adapted.filter_map(|c| Some((c.redefines.first()?, c.type_names.first()?)));
+    for (usage, variant) in pairs {
         let Some(base_ty) = p
             .specializes
             .iter()

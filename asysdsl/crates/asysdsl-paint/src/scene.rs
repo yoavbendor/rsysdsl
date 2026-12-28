@@ -5,7 +5,7 @@ use asysdsl_net::{compile_net_wasm, NetSpec, ServoState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use sysml_ir::{Model, PackageMember};
-use sysml_micro::MicroSession;
+use sysml_micro::{MicroSession, WasmRunner};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,8 +192,22 @@ pub fn scene_from_micro(session: &MicroSession, title: &str) -> Result<PaintScen
     let export_set: std::collections::BTreeSet<&str> =
         layout.exports.iter().map(String::as_str).collect();
 
-    let mut unit_map: BTreeMap<String, String> = BTreeMap::new();
-    let mut def_map: BTreeMap<String, f64> = BTreeMap::new();
+    let mut vm = WasmRunner::new(&compiled.bytes, 50_000_000)?;
+    vm.call_void("init_defaults")?;
+    let paint_attr = |name: &str, key: &str, offset: u32| PaintAttr {
+        name: name.to_string(),
+        key: key.to_string(),
+        offset,
+        kind: "f64".into(),
+        unit: layout.units.get(key).cloned().unwrap_or_default(),
+        // A value that cannot be computed is not a number, which JSON cannot hold.
+        default_val: vm
+            .read_f64(offset)
+            .ok()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0),
+        writable: true,
+    };
     let mut state_owners: BTreeMap<String, String> = BTreeMap::new();
     let mut part_names: Vec<String> = Vec::new();
     let mut wires = Vec::new();
@@ -201,8 +215,6 @@ pub fn scene_from_micro(session: &MicroSession, title: &str) -> Result<PaintScen
 
     collect_ir_paint_meta(
         &model,
-        &mut unit_map,
-        &mut def_map,
         &mut state_owners,
         &mut part_names,
         &mut wires,
@@ -210,6 +222,13 @@ pub fn scene_from_micro(session: &MicroSession, title: &str) -> Result<PaintScen
     );
 
     let mut parts_by_id: BTreeMap<String, PaintPart> = BTreeMap::new();
+    // Two parts of one name are listed with their packages, as the values are.
+    let is_shared = |name: &str| {
+        let tail = format!("::{name}");
+        let mut owners = layout.attrs.keys().filter_map(|k| k.rsplit_once("::"));
+        owners.any(|(owner, _)| owner.ends_with(&tail))
+    };
+    part_names.retain(|name| !is_shared(name));
     for (i, pname) in part_names.iter().enumerate() {
         parts_by_id.insert(
             pname.clone(),
@@ -228,7 +247,7 @@ pub fn scene_from_micro(session: &MicroSession, title: &str) -> Result<PaintScen
 
     // Bind type-level attr slots
     for (key, &off) in &layout.attrs {
-        let Some((owner, attr)) = key.split_once("::") else {
+        let Some((owner, attr)) = key.rsplit_once("::") else {
             continue;
         };
         let p = parts_by_id
@@ -243,22 +262,14 @@ pub fn scene_from_micro(session: &MicroSession, title: &str) -> Result<PaintScen
                 calcs: Vec::new(),
                 display: infer_display(owner, "part", &[], 0),
             });
-        p.attrs.push(PaintAttr {
-            name: attr.to_string(),
-            key: key.clone(),
-            offset: off,
-            kind: "f64".into(),
-            unit: unit_map.get(key).cloned().unwrap_or_default(),
-            default_val: def_map.get(key).copied().unwrap_or(0.0),
-            writable: true,
-        });
+        p.attrs.push(paint_attr(attr, key, off));
     }
 
     // Bind non-aliasing instance slots
     for (key, &off) in &layout.instances {
         let segs: Vec<&str> = key.split("::").collect();
-        if segs.len() == 3 {
-            let (asm, child, attr) = (segs[0], segs[1], segs[2]);
+        if let [asm @ .., child, attr] = &segs[..] {
+            let asm = asm.join("::");
             let pid = format!("{asm}.{child}");
             let p = parts_by_id.entry(pid.clone()).or_insert_with(|| PaintPart {
                 id: pid.clone(),
@@ -270,15 +281,7 @@ pub fn scene_from_micro(session: &MicroSession, title: &str) -> Result<PaintScen
                 calcs: Vec::new(),
                 display: infer_display(child, "instance", &[], 1),
             });
-            p.attrs.push(PaintAttr {
-                name: attr.to_string(),
-                key: key.clone(),
-                offset: off,
-                kind: "f64".into(),
-                unit: unit_map.get(key).cloned().unwrap_or_default(),
-                default_val: def_map.get(key).copied().unwrap_or(0.0),
-                writable: true,
-            });
+            p.attrs.push(paint_attr(attr, key, off));
         }
     }
 
@@ -381,8 +384,6 @@ pub fn scene_from_micro(session: &MicroSession, title: &str) -> Result<PaintScen
 
 fn collect_ir_paint_meta(
     model: &Model,
-    unit_map: &mut BTreeMap<String, String>,
-    def_map: &mut BTreeMap<String, f64>,
     state_owners: &mut BTreeMap<String, String>,
     part_names: &mut Vec<String>,
     wires: &mut Vec<PaintWire>,
@@ -396,22 +397,6 @@ fn collect_ir_paint_meta(
             match m {
                 PackageMember::PartDef(p) => {
                     part_names.push(p.name.clone());
-                    for a in &p.attributes {
-                        let Some(aname) = a.name.as_deref() else {
-                            continue;
-                        };
-                        let key = format!("{}::{aname}", p.name);
-                        if let Some(u) = &a.unit {
-                            unit_map.insert(key.clone(), u.clone());
-                        }
-                        if let Some(d) = a
-                            .value
-                            .as_ref()
-                            .and_then(|v| v.as_str().trim().parse::<f64>().ok())
-                        {
-                            def_map.insert(key, d);
-                        }
-                    }
                     for c in &p.connections {
                         let (Some(cf), Some(ct)) = (c.from.as_deref(), c.to.as_deref()) else {
                             continue;

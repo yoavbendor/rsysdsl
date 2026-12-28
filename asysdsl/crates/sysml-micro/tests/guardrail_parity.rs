@@ -165,6 +165,7 @@ pkg ThermalSystem {
   part HeaterCore :> PowerElement {
     attr :>> mass = 1.8 [kg] @role(mass)
     attr temp = 300.0 [K]
+    attr cap = 1200.0 [J/K]
     attr power = 900.0 [W] @role(power)
     attr hv_enabled = 0.0 [1]
     attr door_closed = 1.0 [1]

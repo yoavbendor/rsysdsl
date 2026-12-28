@@ -2,10 +2,12 @@
 
 use sysml_ir::SafetyGoalMeta;
 
-use crate::ast::{ActionDecl, CalcDecl, LogicClauseDecl, ModeDecl, ReqDecl, StateDecl, TransDecl};
+use crate::ast::{
+    ActionDecl, ActionParam, CalcDecl, LogicClauseDecl, ModeDecl, ReqDecl, StateDecl, TransDecl,
+};
 use crate::lexer::Tok;
 use crate::parse_util::{
-    parse_attr_decl, parse_raw_expr, parse_specializes, parse_tbd_args, Cursor,
+    parse_attr_decl, parse_calc_let_expr, parse_raw_expr, parse_specializes, parse_tbd_args, Cursor,
 };
 
 pub(crate) fn parse_req_decl(
@@ -112,7 +114,7 @@ fn parse_req_body(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, Stri
         if c.eat_kw("attr") {
             decl.attrs.push(parse_attr_decl(c, None, doc)?);
         } else if c.eat_kw("require") {
-            decl.requires.push(parse_raw_expr(c, &[';', '}'])?);
+            decl.requires.push(parse_calc_let_expr(c, &[';', '}'])?);
             c.eat_semi();
         } else if c.eat_kw("logic") {
             decl.logic_lines.push(c.expect_str()?);
@@ -168,7 +170,7 @@ pub(crate) fn parse_calc_decl(
     while c.eat_kw("let") {
         let lname = c.expect_ident()?;
         c.expect_sym('=')?;
-        let lexpr = crate::parse_util::parse_calc_let_expr(c, &[';', '}'])?;
+        let lexpr = parse_calc_let_expr(c, &[';', '}'])?;
         c.eat_semi();
         locals.push((lname, lexpr));
     }
@@ -226,10 +228,13 @@ pub(crate) fn parse_action_decl(
         if !c.at_sym(')') {
             let pname = c.expect_ident()?;
             c.expect_sym(':')?;
-            let _ = c.eat_sym('&');
-            let _ = c.eat_kw("mut");
-            let ty = c.expect_ident()?;
-            subject_param = Some((pname, ty));
+            let is_borrowed = c.eat_sym('&');
+            let is_mut = c.eat_kw("mut");
+            subject_param = Some(ActionParam {
+                name: pname,
+                read_only: is_borrowed && !is_mut,
+                type_name: c.expect_ident()?,
+            });
         }
         c.expect_sym(')')?;
     }
@@ -238,7 +243,7 @@ pub(crate) fn parse_action_decl(
         while !c.at_sym('}') && !c.at_eof() {
             let lhs = crate::parse_part::parse_dotted(c)?;
             c.expect_sym('=')?;
-            let rhs = parse_raw_expr(c, &[';', '}'])?;
+            let rhs = parse_calc_let_expr(c, &[';', '}'])?;
             c.eat_semi();
             assigns.push((lhs, rhs));
         }
@@ -286,7 +291,7 @@ pub(crate) fn parse_state_decl(
                 decl.transitions
                     .push(parse_trans(c, trig, None, None, None)?);
             } else if c.eat_kw("when") {
-                let wexpr = parse_raw_expr(c, &[';'])?;
+                let wexpr = parse_calc_let_expr(c, &[';'])?;
                 decl.transitions
                     .push(parse_trans(c, None, None, None, Some(wexpr))?);
             } else if c.eat_kw("after") {
@@ -357,7 +362,7 @@ fn parse_trans(
     c.bump();
     let to = c.expect_ident()?;
     let guard = if c.eat_kw("when") {
-        Some(parse_raw_expr(c, &[';', '}'])?)
+        Some(parse_calc_let_expr(c, &[';', '}'])?)
     } else {
         None
     };

@@ -53,25 +53,9 @@ jobs:
         working-directory: asysdsl
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run sysml-micro & parent rsysdsl parity suites (wasmi + OMG stdlib)
+      # Everything but the benchmark, which builds a crate of its own to compare the times.
+      - name: Run all tests (wasmi, Node.js and the OMG library)
         working-directory: asysdsl
         env:
           SYSML_LIBRARY_DIR: ${{ github.workspace }}/third_party/omg/sysml.library
-        run: |
-          cargo test -p sysml-micro \
-            --test math_oracle \
-            --test golden_models_parity \
-            --test rsysdsl_parity \
-            --test wasm_execution \
-            --test differential_and_fuzz \
-            --test guardrail_parity \
-            --test ir_coverage_oracle
-
-      - name: Run asysdsl-net, asysdsl-paint, and CLI end-to-end suites
-        working-directory: asysdsl
-        env:
-          SYSML_LIBRARY_DIR: ${{ github.workspace }}/third_party/omg/sysml.library
-        run: |
-          cargo test -p asysdsl-net --test net_suite --test golden_network_parity
-          cargo test -p asysdsl-paint --test paint_suite
-          cargo test -p asysdsl-cli --test cli_e2e --test net_cli_e2e --test paint_cli_e2e --test run_cli_e2e
+        run: cargo test --workspace -- --skip ab_benchmark

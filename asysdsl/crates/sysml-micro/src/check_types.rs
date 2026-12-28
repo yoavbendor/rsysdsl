@@ -1,15 +1,16 @@
 //! Symbol index plus unit, TBD, specialization, redefinition, and variation checks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sysml_core::units::{check_unit, DimVal, UnitCheck};
 use sysml_ir::names::last;
 use sysml_ir::{
-    AttributeUsage, BudgetRole, InterfaceDef, Model, PackageMember, PartDef, PortDef,
-    RequirementDef, StateDef,
+    ActionDef, AttributeUsage, BudgetRole, CalcDef, InterfaceDef, ItemDef, Model, Package,
+    PackageMember, PartDef, PartUsage, PortDef, RequirementDef, StateDef,
 };
 
 use crate::diag::MicroDiagnostic;
+use crate::infer::unit_named;
 use crate::lower::ProgramMeta;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,12 +51,15 @@ pub(crate) struct SymIndex<'a> {
     pub states: BTreeMap<String, &'a StateDef>,
     pub actions: BTreeSet<String>,
     pub calcs: BTreeSet<String>,
-    pub pkg_of_part: BTreeMap<String, &'a str>,
-    pub user_parts: Vec<(&'a str, &'a PartDef)>,
-    pub user_reqs: Vec<(&'a str, &'a RequirementDef)>,
-    pub user_states: Vec<(&'a str, &'a StateDef)>,
-    pub user_ports: Vec<(&'a str, &'a PortDef)>,
-    pub user_interfaces: Vec<(&'a str, &'a InterfaceDef)>,
+    pub items: BTreeMap<String, &'a ItemDef>,
+    /// What the user wrote, with the path of its package.
+    pub user_parts: Vec<(String, &'a PartDef)>,
+    pub user_reqs: Vec<(String, &'a RequirementDef)>,
+    pub user_states: Vec<(String, &'a StateDef)>,
+    pub user_ports: Vec<(String, &'a PortDef)>,
+    pub user_items: Vec<(String, &'a ItemDef)>,
+    pub user_calcs: Vec<(String, &'a CalcDef)>,
+    pub user_actions: Vec<(String, &'a ActionDef)>,
 }
 
 impl<'a> SymIndex<'a> {
@@ -63,46 +67,58 @@ impl<'a> SymIndex<'a> {
         let mut idx = Self::default();
         for pkg in &model.packages {
             let is_user = !pkg.comes_with_the_tool();
-            for m in &pkg.members {
-                idx.insert_member(&pkg.name, m, is_user);
-            }
+            idx.insert_package(pkg.name.clone(), pkg, is_user);
         }
         idx
     }
 
-    fn insert_member(&mut self, pkg: &'a str, m: &'a PackageMember, is_user: bool) {
+    fn insert_package(&mut self, path: String, pkg: &'a Package, is_user: bool) {
+        for m in &pkg.members {
+            if let PackageMember::Package(sub) = m {
+                self.insert_package(format!("{path}::{}", sub.name), sub, is_user);
+            }
+            if is_user {
+                self.insert_user_member(&path, m);
+            }
+            self.insert_member(m);
+        }
+    }
+
+    fn insert_user_member(&mut self, path: &str, m: &'a PackageMember) {
+        let path = path.to_string();
+        match m {
+            PackageMember::PartDef(d) => self.user_parts.push((path, d)),
+            PackageMember::RequirementDef(d) => self.user_reqs.push((path, d)),
+            PackageMember::StateDef(d) => self.user_states.push((path, d)),
+            PackageMember::PortDef(d) => self.user_ports.push((path, d)),
+            PackageMember::ItemDef(d) => self.user_items.push((path, d)),
+            PackageMember::CalcDef(d) => self.user_calcs.push((path, d)),
+            PackageMember::ActionDef(d) => self.user_actions.push((path, d)),
+            _ => {}
+        }
+    }
+
+    fn insert_member(&mut self, m: &'a PackageMember) {
         match m {
             PackageMember::PartDef(p) => {
                 self.kinds.insert(p.name.clone(), DefKind::Part);
                 self.parts.insert(p.name.clone(), p);
-                self.pkg_of_part.insert(p.name.clone(), pkg);
-                if is_user {
-                    self.user_parts.push((pkg, p));
-                }
             }
             PackageMember::PortDef(p) => {
                 self.kinds.insert(p.name.clone(), DefKind::Port);
                 self.ports.insert(p.name.clone(), p);
-                if is_user {
-                    self.user_ports.push((pkg, p));
-                }
             }
             PackageMember::ItemDef(i) => {
                 self.kinds.insert(i.name.clone(), DefKind::Item);
+                self.items.insert(i.name.clone(), i);
             }
             PackageMember::InterfaceDef(i) => {
                 self.kinds.insert(i.name.clone(), DefKind::Interface);
                 self.interfaces.insert(i.name.clone(), i);
-                if is_user {
-                    self.user_interfaces.push((pkg, i));
-                }
             }
             PackageMember::RequirementDef(r) => {
                 self.kinds.insert(r.name.clone(), DefKind::Requirement);
                 self.reqs.insert(r.name.clone(), r);
-                if is_user {
-                    self.user_reqs.push((pkg, r));
-                }
             }
             PackageMember::ActionDef(a) => {
                 self.kinds.insert(a.name.clone(), DefKind::Action);
@@ -111,18 +127,10 @@ impl<'a> SymIndex<'a> {
             PackageMember::StateDef(s) => {
                 self.kinds.insert(s.name.clone(), DefKind::State);
                 self.states.insert(s.name.clone(), s);
-                if is_user {
-                    self.user_states.push((pkg, s));
-                }
             }
             PackageMember::CalcDef(c) => {
                 self.kinds.insert(c.name.clone(), DefKind::Calc);
                 self.calcs.insert(c.name.clone());
-            }
-            PackageMember::Package(sub) => {
-                for inner in &sub.members {
-                    self.insert_member(&sub.name, inner, is_user);
-                }
             }
             _ => {}
         }
@@ -188,36 +196,69 @@ impl<'a> SymIndex<'a> {
         false
     }
 
-    /// Collect all attribute units visible on a part, walking its specialization chain.
-    pub fn part_attr_units(&self, part_name: &str) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        let mut seen = BTreeSet::new();
-        self.collect_attr_units(last(part_name), &mut out, &mut seen);
+    /// The definition `name` and what it specializes, nearest first.
+    pub fn lineage(&self, name: &str) -> Vec<&'a PartDef> {
+        let mut out: Vec<&'a PartDef> = Vec::new();
+        let mut next: VecDeque<&str> = VecDeque::from([last(name)]);
+        while let Some(def) = next.pop_front().map(|n| self.part(n)) {
+            let Some(def) = def else { continue };
+            if out.iter().any(|d| d.name == def.name) {
+                continue;
+            }
+            out.push(def);
+            next.extend(def.specializes.iter().map(|b| last(b)));
+        }
         out
     }
 
-    fn collect_attr_units(
+    /// The unit of the value `path` (`motor.power`) of the part `name`, `""` if it has none.
+    pub fn value_unit<S: AsRef<str>>(&self, name: &str, path: &[S]) -> Option<&'a str> {
+        let declared = self.declared(name, path);
+        declared.first()?;
+        let unit = declared.iter().find_map(|a| a.unit.as_deref());
+        Some(unit.unwrap_or_default())
+    }
+
+    /// The type of the same value.
+    pub fn value_type<S: AsRef<str>>(&self, name: &str, path: &[S]) -> Option<&'a str> {
+        // A redefinition says `Real` when it names no type.
+        self.declared(name, path).last()?.type_name.as_deref()
+    }
+
+    /// The declarations of a value: the newest redefinition first.
+    fn declared<S: AsRef<str>>(&self, name: &str, path: &[S]) -> Vec<&'a AttributeUsage> {
+        self.find_declared(name, path).unwrap_or_default()
+    }
+
+    fn find_declared<S: AsRef<str>>(
         &self,
-        cur: &str,
-        out: &mut BTreeMap<String, String>,
-        seen: &mut BTreeSet<String>,
-    ) {
-        if !seen.insert(cur.to_string()) {
-            return;
+        name: &str,
+        path: &[S],
+    ) -> Option<Vec<&'a AttributeUsage>> {
+        let (value, parts) = path.split_last()?;
+        let mut owner = name;
+        for part in parts {
+            owner = self.child_part_type(owner, part.as_ref())?;
         }
-        let Some(p) = self.part(cur) else { return };
-        for base in &p.specializes {
-            self.collect_attr_units(last(base), out, seen);
-        }
-        for a in &p.attributes {
-            if let Some(name) = a.known_as() {
-                if let Some(u) = &a.unit {
-                    out.insert(name.to_string(), u.clone());
-                } else {
-                    out.entry(name.to_string()).or_default();
-                }
+        let lineage = self.lineage(owner);
+        let all = lineage.iter().flat_map(|d| &d.attributes);
+        Some(
+            all.filter(|a| a.known_as() == Some(value.as_ref()))
+                .collect(),
+        )
+    }
+
+    /// The parts that each instance of `name` owns at least one of: with those it inherits.
+    pub fn owned_parts(&self, name: &str) -> Vec<&'a PartUsage> {
+        let mut out: Vec<&'a PartUsage> = Vec::new();
+        for part in self.lineage(name).into_iter().flat_map(|d| &d.parts) {
+            let key = usage_name(part);
+            if key.is_none() || out.iter().all(|p| usage_name(p) != key) {
+                out.push(part);
             }
         }
+        out.retain(|p| !p.is_ref && p.portions.is_empty() && at_least_one(p));
+        out
     }
 
     /// Resolve a direct or inherited child part usage type on `part_name`.
@@ -314,6 +355,20 @@ impl<'a> SymIndex<'a> {
     }
 }
 
+/// The name that a part usage is known by, also where it is redefined.
+pub(crate) fn usage_name(part: &PartUsage) -> Option<&str> {
+    let redefined = part.redefines.first().map(String::as_str);
+    part.name.as_deref().or(redefined)
+}
+
+fn at_least_one(part: &PartUsage) -> bool {
+    let Some(m) = &part.multiplicity else {
+        return true;
+    };
+    let lower = m.lower.as_deref().unwrap_or(&m.upper);
+    !matches!(lower.trim(), "*" | "0")
+}
+
 pub(crate) fn check_units_and_tbds(
     idx: &SymIndex<'_>,
     meta: &ProgramMeta,
@@ -328,6 +383,11 @@ pub(crate) fn check_units_and_tbds(
     for (pkg, r) in &idx.user_reqs {
         for a in &r.attributes {
             check_one_attr(pkg, &r.name, a, &custom_set, diags);
+        }
+    }
+    for (pkg, i) in &idx.user_items {
+        for a in &i.attributes {
+            check_one_attr(pkg, &i.name, a, &custom_set, diags);
         }
     }
 }
@@ -450,7 +510,6 @@ fn check_role_dim(
 
 pub(crate) fn check_types_and_specializations(
     idx: &SymIndex<'_>,
-    meta: &ProgramMeta,
     diags: &mut Vec<MicroDiagnostic>,
 ) {
     for (pkg, p) in &idx.user_parts {
@@ -463,41 +522,98 @@ pub(crate) fn check_types_and_specializations(
                 "remove the circular `:>` inheritance",
             ));
         }
-        let anc = idx.ancestor_features(p);
-        for a in &p.attributes {
-            for r in &a.redefines {
-                if !anc.contains(r) {
-                    diags.push(MicroDiagnostic::error(
-                        "bad_redefines_field",
-                        format!("{pkg}::{}::{r}", p.name),
-                        format!(
-                            "`:>> {r}` on `{}` does not match any inherited attribute",
-                            p.name
-                        ),
-                        "check the parent's attribute name or remove `:>>`",
-                    ));
-                }
+        check_redefinitions(idx, pkg, p, diags);
+        check_contained(idx, pkg, p, diags);
+    }
+    check_variations(idx, diags);
+}
+
+fn check_redefinitions(
+    idx: &SymIndex<'_>,
+    pkg: &str,
+    p: &PartDef,
+    diags: &mut Vec<MicroDiagnostic>,
+) {
+    let inherited = idx.ancestor_features(p);
+    for a in &p.attributes {
+        for r in &a.redefines {
+            let elem = format!("{pkg}::{}::{r}", p.name);
+            if !inherited.contains(r) {
+                diags.push(MicroDiagnostic::error(
+                    "bad_redefines_field",
+                    elem,
+                    format!(
+                        "`:>> {r}` on `{}` does not match any inherited attribute",
+                        p.name
+                    ),
+                    "check the parent's attribute name or remove `:>>`",
+                ));
+                continue;
             }
-        }
-        for c in &p.parts {
-            if let Some(ty) = c.type_names.first() {
-                if idx.kind_of(ty) != Some(DefKind::Part) {
-                    diags.push(MicroDiagnostic::error(
-                        "unknown_type",
-                        format!("{pkg}::{}", p.name),
-                        format!("part usage type `{ty}` is not a declared part/module"),
-                        format!("declare `part {ty}` or import its package"),
-                    ));
-                }
+            let of_base = |b: &String| idx.value_unit(b, std::slice::from_ref(r));
+            let before = p.specializes.iter().find_map(of_base);
+            let (Some(before), Some(now)) = (before, a.unit.as_deref()) else {
+                continue;
+            };
+            if !unit_named(Some(before)).compatible(DimVal::from_unit(now)) {
+                diags.push(MicroDiagnostic::error(
+                    "bad_redefinition_unit",
+                    elem,
+                    format!("`{r}` is inherited in [{before}] and redefined in [{now}], which is another quantity"),
+                    format!("give the new value in `[{before}]`, or declare it under another name"),
+                ));
             }
         }
     }
-    for (vname, (base, variants)) in &meta.variation_bases {
-        for (vn, vt) in variants {
+}
+
+/// The parts of a part: of types that exist, and not the part itself.
+fn check_contained(idx: &SymIndex<'_>, pkg: &str, p: &PartDef, diags: &mut Vec<MicroDiagnostic>) {
+    let elem = format!("{pkg}::{}", p.name);
+    for ty in p.parts.iter().filter_map(|c| c.type_names.first()) {
+        if idx.kind_of(ty) != Some(DefKind::Part) {
+            diags.push(MicroDiagnostic::error(
+                "unknown_type",
+                &elem,
+                format!("part usage type `{ty}` is not a declared part/module"),
+                format!("declare `part {ty}` or import its package"),
+            ));
+        }
+    }
+    let types_in = |name: &str| -> Vec<String> {
+        let parts = idx.owned_parts(name).into_iter();
+        let types = parts.filter_map(|c| c.type_names.first());
+        types.map(|t| last(t).to_string()).collect()
+    };
+    let mut next = types_in(&p.name);
+    let mut seen = BTreeSet::new();
+    while let Some(inner) = next.pop() {
+        if inner == p.name {
+            diags.push(MicroDiagnostic::error(
+                "containment_cycle",
+                elem,
+                format!("each `{inner}` contains another `{inner}`, without end"),
+                "remove one of the parts of the circle, or make it optional: `part next : Node[0..1]`",
+            ));
+            return;
+        }
+        if seen.insert(inner.clone()) {
+            next.extend(types_in(&inner));
+        }
+    }
+}
+
+fn check_variations(idx: &SymIndex<'_>, diags: &mut Vec<MicroDiagnostic>) {
+    for (pkg, p) in idx.user_parts.iter().filter(|(_, p)| p.is_variation) {
+        let Some(base) = p.specializes.first() else {
+            continue;
+        };
+        for v in &p.variants {
+            let (vname, vt) = (&p.name, &v.type_name);
             if !idx.specializes_or_eq(vt, base) {
                 diags.push(MicroDiagnostic::error(
                     "bad_variation_member",
-                    format!("{vname}::{vn}"),
+                    format!("{pkg}::{vname}::{}", v.name),
                     format!("variant `{vt}` in variation `{vname}` does not specialize `{base}`"),
                     format!("add `:>` `{base}` to `{vt}`"),
                 ));
