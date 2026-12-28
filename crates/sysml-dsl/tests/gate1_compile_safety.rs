@@ -68,6 +68,7 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/bad_variation_member.rs");
     // S1: compile-time unit & dimension safety
     t.compile_fail("tests/ui/bad_unit_symbol.rs");
+    t.compile_fail("tests/ui/bad_unit_dimensionless.rs");
     // S7.1: every numeric attribute declares its unit; every escape hatch has a reason
     t.compile_fail("tests/ui/bad_missing_unit.rs");
     t.compile_fail("tests/ui/bad_action_parameter.rs");

@@ -248,15 +248,8 @@ pub fn budget_role(kv: &KvArgs, field_name: &str, span: Span) -> syn::Result<Opt
 pub(crate) fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
     match units::check_unit(unit) {
         UnitCheck::Ok(_) => return Ok(()),
-        UnitCheck::BareOne => {
-            return Err(syn::Error::new(
-                span,
-                format!(
-                    "unit `{unit}` is not a SysML v2 unit: dimensionless attributes carry no unit\n\
-                     help: remove `unit = \"{unit}\"` (and document the scale in a `///` doc comment)"
-                ),
-            ))
-        }
+        UnitCheck::BareOne => return Err(not_a_unit(unit, span)),
+        UnitCheck::Unknown if NOT_A_UNIT.contains(&unit) => return Err(not_a_unit(unit, span)),
         UnitCheck::NotInOmg(def) => {
             let within = if def.symbol == unit {
                 String::new()
@@ -273,7 +266,7 @@ pub(crate) fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
                     name = def.name,
                     inst = def.use_instead,
                 ),
-            ))
+            ));
         }
         UnitCheck::Unknown => {}
     }
@@ -293,6 +286,17 @@ pub(crate) fn validate_unit_str(unit: &str, span: Span) -> syn::Result<()> {
              optionally combined with `*`, `/`, `^` (e.g. \"m/s^2\", \"N*m\", \"m^3/s\"); for a unit defined in your own model or another library add `custom_unit = \"<reason>\"`"
         ),
     ))
+}
+
+/// What modelers write in `unit` for a value without one.
+const NOT_A_UNIT: &[&str] = &["dimensionless", "none", "None", "ratio", "count", "-", ""];
+
+fn not_a_unit(unit: &str, span: Span) -> syn::Error {
+    let message = format!(
+        "unit `{unit}` is not a SysML v2 unit: dimensionless attributes carry no unit\n\
+         help: write the word `dimensionless` instead of `unit = \"{unit}\"`, e.g. #[sysml::attr(default = 0.5, dimensionless)]"
+    );
+    syn::Error::new(span, message)
 }
 
 fn levenshtein(a: &str, b: &str) -> usize {

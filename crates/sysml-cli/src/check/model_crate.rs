@@ -240,15 +240,17 @@ fn compiler_error(line: &str) -> Option<CheckDiagnostic> {
     let primary = spans.iter().find(|s| s["is_primary"] == true);
     let at = primary.or(spans.first());
     let notes = error["children"].as_array().into_iter().flatten();
+    let code = at.and_then(marked_code);
     let (message, fix) = problem_and_fix(&CompilerError {
         message,
         notes: notes.filter_map(|n| n["message"].as_str()).collect(),
         labels: spans.iter().filter_map(|s| s["label"].as_str()).collect(),
+        code: code.as_deref(),
     });
     Some(CheckDiagnostic {
         file: at.and_then(|s| Some(s["file_name"].as_str()?.to_string())),
         line: at.and_then(|s| Some(s["line_start"].as_u64()? as u32)),
-        code: at.and_then(marked_code),
+        code,
         ..CheckDiagnostic::new("rustc", Severity::Error, message, fix)
     })
 }

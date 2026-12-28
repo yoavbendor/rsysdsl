@@ -8,6 +8,8 @@ pub struct CompilerError<'a> {
     pub notes: Vec<&'a str>,
     /// The words at the marked places, such as "expected `&Port`, found `&Conjugated<Port>`".
     pub labels: Vec<&'a str>,
+    /// The marked line of the model.
+    pub code: Option<&'a str>,
 }
 
 /// Words of an error, all of which must be there, and the advice for it. The first match counts.
@@ -34,6 +36,7 @@ const ADVICE: &[(&[&str], &str)] = &[
     (&["dimension mismatch"], "use values of the same dimension on both sides: compare or add W with W, s with s; correct a wrong `unit`, or multiply by the missing quantity"),
     (&["unannotated `"], "add #[sysml::item], #[sysml::port], #[sysml::interface], #[sysml::part], #[sysml::requirement] or #[sysml::state] to the struct or enum"),
     (&["forbidden inside `#[sysml::package]`"], "take the raw `fn`, `impl` or `static` out of the package; a pure formula may stay as #[sysml::calc] pub fn"),
+    (&["expected identifier or integer"], "a field name must follow the dot; words of Rust such as `in` or `type` cannot be field names, so rename the field where it is declared and here"),
     (&["found keyword `"], "this word belongs to Rust and cannot be a name: use another one, such as `inlet` for `in` or `kind` for `type`"),
     (&["no field `"], "use the exact name of a field that this struct declares (snake_case), or add the field to the struct"),
     (&["no variant", "found for enum"], "add the state or value to the enum, or use one that it has"),
@@ -50,6 +53,27 @@ const ADVICE: &[(&[&str], &str)] = &[
     (&["no cable is connected to port"], "add the cable of this port to `links`, such as `cable: ecu.eth <-> sw.p2 {}`"),
     (&["declares another unit than its type has"], "delete `unit = ...` here: the type of the field already has one"),
 ];
+
+/// A word after `#[sysml::` that is none of its attributes. The compiler calls `enum` a keyword and
+/// the others an unresolved import, neither of which tells what to write.
+fn unknown_attribute(error: &CompilerError) -> Option<String> {
+    let word = error.code?.trim_start().strip_prefix("#[sysml::")?;
+    let word = word
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()?;
+    let about_the_word = [
+        "found keyword `",
+        "expected path segment",
+        "cannot find attribute",
+    ];
+    if !about_the_word.iter().any(|w| error.message.contains(w)) {
+        return None;
+    }
+    Some(match word {
+        "enum" => "write #[sysml::enum_def] above an enum of values, #[sysml::state] above the states of a part".into(),
+        _ => format!("there is no #[sysml::{word}]: use an attribute of the guide, such as part, port, item, interface, requirement, state, action, calc, enum_def"),
+    })
+}
 
 /// For an error that says itself what is wrong, with nothing to add.
 const AS_IT_SAYS: &str = "change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes";
@@ -78,6 +102,7 @@ pub fn problem_and_fix(error: &CompilerError) -> (String, String) {
         None => (error.message, None),
     };
     let fix = own_help
+        .or_else(|| unknown_attribute(error))
         .or_else(|| from_table(error))
         .or_else(|| from_notes(error))
         .unwrap_or_else(|| AS_IT_SAYS.into());
@@ -120,6 +145,7 @@ mod tests {
             message,
             notes,
             labels,
+            code: None,
         };
         problem_and_fix(&error).1
     }
@@ -130,6 +156,7 @@ mod tests {
             message: "attribute `p` has both `tbd_value` and `default`\nhelp: remove `default = ...`,\n   or remove `tbd_value`",
             notes: vec![],
             labels: vec![],
+            code: None,
         };
         let (problem, fix) = problem_and_fix(&error);
         assert_eq!(problem, "attribute `p` has both `tbd_value` and `default`");
@@ -180,6 +207,7 @@ mod tests {
             message,
             notes: notes.collect(),
             labels,
+            code: None,
         };
         problem_and_fix(&error).1
     }
@@ -211,5 +239,33 @@ mod tests {
             recorded == lines.concat(),
             "the advice changed: see the comment of this test"
         );
+    }
+
+    #[test]
+    fn a_misspelt_attribute_is_not_a_bad_name() {
+        let of = |code| {
+            let message = "expected identifier, found keyword `enum`";
+            let (notes, labels) = (vec![], vec![]);
+            let error = CompilerError {
+                message,
+                notes,
+                labels,
+                code: Some(code),
+            };
+            problem_and_fix(&error).1
+        };
+        assert!(of("#[sysml::enum]").contains("#[sysml::enum_def]"));
+        assert!(of("pub enum: f64,").contains("cannot be a name"));
+        let message = "cannot find attribute `block` in crate `sysml`";
+        let (notes, labels) = (vec![], vec![]);
+        let error = CompilerError {
+            message,
+            notes,
+            labels,
+            code: Some("#[sysml::block]"),
+        };
+        assert!(problem_and_fix(&error)
+            .1
+            .contains("there is no #[sysml::block]"));
     }
 }

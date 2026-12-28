@@ -1,0 +1,13 @@
+error: unit `dimensionless` is not a SysML v2 unit: dimensionless attributes carry no unit
+       help: write the word `dimensionless` instead of `unit = "dimensionless"`, e.g. #[sysml::attr(default = 0.5, dimensionless)]
+ --> tests/ui/bad_unit_dimensionless.rs:7:41
+  |
+7 |     #[sysml::attr(default = 0.5, unit = "dimensionless")]
+  |                                         ^^^^^^^^^^^^^^^
+
+error: unit `1` is not a SysML v2 unit: dimensionless attributes carry no unit
+       help: write the word `dimensionless` instead of `unit = "1"`, e.g. #[sysml::attr(default = 0.5, dimensionless)]
+  --> tests/ui/bad_unit_dimensionless.rs:14:41
+   |
+14 |     #[sysml::attr(default = 2.0, unit = "1")]
+   |                                         ^^^

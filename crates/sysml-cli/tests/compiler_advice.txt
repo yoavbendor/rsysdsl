@@ -90,6 +90,8 @@ bad_tbd_value_with_default
     fix: `tbd_value = "reason"` means the value is not in the source yet: remove `default = ...`, or remove `tbd_value` if the source states the value
 bad_type_text
     fix: define it, or import it from its layer: `use super::<layer>::*;` for Rust and #[sysml::import("<Package>::*")] for SysML. If its definition has an error of its own, correct that first
+bad_unit_dimensionless
+    fix: write the word `dimensionless` instead of `unit = "dimensionless"`, e.g. #[sysml::attr(default = 0.5, dimensionless)]
 bad_unit_not_in_omg
     fix: use `N` instead and convert the value accordingly
 bad_unit_symbol
