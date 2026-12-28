@@ -138,6 +138,32 @@ fn in_unit_of_first(first: &Value, second: Value) -> Result<Value, EvalError> {
     })
 }
 
+/// The value of an `if`, whose second branch is in the unit of the first one. The unit of a number
+/// is that of both branches, whichever is taken: one of them may not know its own.
+fn chosen(condition: Option<bool>, why: Vec<String>, first: Value, second: Value) -> Value {
+    match (condition, first, second) {
+        (_, Value::Num(a), Value::Num(b)) => {
+            let (value, why) = match condition {
+                Some(true) => (a.value, a.why.clone()),
+                Some(false) => (b.value, b.why.clone()),
+                None => (
+                    a.value.filter(|_| a.value == b.value),
+                    merge(&why, &merge(&a.why, &b.why)),
+                ),
+            };
+            Value::Num(Num::computed(value, sum_unit(&a, &b), why))
+        }
+        (Some(true), first, _) => first,
+        (Some(false), _, second) => second,
+        (None, Value::Bool(a, aw), Value::Bool(b, bw)) => {
+            let v = if a.is_some() && a == b { a } else { None };
+            Value::Bool(v, merge(&why, &merge(&aw, &bw)))
+        }
+        (None, x, y) if x == y => x,
+        _ => Value::Unknown(why),
+    }
+}
+
 /// Result of evaluating an expression.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -348,23 +374,7 @@ impl<'m> Evaluator<'m> {
                 let tv = self.eval(t, scope)?;
                 let fv = self.eval(f, scope)?;
                 let fv = in_unit_of_first(&tv, fv)?;
-                match cb {
-                    Some(true) => Ok(tv),
-                    Some(false) => Ok(fv),
-                    None => Ok(match (tv, fv) {
-                        (Value::Num(a), Value::Num(b)) => Value::Num(Num::computed(
-                            a.value.filter(|_| a.value == b.value),
-                            sum_unit(&a, &b),
-                            merge(&cwhy, &merge(&a.why, &b.why)),
-                        )),
-                        (Value::Bool(a, aw), Value::Bool(b, bw)) => {
-                            let v = if a.is_some() && a == b { a } else { None };
-                            Value::Bool(v, merge(&cwhy, &merge(&aw, &bw)))
-                        }
-                        (x, y) if x == y => x,
-                        _ => Value::Unknown(cwhy),
-                    }),
-                }
+                Ok(chosen(cb, cwhy, tv, fv))
             }
             Expr::Call(name, args) => {
                 let vals = args.iter().map(|a| self.eval(a, scope));
@@ -1151,6 +1161,11 @@ mod tests {
             ("load + limit + 1.0", 2.5),
             ("(if load > limit ? load else limit)", 1.0),
             ("(if load < limit ? load else limit)", 0.5),
+            // A root has no unit of its own; beside `load` it is in kg, also when it is chosen.
+            (
+                "limit + (if load < limit ? load else RealFunctions::sqrt(4))",
+                2500.0,
+            ),
             ("min(load, limit)", 0.5),
             ("load / load + load / limit", 3.0),
             ("load * part + limit", 1.0),
