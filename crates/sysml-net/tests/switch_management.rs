@@ -229,7 +229,7 @@ fn work_for_one_thing_holds_up_the_clocks_of_every_port() {
     let ((a, _), (b, _)) = (run(&quiet), run(&busy));
     assert!(mcu(&a).sync_residence_max_s < 1e-3);
     assert!(mcu(&b).sync_residence_max_s > 10e-3);
-    assert_eq!(a.warnings, Vec::<String>::new());
+    assert_eq!(a.warnings, [sysml_ir::checked::WARNING]);
     let said = |what: &str| {
         b.warnings
             .iter()

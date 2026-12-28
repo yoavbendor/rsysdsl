@@ -332,7 +332,7 @@ pub fn write_page(
     let runs = collect(scenarios, model);
     fs::create_dir_all(out_dir)?;
     let path = out_dir.join(format!("{stem}.html"));
-    fs::write(&path, live_html(title, &runs))?;
+    fs::write(&path, model.watermarked(live_html(title, &runs)))?;
     Ok(path)
 }
 

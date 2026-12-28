@@ -492,6 +492,9 @@ pub struct NetSpec {
     /// Configuration check results (`crate::check`), allowed ones included.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<crate::check::Finding>,
+    /// Its crate checks it with `sysml_checks!` (see [`sysml_ir::checked`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
 }
 
 fn is_first(d: &usize) -> bool {

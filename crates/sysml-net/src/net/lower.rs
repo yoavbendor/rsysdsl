@@ -78,6 +78,7 @@ impl Network {
             warnings,
             code_defaults: Vec::new(),
             findings: Vec::new(),
+            checked: self.checked,
         };
         spec.findings = crate::check::check_config(&spec);
         Ok(spec)

@@ -8,10 +8,12 @@
 //!
 //! It adds the tests every model needs (`sysml_analyze::model_checks` has them) and `emit_sysml`,
 //! which the crate's `src/bin/emit.rs` calls. So a crate without the line does not compile its
-//! emit program.
+//! emit program. And it adds `checked_model`: what programs run and draw, so that the run has no
+//! warning and the page no watermark ([`sysml_ir::checked`]).
 
 use std::process::ExitCode;
-use sysml_ir::Model;
+#[doc(hidden)]
+pub use sysml_ir::Model;
 
 /// A lint finding that a model keeps on purpose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +51,7 @@ pub fn emit(build: fn() -> Model, allowed: &[Allowed]) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    crate::emit_cli::main(&build())
+    crate::emit_cli::main(&build().with_checks())
 }
 
 /// Check the model that a function builds, and let the emit program write it.
@@ -74,6 +76,12 @@ macro_rules! sysml_checks {
         #[doc(hidden)]
         pub const SYSML_ALLOWED: &[$crate::checks::Allowed] =
             &[$($crate::checks::Allowed::new($rule, $element, $reason)),*];
+
+        /// The model, for a program that runs or draws it.
+        #[allow(dead_code)]
+        pub fn checked_model() -> $crate::checks::Model {
+            $build().with_checks()
+        }
 
         /// Writes the model as SysML; `src/bin/emit.rs` calls it.
         #[allow(dead_code)]

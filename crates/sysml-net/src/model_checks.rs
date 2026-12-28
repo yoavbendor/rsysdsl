@@ -59,6 +59,15 @@ macro_rules! sysml_checks {
             $crate::model_checks::sysml_model($network)
         }
 
+        /// The network, for a program that runs or draws it.
+        #[allow(dead_code)]
+        pub fn checked_network() -> $crate::net::Network {
+            $crate::net::Network {
+                checked: true,
+                ..$network()
+            }
+        }
+
         $crate::model_checks::sysml_emit::sysml_checks!(
             @importing [("SysmlStdNet.sysml", $crate::STD_NET_SYSML)] sysml_model $($rest)*
         );

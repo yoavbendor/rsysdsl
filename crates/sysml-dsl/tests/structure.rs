@@ -99,9 +99,7 @@ mod camera {
 
 #[test]
 fn structure_is_written_as_sysml() {
-    let model = Model {
-        packages: vec![camera::sysml_package()],
-    };
+    let model = Model::new(vec![camera::sysml_package()]);
     let text = emit_model(&model);
     if let Ok(path) = std::env::var("STRUCTURE_OUT") {
         std::fs::write(path, &text).unwrap();
@@ -215,9 +213,7 @@ mod rover {
 
 #[test]
 fn details_of_usages_are_written_as_sysml() {
-    let model = Model {
-        packages: vec![rover::sysml_package()],
-    };
+    let model = Model::new(vec![rover::sysml_package()]);
     let text = emit_model(&model);
     for lines in [
         "metadata def Risk {",

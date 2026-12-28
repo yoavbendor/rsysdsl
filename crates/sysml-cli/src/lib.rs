@@ -308,10 +308,10 @@ fn exit_code_u8(code: ExitCode) -> u8 {
 /// Runs the command line of this process, as the program `name` with `models` built in.
 ///
 /// ```no_run
-/// # fn model() -> sysml_ir::Model { todo!() }
+/// # fn checked_model() -> sysml_ir::Model { todo!() }
 /// # fn scenarios() -> Vec<sysml_sim::RegisteredScenario> { todo!() }
 /// fn main() -> std::process::ExitCode {
-///     let pump = sysml_cli::BuiltInModel::new("pump", "Water pump", model).scenarios(scenarios());
+///     let pump = sysml_cli::BuiltInModel::new("pump", "Water pump", checked_model).scenarios(scenarios());
 ///     sysml_cli::run("pump-tool", vec![pump]) // `pump-tool verify --scenario all`
 /// }
 /// ```

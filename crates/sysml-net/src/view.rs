@@ -45,6 +45,9 @@ pub struct Bundle {
     pub live: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rolling: bool,
+    /// What the page shows over a network without checks ([`sysml_ir::checked::WATERMARK`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, Serialize)]
@@ -525,6 +528,7 @@ fn frame(spec: &NetSpec, summary: serde_json::Value, buckets: usize) -> Bundle {
         captures: Vec::new(),
         live: false,
         rolling: false,
+        watermark: (!spec.checked).then_some(sysml_ir::checked::WATERMARK),
     }
 }
 

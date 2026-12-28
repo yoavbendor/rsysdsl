@@ -120,7 +120,7 @@ pub(crate) fn cmd_view(a: ViewArgs, tool: &Tool) -> Outcome {
     if let Some(aspect) = a.aspect {
         let (sliced, unclassified) = sysml_analyze::slice_model_report(&model, aspect.into());
         report_unclassified(&unclassified);
-        model = sliced;
+        model.packages = sliced.packages;
     }
     let (view, theme) = (ViewerView::from(a.view), ViewerTheme::from(a.theme));
     let snapshot = build_viewer_snapshot(&model, view);
@@ -225,6 +225,7 @@ fn view_product_line(a: ViewArgs, tool: &Tool) -> Outcome {
     let title = a.title.unwrap_or_else(|| format!("{name}: product line"));
     let product = a.product.as_deref();
     let html = sysml_view::product_line_view::product_line_html(&matrix, &title, product);
+    let html = loaded.model.watermarked(html);
     let out = a.output.unwrap_or(page);
     write_file(&out, &html)?;
     println!("{}", out.display());

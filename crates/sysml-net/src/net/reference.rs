@@ -195,6 +195,8 @@ fn cable(net: &mut Network, name: &str, a: (&str, &str), b: (&str, &str), delay:
 /// domain (P2P, static grandmaster `ecu1`), 12 cables, 9 streams and the `steering` control loop.
 pub fn baseline8() -> Network {
     let mut net = Network::new("baseline8");
+    // Like its SysML text: `networked_sensors` has the line `sysml_checks!` for this network.
+    net.checked = true;
     net.add_node("a1", SensorA2M10::default());
     net.add_node("a2", SensorA2M10::default());
     net.add_node("b1", SensorB8M20::default());

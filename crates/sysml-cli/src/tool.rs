@@ -15,7 +15,8 @@ pub struct BuiltInModel {
 }
 
 impl BuiltInModel {
-    /// `title` is the headline of its simulation page.
+    /// `title` is the headline of its simulation page. `model` is the `checked_model` that
+    /// `sysml_checks!` writes; another one is run with a warning and drawn with a watermark.
     pub fn new(name: &'static str, title: &'static str, model: fn() -> Model) -> Self {
         BuiltInModel {
             name,
@@ -86,6 +87,13 @@ impl Tool {
         )
     }
 
+    /// Says which of the models that are about to run are unchecked.
+    pub(crate) fn warn_unchecked(&self, runs: impl Fn(&BuiltInModel) -> bool) {
+        for m in self.models.iter().filter(|m| runs(m)) {
+            warn_unchecked(m.name, &(m.model)());
+        }
+    }
+
     /// Every scenario that `verify` can run.
     pub(crate) fn scenarios(&self) -> Registry {
         let mut all = Registry::new();
@@ -98,5 +106,12 @@ impl Tool {
     /// Every search that `model-check` can run.
     pub(crate) fn searches(&self) -> Vec<&RegisteredBfsCheck> {
         self.models.iter().flat_map(|m| &m.searches).collect()
+    }
+}
+
+/// Before a run of the model `name`: a warning, if no `sysml_checks!` line is behind it.
+pub(crate) fn warn_unchecked(name: &str, model: &Model) {
+    if !model.checked {
+        eprintln!("warning: {name}: {}", sysml_ir::checked::WARNING);
     }
 }

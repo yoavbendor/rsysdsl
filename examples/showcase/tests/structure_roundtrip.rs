@@ -73,6 +73,15 @@ fn lost(name: &str, units: &[(String, String)]) -> Lost {
         std::fs::write(Path::new(&dir).join(format!("{name}.rs")), &rust).unwrap();
     }
     let sysml = common::run_generated(name, &rust);
+    // The generated crate has the line `sysml_checks!`, so its text ends with the mark.
+    let mark = format!("\n{}\n", sysml_ir::checked::MARK);
+    let unmarked = sysml
+        .strip_suffix(&mark)
+        .expect("the mark is the last line");
+    let sysml = match units.iter().any(|(_, text)| text.ends_with(&mark)) {
+        true => sysml,
+        false => unmarked.to_string(),
+    };
     if let Ok(dir) = std::env::var("ROUNDTRIP_OUT") {
         std::fs::write(Path::new(&dir).join(format!("{name}.sysml")), &sysml).unwrap();
     }

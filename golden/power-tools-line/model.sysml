@@ -294,3 +294,5 @@ library package SysmlStdProductLine {
         attribute excludes : String;
     }
 }
+
+// A crate checks this model with the line sysml_checks!

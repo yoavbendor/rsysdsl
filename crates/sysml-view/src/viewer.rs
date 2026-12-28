@@ -1549,6 +1549,10 @@ fn snapshot_names(snapshot: &ViewerSnapshot) -> BTreeSet<String> {
 /// working SVG/PNG/JSON download export, and the model snapshot JSON. It opens
 /// directly in any modern browser over `file://` or `http://` with zero network access.
 pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String {
+    model.watermarked(viewer_page(model, options))
+}
+
+fn viewer_page(model: &Model, options: &ViewerOptions) -> String {
     let snapshot = build_viewer_snapshot(model, options.initial_view);
     let snapshot_json =
         serde_json::to_string(&snapshot).expect("ViewerSnapshot serialization cannot fail");

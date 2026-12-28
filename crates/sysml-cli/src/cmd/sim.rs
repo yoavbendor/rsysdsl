@@ -10,7 +10,7 @@ use sysml_sim::bfs::{BfsConfig, BfsReport, RegisteredBfsCheck};
 
 use crate::output::{exit, print_json, Outcome};
 use crate::source::{lifted_model, read_units_with_std};
-use crate::tool::{BuiltInModel, Tool};
+use crate::tool::{warn_unchecked, BuiltInModel, Tool};
 
 /// `--scenario all` output: `{"ok": .., "<key>": report, ...}` in registration order.
 struct AllVerifyOutput {
@@ -164,6 +164,12 @@ pub(crate) fn cmd_verify(a: VerifyArgs, tool: &Tool) -> Outcome {
     let default = if a.reqs.is_empty() { "nominal" } else { "all" };
     let name = a.scenario.as_deref();
     let selected = select_scenarios(&registry, name.unwrap_or(default))?;
+    let runs = |m: &BuiltInModel| {
+        m.scenarios
+            .iter()
+            .any(|s| selected.iter().any(|r| r.name == s.name))
+    };
+    tool.warn_unchecked(runs);
     let passed = match a.reqs.is_empty() {
         true => verify_scenarios(tool, &selected, name == Some("all"), a.trace)?,
         false => verify_requirements(tool, &selected, &a.reqs, a.trace)?,
@@ -340,6 +346,11 @@ pub(crate) fn cmd_model_check(a: ModelCheckArgs, tool: &Tool) -> Outcome {
             "unknown model-check '{name}' (available: all, {names}; see `model-check --list`)"
         ));
     }
+    tool.warn_unchecked(|m| {
+        m.searches
+            .iter()
+            .any(|s| selected.iter().any(|r| r.name == s.name))
+    });
     let defaults = BfsConfig::default();
     let config = BfsConfig {
         continue_past_violations: a.continue_past_violations,
@@ -359,6 +370,7 @@ pub(crate) fn cmd_model_check(a: ModelCheckArgs, tool: &Tool) -> Outcome {
 /// `--files`: can every state of each state machine be reached?
 fn check_state_machines(files: &[PathBuf], pretty: bool) -> Outcome {
     let model = lifted_model(&read_units_with_std(files)?)?;
+    warn_unchecked("model-check", &model);
     let reports = sysml_sim::bfs::check_ir_state_machines(&model);
     let reached = |r: &sysml_sim::bfs::IrStateMachineReport| r.unreachable_states.is_empty();
     let status = Verdict::all(reports.iter().map(|r| Verdict::of(reached(r))));

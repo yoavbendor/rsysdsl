@@ -82,7 +82,10 @@ impl Network {
             ..Package::default()
         }]);
         reads_back(&model)?;
-        Ok(model)
+        Ok(Model {
+            checked: self.checked,
+            ..model
+        })
     }
 }
 

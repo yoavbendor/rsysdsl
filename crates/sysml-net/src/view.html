@@ -195,6 +195,8 @@ function netView(B, renderDetails = () => true) {
 let filled = B.live ? 0 : B.buckets;
 const NS = "http://www.w3.org/2000/svg";
 const $ = (id) => document.getElementById(id);
+$("unchecked-model")?.remove();
+if (B.watermark) document.body.insertAdjacentHTML("beforeend", B.watermark);
 const el = (tag, attrs, parent) => {
   const e = document.createElementNS(NS, tag);
   for (const k in attrs || {}) e.setAttribute(k, attrs[k]);

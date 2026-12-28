@@ -11,12 +11,18 @@ use crate::Formula;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub packages: Vec<Package>,
+    /// Its crate checks it with `sysml_checks!` (see [`crate::checked`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
 }
 
 impl Model {
     pub fn new(mut packages: Vec<Package>) -> Self {
         crate::rust_names::settle(&mut packages);
-        Self { packages }
+        Self {
+            packages,
+            checked: false,
+        }
     }
 }
 

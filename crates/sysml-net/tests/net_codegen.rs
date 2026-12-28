@@ -54,7 +54,7 @@ fn assert_same_spec(what: &str, want: &NetSpec, got: &NetSpec) {
 #[test]
 fn the_generated_reference_lowers_to_the_reference() {
     let want = reference_spec();
-    let got = generated::baseline8()
+    let got = generated::checked_network()
         .to_spec()
         .expect("lower the generated model");
     assert_same_spec("generated reference", &want, &got);
@@ -80,7 +80,7 @@ fn the_generator_output_is_the_checked_in_file() {
 #[test]
 fn generated_code_is_editable() {
     let want = reference_spec();
-    let mut net = generated::baseline8();
+    let mut net = generated::checked_network();
     net.links
         .iter_mut()
         .find(|l| l.name == "trunk")

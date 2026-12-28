@@ -74,3 +74,5 @@ package StarterArchitecture {
         satisfy requirement : MaxOperatingTemperature;
     }
 }
+
+// A crate checks this model with the line sysml_checks!

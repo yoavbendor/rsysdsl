@@ -226,6 +226,7 @@ impl NetSim {
             startup: self.startup_summary(),
             services: self.service_summaries(),
             warnings: [
+                self.unchecked(),
                 self.warnings.clone(),
                 self.startup_warnings(),
                 mcu::warnings(&management),
@@ -233,6 +234,11 @@ impl NetSim {
             .concat(),
             management,
         }
+    }
+
+    fn unchecked(&self) -> Vec<String> {
+        let warning = (!self.spec.checked).then(|| sysml_ir::checked::WARNING.into());
+        warning.into_iter().collect()
     }
 
     fn stream_summary(&self, s: &StreamRt) -> StreamSummary {

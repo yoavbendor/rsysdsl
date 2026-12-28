@@ -143,6 +143,7 @@ pub(crate) fn settle(packages: &mut Vec<Package>) {
     }
     let mut model = crate::Model {
         packages: std::mem::take(packages),
+        ..Default::default()
     };
     let mut meanings = BTreeMap::new();
     take_meanings(&mut model.packages, "", &mut meanings);

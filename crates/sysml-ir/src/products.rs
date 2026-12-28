@@ -267,7 +267,10 @@ pub fn product_slice(model: &Model, product: &str) -> Result<Model, String> {
     let scoped = crate::scope::unique_names(model);
     let sliced = slice(&scoped.model, scoped.name_of(product));
     sliced
-        .map(|m| scoped.as_written(m))
+        .map(|m| Model {
+            checked: model.checked,
+            ..scoped.as_written(m)
+        })
         .map_err(|e| scoped.readable(&e))
 }
 
@@ -445,7 +448,10 @@ fn simple_pkg(target: &str) -> &str {
 /// SysML variation.
 pub fn with_product_variation(model: &Model) -> Result<Model, String> {
     let scoped = crate::scope::unique_names(model);
-    product_variation(&scoped.model).map(|m| scoped.as_written(m))
+    product_variation(&scoped.model).map(|m| Model {
+        checked: model.checked,
+        ..scoped.as_written(m)
+    })
 }
 
 fn product_variation(model: &Model) -> Result<Model, String> {

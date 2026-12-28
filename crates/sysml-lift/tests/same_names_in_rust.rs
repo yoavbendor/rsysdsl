@@ -34,7 +34,8 @@ fn the_rust_of_a_model_with_shared_names_is_the_same_model() {
     assert!(rust.contains("pub big: crate::right::Motor,"), "{rust}");
     assert_eq!(
         common::run_generated("same_names", &rust),
-        sysml_emit::emit_model(&own)
+        // The generated crate has the line `sysml_checks!`; the text it was made from has no mark.
+        sysml_emit::emit_model(&own.with_checks())
     );
 }
 

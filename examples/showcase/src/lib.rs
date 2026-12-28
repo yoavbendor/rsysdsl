@@ -12,6 +12,8 @@ fn flight_controller() -> Model {
         sysml_ir::iso26262_metadata_package(),
         embedded_flight_controller::flight_controller::sysml_package(),
     ])
+    // Its crate has the line `sysml_checks!` in a test: the crate itself is for a microcontroller.
+    .with_checks()
 }
 
 /// Every example, in the order of the pages.
@@ -21,35 +23,35 @@ pub fn models() -> Vec<BuiltInModel> {
         model(
             "apollo11-model",
             "Apollo 11 powered descent",
-            apollo11_model::build_apollo11_model,
+            apollo11_model::checked_model,
         )
         .scenarios(apollo11_sim::scenarios())
         .verification(apollo11_sim::run_nominal_verification),
-        model("microwave", "Microwave oven", microwave::build_model)
+        model("microwave", "Microwave oven", microwave::checked_model)
             .scenarios(microwave_sim::scenarios())
             .searches(microwave_sim::bfs_checks()),
-        model("dishwasher", "Dishwasher", dishwasher::build_model)
+        model("dishwasher", "Dishwasher", dishwasher::checked_model)
             .scenarios(dishwasher_sim::scenarios()),
         model(
             "power-tools-family",
             "Power tools family",
-            power_tools_family::build_model,
+            power_tools_family::checked_model,
         )
         .scenarios(power_tools_family_sim::scenarios()),
-        model("ptp-switch", "PTP switch", ptp_switch::build_model)
+        model("ptp-switch", "PTP switch", ptp_switch::checked_model)
             .scenarios(ptp_switch_sim::scenarios())
             .searches(ptp_switch_sim::bfs_checks())
             .verification(ptp_switch_sim::verification_report),
         model(
             "networked-sensors",
             "Networked sensors (gPTP and TSN)",
-            networked_sensors::model,
+            networked_sensors::checked_model,
         )
         .scenarios(networked_sensors::scenarios()),
         model(
             "power-tools-line",
             "Power tools as a product line",
-            power_tools_line::build_model,
+            power_tools_line::checked_model,
         ),
         model(
             "embedded-flight-controller",

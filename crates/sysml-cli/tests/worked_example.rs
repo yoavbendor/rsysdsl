@@ -113,7 +113,9 @@ fn regenerate(dir: &Path, page: &str) -> String {
 fn the_page_shows_what_the_tool_prints() {
     let dir = tempfile::tempdir().unwrap();
     for (step, network) in STEPS {
-        let network = network();
+        let mut network = network();
+        // The crate of the example has the line; the step with the mistake leaves it out here.
+        network.checked = true;
         let write = |name: String, text: String| std::fs::write(dir.path().join(name), text);
         write(format!("{step}.sysml"), network.to_sysml().unwrap()).unwrap();
         let report = serde_json::to_string(&sysml_net::watch::report(&network, 1.0)).unwrap();
