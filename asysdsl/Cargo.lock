@@ -6,10 +6,22 @@ version = 4
 name = "asysdsl-cli"
 version = "0.1.0"
 dependencies = [
+ "asysdsl-net",
  "serde_json",
  "sysml-ir",
  "sysml-micro",
  "sysml-view",
+ "tempfile",
+]
+
+[[package]]
+name = "asysdsl-net"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysml-ir",
+ "sysml-micro",
  "tempfile",
 ]
 
