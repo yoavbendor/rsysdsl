@@ -82,6 +82,9 @@ impl ModelCrate {
         }
         let messages = String::from_utf8_lossy(&run.stdout);
         let mut out: Vec<_> = messages.lines().filter_map(compiler_error).collect();
+        // One wrong name in an attribute is an error at every place the macro wrote it to.
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|e| seen.insert((e.file.clone(), e.line, e.message.clone())));
         for error in out
             .iter_mut()
             .filter(|e| e.message.contains("`emit_sysml`"))

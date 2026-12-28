@@ -36,7 +36,7 @@ const ADVICE: &[(&[&str], &str)] = &[
     (&["dimension mismatch"], "use values of the same dimension on both sides: compare or add W with W, s with s; correct a wrong `unit`, or multiply by the missing quantity"),
     (&["unannotated `"], "add #[sysml::item], #[sysml::port], #[sysml::interface], #[sysml::part], #[sysml::requirement] or #[sysml::state] to the struct or enum"),
     (&["forbidden inside `#[sysml::package]`"], "take the raw `fn`, `impl` or `static` out of the package; a pure formula may stay as #[sysml::calc] pub fn"),
-    (&["expected identifier or integer"], "a field name must follow the dot; words of Rust such as `in` or `type` cannot be field names, so rename the field where it is declared and here"),
+    (&["expected identifier or integer"], "write the name of a field after the dot, exactly as its struct declares it; no field can have a word of Rust such as `in` or `type` as its name"),
     (&["found keyword `"], "this word belongs to Rust and cannot be a name: use another one, such as `inlet` for `in` or `kind` for `type`"),
     (&["no field `"], "use the exact name of a field that this struct declares (snake_case), or add the field to the struct"),
     (&["no variant", "found for enum"], "add the state or value to the enum, or use one that it has"),

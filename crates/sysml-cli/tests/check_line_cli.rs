@@ -120,9 +120,10 @@ fn a_compiler_error_shows_the_code_and_the_advice_for_that_error() {
         "spans": [{"is_primary": true, "file_name": "src/lib.rs", "line_start": 7,
                    "label": null, "text": [{"text": line}]}],
         "message": "`draw` has both `tbd_value` and `default`\nhelp: remove one of the two"}});
-    fs::write(dir.path().join("errors"), format!("{error}\n")).unwrap();
+    fs::write(dir.path().join("errors"), format!("{error}\n{error}\n")).unwrap();
     let (code, text) = check(dir.path());
     assert_eq!(code, 1, "{text}");
+    assert!(text.contains("(1 issue(s))"), "told once: {text}");
     let expected = format!(
         "`src/lib.rs:7` — `draw` has both `tbd_value` and `default`\n   code: `{}`\n   fix: remove one of the two\n",
         line.trim()
