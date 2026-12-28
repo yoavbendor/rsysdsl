@@ -25,11 +25,6 @@ impl SimTimeNs {
     pub const ZERO: Self = Self(0);
 
     #[inline]
-    pub const fn from_us(us: u64) -> Self {
-        Self(us * 1_000)
-    }
-
-    #[inline]
     pub const fn from_ms(ms: u64) -> Self {
         Self(ms * 1_000_000)
     }
@@ -440,7 +435,7 @@ mod tests {
         q.schedule(SimTimeNs::from_ms(5), "t5_a");
         q.schedule(SimTimeNs::from_ms(10), "t10_b");
         q.schedule(SimTimeNs::from_ms(5), "t5_b");
-        q.schedule(SimTimeNs::from_us(1), "t0.001");
+        q.schedule(SimTimeNs(1_000), "t0.001");
 
         let mut out = Vec::new();
         while let Some((t, ev)) = q.pop() {

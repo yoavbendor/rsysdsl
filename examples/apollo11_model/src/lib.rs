@@ -665,6 +665,8 @@ pub fn build_apollo11_model() -> sysml_ir::Model {
     ])
 }
 
+sysml_emit::sysml_checks!(build_apollo11_model);
+
 /// Emit the complete 5-layer Apollo 11 model to deterministic OMG SysML v2 text.
 pub fn emit_apollo11_model_sysml() -> String {
     sysml_emit::emit_model(&build_apollo11_model())

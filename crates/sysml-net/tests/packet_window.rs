@@ -227,8 +227,6 @@ fn typed_fields_edit_the_window() {
     assert_eq!(p.dst_mac(), d.dst_mac);
     assert_eq!(p.src_mac(), SRC_MAC);
     assert_eq!(p.ethertype(), ETH_IPV4);
-    assert_eq!(p.ip_ttl(), Some(64));
-    assert_eq!(p.udp_ports(), Some(ports(&d)));
 
     assert!(p.set_pcp(5));
     assert_eq!(p.vlan(), Some((5, 1)), "VID kept");
@@ -236,14 +234,6 @@ fn typed_fields_edit_the_window() {
     let pcp5 = reference(&d, &udp, 1500, 0, Some((5, 1)), size);
     assert_eq!(p.bytes(), pcp5, "bytes() reflects the new PCP");
 
-    // Decrement IPv4 TTL: the header checksum stays valid.
-    assert_eq!(p.decrement_ttl(), Some(63));
-    assert_eq!(p.ip_ttl(), Some(63));
-    assert_eq!(
-        wire::checksum(&p.window()[18..38], 0),
-        0,
-        "IPv4 header checksum"
-    );
     assert_eq!(wire::checksum(&p.bytes()[18..38], 0), 0);
 
     // Untagged: set_pcp refuses.
@@ -262,7 +252,7 @@ fn typed_fields_edit_the_window() {
     // IPv6 untagged: hop limit moves, nothing else in the header does.
     let d6 = datagram(1000, true, 1);
     let s6 = fragment_sizes(1000, IpVersion::Ipv6, 1500, false)[0];
-    let mut v6 = Packet::data(
+    let v6 = Packet::data(
         eth_for(&d6, None),
         &d6,
         1500,
@@ -271,11 +261,6 @@ fn typed_fields_edit_the_window() {
         DEFAULT_WINDOW,
     );
     assert_eq!(v6.ethertype(), ETH_IPV6);
-    assert_eq!(v6.ip_ttl(), Some(64));
-    assert_eq!(v6.decrement_ttl(), Some(63));
-    assert_eq!(v6.window()[14 + 7], 63);
-    assert_eq!(v6.ip_ttl(), Some(63));
-    assert_eq!(v6.udp_ports(), Some(ports(&d6)));
     assert_eq!(v6.dst_mac(), d6.dst_mac);
 }
 
@@ -346,7 +331,6 @@ fn whole_packets_keep_everything() {
     assert_eq!(p.bytes(), frame);
     assert_eq!(p.ethertype(), ETH_PTP);
     assert_eq!(p.dst_mac(), GPTP_MAC);
-    assert_eq!(p.udp_ports(), None);
 }
 
 /// Measurement, not a check: building the fragments of a 64000 B IPv4 datagram lazily
@@ -416,7 +400,6 @@ fn configured_udp_destination_is_encoded_in_lazy_and_eager_packets() {
     let tag = Some((0, 100));
     let eth = eth_for(&d, tag);
     let packet = Packet::data(eth, &d, 1500, 0, 1518, DEFAULT_WINDOW);
-    assert_eq!(packet.udp_ports().unwrap().1, 5004);
     assert_eq!(packet.bytes(), reference(&d, &udp, 1500, 0, tag, 1518));
     assert_eq!(udp_checksum(&d).to_be_bytes(), udp[6..8]);
 }

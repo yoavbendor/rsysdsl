@@ -199,6 +199,20 @@ pub struct ControlResponse {
     pub error: Option<ControlError>,
 }
 
+impl ControlRequest {
+    /// Read a request. Call this, not `serde_json::from_str`: that compiles the reader of every
+    /// network type once more into the calling crate, half a MiB of the live page.
+    pub fn from_json(text: &str) -> serde_json::Result<Self> {
+        serde_json::from_str(text)
+    }
+}
+
+impl ControlResponse {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
 /// Asynchronous notifications pushed to subscribed clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -312,10 +326,6 @@ impl ControlSession {
         self.feeder.as_ref()
     }
 
-    pub fn feeder_mut(&mut self) -> Option<&mut PcapNgFeeder> {
-        self.feeder.as_mut()
-    }
-
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -404,27 +414,24 @@ impl ControlSession {
 
     /// Parse a JSON [`ControlRequest`], execute it, and return the serialized [`ControlResponse`].
     pub fn handle_json(&mut self, json_text: &str) -> String {
-        let req: ControlRequest = match serde_json::from_str(json_text) {
-            Ok(r) => r,
-            Err(e) => {
-                let resp = ControlResponse {
-                    v: CONTROL_PROTOCOL_VERSION,
-                    id: String::new(),
-                    ok: false,
-                    revision: self.revision,
-                    now_s: self.live.now_s(),
-                    result: None,
-                    error: Some(ControlError {
-                        code: "invalid_request".into(),
-                        message: e.to_string(),
-                        detail: None,
-                    }),
-                };
-                return serde_json::to_string(&resp).unwrap_or_default();
-            }
+        let response = match ControlRequest::from_json(json_text) {
+            Ok(request) => self.handle(request),
+            Err(e) => self.unreadable(&e),
         };
-        let resp = self.handle(req);
-        serde_json::to_string(&resp).unwrap_or_default()
+        response.to_json()
+    }
+
+    /// The answer to a text that is no [`ControlRequest`].
+    pub fn unreadable(&self, e: &serde_json::Error) -> ControlResponse {
+        ControlResponse {
+            v: CONTROL_PROTOCOL_VERSION,
+            id: String::new(),
+            ok: false,
+            revision: self.revision,
+            now_s: self.live.now_s(),
+            result: None,
+            error: Some(err("invalid_request", e.to_string())),
+        }
     }
 
     /// Dispatch a typed [`ControlRequest`] and return a correlated [`ControlResponse`].
@@ -704,6 +711,21 @@ impl ControlSession {
         json!({ "errors": errors, "findings": findings, "bounds": bounds })
     }
 
+    /// Refuse a change made for another revision of the network than the one that runs.
+    fn expect_revision(&self, expected: Option<u64>) -> Result<(), ControlError> {
+        match expected {
+            Some(expected) if expected != self.revision => Err(err_detail(
+                "revision_mismatch",
+                format!(
+                    "expected revision {expected}, current revision is {}",
+                    self.revision
+                ),
+                json!({ "expected": expected, "current": self.revision }),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn cmd_patch(
         &mut self,
         ops: Vec<PatchOp>,
@@ -712,18 +734,7 @@ impl ControlSession {
         expected_revision: Option<u64>,
         actor: &str,
     ) -> Result<Value, ControlError> {
-        if let Some(exp) = expected_revision {
-            if exp != self.revision {
-                return Err(err_detail(
-                    "revision_mismatch",
-                    format!(
-                        "expected revision {exp}, current revision is {}",
-                        self.revision
-                    ),
-                    json!({ "expected": exp, "current": self.revision }),
-                ));
-            }
-        }
+        self.expect_revision(expected_revision)?;
         let old_spec = &self.live.sim().spec;
         let mut doc = serde_json::to_value(old_spec).map_err(|e| err("internal", e.to_string()))?;
         for op in &ops {
@@ -745,18 +756,7 @@ impl ControlSession {
         expected_revision: Option<u64>,
         actor: &str,
     ) -> Result<Value, ControlError> {
-        if let Some(exp) = expected_revision {
-            if exp != self.revision {
-                return Err(err_detail(
-                    "revision_mismatch",
-                    format!(
-                        "expected revision {exp}, current revision is {}",
-                        self.revision
-                    ),
-                    json!({ "expected": exp, "current": self.revision }),
-                ));
-            }
-        }
+        self.expect_revision(expected_revision)?;
         let old_spec = self.live.sim().spec.clone();
         // Keep endpoint port speeds synchronized if only link.speed_bps changed.
         if old_spec.links.len() == new_spec.links.len() {

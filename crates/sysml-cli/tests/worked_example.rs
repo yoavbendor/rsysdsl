@@ -41,14 +41,28 @@ fn rsysdsl(dir: &Path, args: &[&str]) -> (String, String) {
     shell(dir, env!("CARGO_BIN_EXE_rsysdsl"), args)
 }
 
+/// Writes a step without its line `sysml_checks!`: `two_cameras` is wrong on purpose and has none.
+fn network_only(dir: &Path, step: &str) {
+    let text = std::fs::read_to_string(source(step)).unwrap();
+    let model = text.split("\n// Checks this network").next().unwrap();
+    std::fs::write(dir.join(format!("{step}.model")), model).unwrap();
+}
+
+#[test]
+#[should_panic(expected = "[buffer_overflow_risk] parking.sw")]
+fn the_line_finds_the_mistake_of_the_example() {
+    sysml_net::model_checks::expect_no_errors(two_cameras::network);
+}
+
 /// The block that `<!-- generated: WHAT -->` asks for.
 fn block(dir: &Path, what: &str) -> String {
     let words: Vec<&str> = what.split(' ').collect();
     match words[..] {
         ["file", path] => std::fs::read_to_string(repo().join(path)).unwrap(),
         ["diff", a, b] => {
-            let (a, b) = (source(a), source(b));
-            let args = ["-U1", a.to_str().unwrap(), b.to_str().unwrap()];
+            network_only(dir, a);
+            network_only(dir, b);
+            let args = ["-U1", &format!("{a}.model"), &format!("{b}.model")];
             let diff = shell(dir, "diff", &args).0;
             let lines = diff.lines().skip(2).filter(|l| !l.starts_with("@@"));
             lines.map(|l| format!("{l}\n")).collect()

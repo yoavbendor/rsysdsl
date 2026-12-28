@@ -99,22 +99,6 @@ fn zero_copy_shared_payload_and_headroom_edits() {
     assert!(Arc::ptr_eq(pkt.payload_buf().unwrap(), &shared));
     assert_eq!(pkt.bytes(), expected);
 
-    // Block ranges (256 B) and read_range reconstruct the full frame without full allocation.
-    let ranges = pkt.block_ranges(256);
-    assert_eq!(ranges.len(), 7);
-    assert_eq!(ranges.first(), Some(&(0..256)));
-    assert_eq!(ranges.last(), Some(&(1536..1540)));
-    let mut rebuilt = Vec::with_capacity(1540);
-    for r in ranges {
-        let mut chunk = vec![0u8; r.len()];
-        assert!(pkt.read_range(r, &mut chunk));
-        rebuilt.extend_from_slice(&chunk);
-    }
-    assert_eq!(rebuilt, expected);
-    let mut bad = [0u8; 4];
-    assert!(!pkt.read_range(1538..1542, &mut bad));
-    assert!(!pkt.read_range(0..8, &mut bad));
-
     // Five clones with independent header edits share the exact same PayloadBuf.
     let mut p_insert = pkt.clone();
     assert!(p_insert.insert_vlan(100, 5));
@@ -139,16 +123,6 @@ fn zero_copy_shared_payload_and_headroom_edits() {
     assert_eq!(p_remove.bytes(), expected);
     assert!(Arc::ptr_eq(p_remove.payload_buf().unwrap(), &shared));
 
-    let p_qinq = pkt.clone();
-    // 802.1ad service tag push via TCAM/L2 path uses `with_service_tag` (pub(crate));
-    // verify TTL decrement keeps the shared buffer and fixes the IPv4 header checksum.
-    let mut p_ttl = p_qinq;
-    assert_eq!(p_ttl.decrement_ttl(), Some(63));
-    assert_eq!(p_ttl.ip_ttl(), Some(63));
-    let ttl_bytes = p_ttl.bytes();
-    assert_eq!(wire::checksum(&ttl_bytes[14..34], 0), 0);
-    assert!(Arc::ptr_eq(p_ttl.payload_buf().unwrap(), &shared));
-
     // Verify 60 B minimum is preserved when stripping a VLAN tag from a 64 B frame.
     let short_tagged = ipv4_udp_frame(
         [0x02, 0, 0, 0, 0, 2],
@@ -162,7 +136,7 @@ fn zero_copy_shared_payload_and_headroom_edits() {
     assert_eq!(p_short.bytes().len(), 60);
     assert!(p_short.bytes()[12..14] == [0x08, 0x00]);
 
-    drop((p_insert, p_pcp, p_vid, p_remove, p_ttl, pkt, shared));
+    drop((p_insert, p_pcp, p_vid, p_remove, pkt, shared));
     assert_eq!(
         pool.stats(),
         BufferPoolStats {

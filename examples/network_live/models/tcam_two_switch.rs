@@ -78,3 +78,5 @@ fn rewrite_udp(input_vid: u16, output_vid: u16, queue: u8) -> TcamRule {
         },
     }
 }
+
+sysml_net::sysml_checks!(tcam_two_switch);

@@ -1,0 +1,188 @@
+action_unmodeled_step
+    fix: an action is a sequence of `let`, assignments, `if`, `while`, `for i in a..=b`, calls of other #[sysml::action] functions and `queue.send(Item { .. })`
+after_wrong_unit
+    fix: use values of the same dimension on both sides: compare or add W with W, s with s; correct a wrong `unit`, or multiply by the missing quantity
+bad_action_parameter
+    fix: add exactly one of: unit = "<SI symbol>" e.g. unit = "W", unit = "m/s" dimensionless counts, ratios, indices, flags tbd_unit = "<reason>" unit not in the source yet (emitted as @TBD, counted in the TBD ledger) custom_unit = "<reason>" with unit = "...": a unit defined in your model or another library
+bad_asil_decomposition
+    fix: use a valid ISO 26262 ASIL split: AsilD -> (B,B)|(C,A)|(D,QM), AsilC -> (B,A)|(C,QM), AsilB -> (A,A)|(B,QM)
+bad_bare_custom_unit
+    fix: write `custom_unit = "<why this unit is outside the SI table>"` (it is emitted as @TBD and counted in the TBD ledger)
+bad_bind_budget_role
+    fix: use budget(mass), budget(power), budget(waste_heat) or budget(cost)
+bad_bind_design_path
+    fix: use the exact name of a field that this struct declares (snake_case), or add the field to the struct
+bad_bind_dimension
+    fix: use values of the same dimension on both sides: compare or add W with W, s with s; correct a wrong `unit`, or multiply by the missing quantity
+bad_bind_req_field
+    fix: use the exact name of a field that this struct declares (snake_case), or add the field to the struct
+bad_bind_unit_scale
+    fix: declare both in one unit
+bad_budget_aggregate_role
+    fix: add budget = "mass" | "power" | "waste_heat" | "cost" (the value then replaces the subtree's contributions of that role)
+bad_budget_role_cost_unit
+    fix: fix the unit, or pick the role that matches its dimension (`budget = "none"` opts the attribute out of budgets)
+bad_budget_role_dimension
+    fix: fix the unit, or pick the role that matches its dimension (`budget = "none"` opts the attribute out of budgets)
+bad_budget_role_latency_unit
+    fix: fix the unit, or pick the role that matches its dimension (`budget = "none"` opts the attribute out of budgets)
+bad_constraint_dimension
+    fix: use values of the same dimension on both sides: compare or add W with W, s with s; correct a wrong `unit`, or multiply by the missing quantity
+bad_constraint_field
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+bad_duplicate_req_id
+    fix: give each requirement its own `id`, or delete the second copy
+bad_empty_tbd_reason
+    fix: say why it is open and where the answer will come from, e.g. `tbd_unit = "not stated in <source document>; ask <owner>"`
+bad_guard_dimension
+    fix: use values of the same dimension on both sides: compare or add W with W, s with s; correct a wrong `unit`, or multiply by the missing quantity
+bad_guard_field
+    fix: use the exact name of a field that this struct declares (snake_case), or add the field to the struct
+bad_interface_no_ends
+    fix: add the two ends: #[sysml::end] pub src: MyPort and #[sysml::end] pub dst: Conjugated<MyPort>
+bad_item_redefines
+    fix: use the name that the parent declares, or drop `redefines` if this is a new attribute, part or port
+bad_logic_bodies
+    fix: drop or change one of these, or check that the rule applies here
+bad_logic_cycle
+    fix: drop or change one of these, or check that the rule applies here
+bad_logic_misplaced
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+bad_logic_play
+    fix: drop or change one of these, or check that the rule applies here
+bad_logic_required_wins
+    fix: drop or change one of these, or check that the rule applies here
+bad_logic_statement
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+bad_logic_trade_off
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+bad_logic_window
+    fix: drop or change one of these, or check that the rule applies here
+bad_missing_unit
+    fix: add exactly one of: unit = "<SI symbol>" e.g. unit = "W", unit = "m/s" dimensionless counts, ratios, indices, flags tbd_unit = "<reason>" unit not in the source yet (emitted as @TBD, counted in the TBD ledger) custom_unit = "<reason>" with unit = "...": a unit defined in your model or another library
+bad_perform_target
+    fix: the type named here must be a struct or fn with #[sysml::action]
+bad_port_mismatch
+    fix: both ends of #[sysml::connect] must use the same port type (one `MyPort`, one `Conjugated<MyPort>`)
+bad_port_polarity
+    fix: the receiving port field must be `Conjugated<YourPort>`, or swap `from` and `to` in #[sysml::connect]
+bad_redefines_field
+    fix: use the name that the parent declares, or drop `redefines` if this is a new attribute, part or port
+bad_requirement_id
+    fix: copy the `id` of the requirement into #[sysml::satisfy(req = ..., id = "...")] exactly
+bad_satisfy_subject
+    fix: satisfy this requirement on `BrakeAssembly` (or a direct specialization of `BrakeAssembly`), or delegate with `by = "child_path"` on an owning assembly
+bad_specialization_kind
+    fix: the type named here must be a struct with #[sysml::part]
+bad_state_transition
+    fix: add the state or value to the enum, or use one that it has
+bad_strength
+    fix: one of required, goal, option, assumption, info
+bad_tbd_channel_path
+    fix: use the exact name of a field that this struct declares (snake_case), or add the field to the struct
+bad_tbd_marker
+    fix: `resolve_by` must be one of concept, preliminary, detailed, release (default: detailed)
+bad_tbd_no_reason
+    fix: e.g. #[sysml::tbd(reason = "supplier not selected yet", owner = "systems", resolve_by = "preliminary")]
+bad_tbd_on_action
+    fix: say what is open on a field of the action, `#[sysml::attr(unit = "s", tbd_value = "reason")] pub duration: Quantity<f64>`; when the whole action is open, mark the part that performs it
+bad_tbd_value_with_default
+    fix: `tbd_value = "reason"` means the value is not in the source yet: remove `default = ...`, or remove `tbd_value` if the source states the value
+bad_type_text
+    fix: define it, or import it from its layer: `use super::<layer>::*;` for Rust and #[sysml::import("<Package>::*")] for SysML. If its definition has an error of its own, correct that first
+bad_unit_dimensionless
+    fix: write the word `dimensionless` instead of `unit = "dimensionless"`, e.g. #[sysml::attr(default = 0.5, dimensionless)]
+bad_unit_not_in_omg
+    fix: use `N` instead and convert the value accordingly
+bad_unit_symbol
+    fix: use an SI symbol from the closed table in `sysml_core::units::UNITS` (e.g. "m", "kg", "s", "A", "K", "N", "Pa", "J", "W", "V", "Hz"), optionally combined with `*`, `/`, `^` (e.g. "m/s^2", "N*m", "m^3/s"); for a unit defined in your own model or another library add `custom_unit = "<reason>"`
+bad_values_enum_payload
+    fix: add `#[sysml::attr(..)]`, `#[sysml::part]` or `#[sysml::port]`, or `#[sysml::skip = "why"]` if it is not part of the model
+bad_values_field_without_form
+    fix: add `#[sysml::attr(..)]`, `#[sysml::part]` or `#[sysml::port]`, or `#[sysml::skip = "why"]` if it is not part of the model
+bad_values_unit_twice
+    fix: delete `unit = ...` here: the type of the field already has one
+bad_variation_member
+    fix: add #[sysml::specializes(Base)] on the subtype struct (for #[sysml::variation(of = Base)] on every member; for `adapt`, name a variant of that module)
+bind_wrong_type
+    fix: both sides must be a `Quantity<f64>` attribute; do not mix it with a bool, a String or a plain number
+flow_wrong_field
+    fix: `attrs(rate(ty = "Real", ..))` adds one
+flow_wrong_item
+    fix: an end is an item of the type after `of`, or a port with such an item
+flow_wrong_path
+    fix: use the exact name of a field that this struct declares (snake_case), or add the field to the struct
+hidden_fn_in_package
+    fix: take the raw `fn`, `impl` or `static` out of the package; a pure formula may stay as #[sysml::calc] pub fn
+hidden_impl_in_package
+    fix: take the raw `fn`, `impl` or `static` out of the package; a pure formula may stay as #[sysml::calc] pub fn
+in_place_details
+    fix: use the name of an attribute that this type has, or add the attribute to the type
+law_wrong_field
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+lossy_cast
+    fix: write `x.floor() as u32` or `x.round() as u32`; between whole numbers use one type
+missing_asil_independence
+    fix: add #[sysml::independent(PartA, PartB)] on the parent assembly struct
+mixed_units_action
+    fix: use values of the same dimension on both sides: compare or add W with W, s with s; correct a wrong `unit`, or multiply by the missing quantity
+mixed_units_argument
+    fix: pass it in that unit, or pass the object it belongs to
+mixed_units_calc
+    fix: use values of the same dimension on both sides: compare or add W with W, s with s; correct a wrong `unit`, or multiply by the missing quantity
+mixed_units_constraint
+    fix: declare both in one unit
+mixed_units_guard
+    fix: declare both in one unit
+mixed_units_parameter
+    fix: pass it in that unit, or pass the object it belongs to
+network_bad_priority
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+network_bad_vlan
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+network_missing_port
+    fix: use a name that the network declares (its `nodes`, their ports in [..], `streams` or `rules`), or declare this one there
+network_missing_rule
+    fix: use a name that the network declares (its `nodes`, their ports in [..], `streams` or `rules`), or declare this one there
+network_missing_setting
+    fix: use the exact name of a field that this struct declares (snake_case), or add the field to the struct
+network_missing_stream
+    fix: use a name that the network declares (its `nodes`, their ports in [..], `streams` or `rules`), or declare this one there
+network_rule_at_missing_port
+    fix: use a name that the network declares (its `nodes`, their ports in [..], `streams` or `rules`), or declare this one there
+network_stream_without_cable
+    fix: add the cable of this port to `links`, such as `cable: ecu.eth <-> sw.p2 {}`
+network_two_cables_in_a_port
+    fix: a port takes one cable: give the second link in `links` another port, and add that port to the node in `nodes`
+network_wrong_unit
+    fix: give a time with its unit: `ms(5.0)`, `us(1.0)` or `Seconds(0.5)`
+opaque_call_in_calc
+    fix: a formula may only call functions with #[sysml::calc]: add it to the function called here, inside a #[sysml::package]
+pl_adapt_not_variant
+    fix: add #[sysml::specializes(Base)] on the subtype struct (for #[sysml::variation(of = Base)] on every member; for `adapt`, name a variant of that module)
+pl_connect_bad_inherited
+    fix: use the exact name of a field that this struct declares (snake_case), or add the field to the struct
+pl_core_part_not_module
+    fix: a part of a product core or feature must be a struct with #[sysml::module]
+pl_excludes_selected
+    fix: take one of the two features out of `features(...)` of this product
+pl_feature_of_other_core
+    fix: a product may only select features of its own core: `#[sysml::feature(core = ...)]` must name the core of the product
+pl_requires_missing
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+pl_requires_namesake
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+pl_requires_variant_base_selected
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+pl_wrong_layer
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+state_unmodeled_action
+    fix: a state machine may only run functions with #[sysml::action]: add it to the function named here, inside a #[sysml::package]
+transition_triggers
+    fix: change the marked code as the message says; `cargo check` shows the whole error, and references/ERRORS.md the usual causes
+unannotated_struct_in_package
+    fix: add #[sysml::item], #[sysml::port], #[sysml::interface], #[sysml::part], #[sysml::requirement] or #[sysml::state] to the struct or enum
+usage_wrong_keys
+    fix: a connection that only says there may be some has `no_ends`
+whole_number_division
+    fix: write `a as f64 / b as f64`; to drop the rest, `(a as f64 / b as f64).floor() as u32`

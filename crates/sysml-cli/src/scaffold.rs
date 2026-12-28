@@ -92,32 +92,23 @@ pub fn derive_names(name: &str) -> Result<ScaffoldNames, String> {
     })
 }
 
-/// Verify commands written into the generated `lib.rs` header, relative to the directory the
-/// author runs them from (the crate itself when standalone, or the workspace root for repo examples).
+/// The two commands for after every change, `rsysdsl check` and `cargo test`, as the header of the
+/// generated `lib.rs` names them.
 fn local_verify_cmds(names: &ScaffoldNames, in_repo_example: bool) -> (String, String) {
-    let out = format!("target/{}.sysml", names.snake);
-    let bin_name = format!("emit-{}", names.kebab);
-    if !in_repo_example {
-        (
-            "cargo test            # run inside this crate's directory".to_string(),
-            format!("cargo run -q --bin {bin_name} -- -o {out} --omit-std"),
-        )
-    } else {
-        (
+    match in_repo_example {
+        true => (
+            format!("rsysdsl check examples/{}", names.snake),
             format!("cargo test -p {}", names.kebab),
-            format!(
-                "cargo run -q -p {} --bin {bin_name} -- -o {out} --omit-std",
-                names.kebab
-            ),
-        )
+        ),
+        false => ("rsysdsl check".into(), "cargo test".into()),
     }
 }
 
 fn render(template: &str, names: &ScaffoldNames, in_repo_example: bool) -> String {
-    let (test_cmd, emit_cmd) = local_verify_cmds(names, in_repo_example);
+    let (check_cmd, test_cmd) = local_verify_cmds(names, in_repo_example);
     template
         .replace("{{TEST_CMD}}", &test_cmd)
-        .replace("{{EMIT_CMD}}", &emit_cmd)
+        .replace("{{CHECK_CMD}}", &check_cmd)
         .replace("{{PASCAL}}", &names.pascal)
         .replace("{{SNAKE}}", &names.snake)
         .replace("{{KEBAB}}", &names.kebab)
@@ -339,46 +330,9 @@ pub const PRODUCT_LINE_LAYERS: [(&str, &str); 4] = [
     ("products", "Products"),
 ];
 
-/// Tests for a split crate: generic (audit + lint + TBD ledger), so they keep passing once
-/// the placeholders are replaced by the real model.
-const SPLIT_TESTS: &str = r#"#[cfg(test)]
-mod tests {
-    use super::*;
-    use sysml_analyze::{audit_model_with_stdlib, lint_model};
-    use sysml_emit::emit_model;
-
-    #[test]
-    fn model_emits_and_audits_zero_errors_zero_warnings() {
-        let model = build_model();
-        let sysml = emit_model(&model);
-        assert!(sysml.contains("package {{PASCAL}}Context"));
-
-        let audit = audit_model_with_stdlib("{{SNAKE}}", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert!(
-            audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
-            "{{SNAKE}} audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-    }
-
-    #[test]
-    fn model_is_lint_clean() {
-        let report = lint_model("{{SNAKE}}", &build_model());
-        assert!(report.clean, "lint findings: {:#?}", report.findings);
-    }
-
-    #[test]
-    fn every_tbd_has_a_reason() {
-        for t in sysml_analyze::collect_tbd_ledger(&build_model()) {
-            assert!(!t.reason.trim().is_empty(), "TBD without a reason: {t:#?}");
-        }
-    }
-}
-"#;
-
 /// Cut each `#[sysml::package]` module (with the doc comment above it) out of the rendered
 /// single-file `lib.rs` into its own file, leave `include!("<module>.rs");` in its place, and
-/// swap the placeholder-specific tests for [`SPLIT_TESTS`]. Every package gets
+/// drop the tests of the placeholders. Every package gets
 /// `require_source`, so a valued attribute without a `/// Source:` line is a compile error.
 pub fn split_lib(
     lib: &str,
@@ -450,11 +404,8 @@ pub fn split_lib_layers(
             .find("#[cfg(test)]")
             .ok_or("scaffold template has no tests module")?;
         out.truncate(tests_at);
-        out.push_str(
-            &SPLIT_TESTS
-                .replace("{{PASCAL}}", &names.pascal)
-                .replace("{{SNAKE}}", &names.snake),
-        );
+        out.truncate(out.trim_end().len());
+        out.push('\n');
     }
     let listed = layers
         .iter()
@@ -521,7 +472,7 @@ pub fn scaffold_network(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldRepo
     let names = derive_names(name)?;
     let root = checkout()?;
     let target = user_dir(&names, dir, &root)?;
-    let sysml_net = root.join("crates/sysml-net").display().to_string();
+    let crates = root.join("crates").display().to_string();
     let files: Vec<(PathBuf, String)> = [
         ("Cargo.toml", NETWORK_CARGO),
         ("src/lib.rs", NETWORK_TEMPLATE),
@@ -530,7 +481,7 @@ pub fn scaffold_network(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldRepo
     ]
     .map(|(path, template)| {
         let text = render(template, &names, false);
-        let text = text.replace("{{SYSML_NET}}", &sysml_net.replace('\\', "/"));
+        let text = text.replace("{{CRATES}}", &crates.replace('\\', "/"));
         (target.join(path), text)
     })
     .into();
@@ -546,8 +497,8 @@ pub fn scaffold_network(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldRepo
         next_steps: vec![
             format!("cd {}", target.display()),
             "rsysdsl net-watch --once".into(),
-            format!("cargo run -q --bin emit > {}.sysml", names.snake),
-            format!("rsysdsl net-sim {}.sysml --out run", names.snake),
+            "rsysdsl check".into(),
+            format!("rsysdsl net-sim target/{}.sysml --out run", names.snake),
             "rsysdsl net-view run -o run.html".into(),
         ],
     })
@@ -631,30 +582,22 @@ pub fn scaffold_with(
         None => None,
     };
 
-    let bin_name = format!("emit-{}", names.kebab);
-    let (test_cmd, emit_cmd, out) = if !in_repo_example {
-        let manifest = target.join("Cargo.toml").display().to_string();
-        let out = target
+    let text = match in_repo_example {
+        true => format!("target/{}.sysml", names.snake),
+        false => target
             .join(format!("target/{}.sysml", names.snake))
             .display()
-            .to_string();
-        (
-            format!("cargo test --manifest-path {manifest}"),
-            format!(
-                "cargo run -q --manifest-path {manifest} --bin {bin_name} -- -o {out} --omit-std"
-            ),
-            out,
-        )
-    } else {
-        let out = format!("target/{}.sysml", names.snake);
-        (
+            .to_string(),
+    };
+    let (test_cmd, dir) = match in_repo_example {
+        true => (
             format!("cargo test -p {}", names.kebab),
-            format!(
-                "cargo run -q -p {} --bin {bin_name} -- -o {out} --omit-std",
-                names.kebab
-            ),
-            out,
-        )
+            format!("examples/{}", names.snake),
+        ),
+        false => {
+            let dir = target.display().to_string();
+            (format!("cargo test --manifest-path {dir}/Cargo.toml"), dir)
+        }
     };
 
     Ok(ScaffoldReport {
@@ -672,17 +615,13 @@ pub fn scaffold_with(
         .collect(),
         files: files.iter().map(|(p, _)| p.display().to_string()).collect(),
         workspace_member,
-        next_steps: vec![
-            test_cmd,
-            emit_cmd,
-            format!("rsysdsl audit --files {out} --stdlib --strict --pretty"),
-            format!("rsysdsl lint --files {out} --strict --format markdown"),
-        ]
-        .into_iter()
-        .chain(
-            product_line.then(|| format!("rsysdsl product-matrix --files {out} --format markdown")),
-        )
-        .collect(),
+        next_steps: vec![format!("rsysdsl check {dir}"), test_cmd]
+            .into_iter()
+            .chain(
+                product_line
+                    .then(|| format!("rsysdsl product-matrix --files {text} --format markdown")),
+            )
+            .collect(),
     })
 }
 

@@ -175,17 +175,6 @@ impl PayloadSlice {
         self.start == self.end
     }
 
-    pub fn subrange(&self, range: Range<usize>) -> Option<Self> {
-        if range.start > range.end || range.end > self.len() {
-            return None;
-        }
-        Some(Self {
-            buf: Arc::clone(&self.buf),
-            start: self.start + range.start as u32,
-            end: self.start + range.end as u32,
-        })
-    }
-
     pub fn buf(&self) -> &Arc<PayloadBuf> {
         &self.buf
     }
@@ -433,55 +422,6 @@ impl Packet {
         }
     }
 
-    /// Partition `0..self.wire_len()` into contiguous byte ranges of at most `block_size_b`.
-    pub fn block_ranges(&self, block_size_b: usize) -> Vec<Range<usize>> {
-        if block_size_b == 0 || self.wire_len == 0 {
-            return Vec::new();
-        }
-        let mut ranges = Vec::with_capacity(self.wire_len.div_ceil(block_size_b));
-        let mut start = 0;
-        while start < self.wire_len {
-            let end = (start + block_size_b).min(self.wire_len);
-            ranges.push(start..end);
-            start = end;
-        }
-        ranges
-    }
-
-    /// Copy byte range `range` into `dst` without allocating the full frame for `Shared`/`Whole`.
-    pub fn read_range(&self, range: Range<usize>, dst: &mut [u8]) -> bool {
-        if range.start > range.end || range.end > self.wire_len || dst.len() != range.len() {
-            return false;
-        }
-        if let Some((head, tail)) = self.segments() {
-            let mut pos = range.start;
-            let mut out = 0;
-            if pos < head.len() {
-                let n = (head.len() - pos).min(range.end - pos);
-                dst[out..out + n].copy_from_slice(&head[pos..pos + n]);
-                pos += n;
-                out += n;
-            }
-            if pos < range.end {
-                let tail_off = pos - head.len();
-                let avail = tail.len().saturating_sub(tail_off);
-                let n = avail.min(range.end - pos);
-                if n > 0 {
-                    dst[out..out + n].copy_from_slice(&tail[tail_off..tail_off + n]);
-                    out += n;
-                }
-                if out < dst.len() {
-                    dst[out..].fill(0);
-                }
-            }
-            true
-        } else {
-            let bytes = self.bytes();
-            dst.copy_from_slice(&bytes[range]);
-            true
-        }
-    }
-
     /// The full frame. Only the bytes past the window are generated or concatenated here; the
     /// window (with any edits made through the typed setters) is kept as it is.
     pub fn bytes(&self) -> Vec<u8> {
@@ -703,71 +643,6 @@ impl Packet {
         self.window
             .get(o - 2..o)
             .map_or(0, |_| be16(&self.window, o - 2))
-    }
-
-    /// IPv4 TTL or IPv6 hop limit.
-    pub fn ip_ttl(&self) -> Option<u8> {
-        let (o, i) = (self.eth_len(), self.ethertype());
-        match i {
-            ETH_IPV4 => self.window.get(o + 8).copied(),
-            ETH_IPV6 => self.window.get(o + 7).copied(),
-            _ => None,
-        }
-    }
-
-    /// Decrement the TTL (IPv4) or hop limit (IPv6) and return the new value. IPv4 also gets a
-    /// recomputed header checksum. `None` for a non-IP frame, or a TTL already at 0.
-    pub fn decrement_ttl(&mut self) -> Option<u8> {
-        let o = self.eth_len();
-        match self.ethertype() {
-            ETH_IPV4 => {
-                let hdr = self.window.get_mut(o..o + 20)?;
-                if hdr[8] == 0 {
-                    return None;
-                }
-                hdr[8] -= 1;
-                hdr[10..12].copy_from_slice(&[0, 0]);
-                let c = wire::checksum(hdr, 0);
-                hdr[10..12].copy_from_slice(&c.to_be_bytes());
-                Some(hdr[8])
-            }
-            ETH_IPV6 => {
-                let hop = self.window.get_mut(o + 7)?;
-                if *hop == 0 {
-                    return None;
-                }
-                *hop -= 1;
-                Some(*hop)
-            }
-            _ => None,
-        }
-    }
-
-    /// UDP `(src, dst)` ports: only on fragment 0 or an unfragmented datagram.
-    pub fn udp_ports(&self) -> Option<(u16, u16)> {
-        let o = self.eth_len();
-        let w = &self.window;
-        let udp = match self.ethertype() {
-            ETH_IPV4 => {
-                if be16(w, o + 6) & 0x1fff != 0 || *w.get(o + 9)? != 17 {
-                    return None;
-                }
-                o + 20
-            }
-            ETH_IPV6 => match *w.get(o + 6)? {
-                17 => o + 40,
-                44 => {
-                    if be16(w, o + 42) & 0xfff8 != 0 || *w.get(o + 40)? != 17 {
-                        return None;
-                    }
-                    o + 48
-                }
-                _ => return None,
-            },
-            _ => return None,
-        };
-        w.get(udp..udp + 4)?;
-        Some((be16(w, udp), be16(w, udp + 2)))
     }
 
     /// TCAM-style match: `(window[offset+i] & mask[i]) == (value[i] & mask[i])` for every byte.

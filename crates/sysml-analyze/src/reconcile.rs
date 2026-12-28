@@ -82,7 +82,7 @@ pub struct ReconcileSummary {
 /// Default minimum entity coverage (percent) below which a reconcile run is `incomplete`.
 pub const DEFAULT_MIN_ENTITY_COVERAGE_PCT: f64 = 80.0;
 
-/// Full report produced by [`reconcile_model`].
+/// Full report produced by [`reconcile_model_with_min_coverage`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReconcileReport {
     /// `status == pass`.
@@ -95,12 +95,8 @@ pub struct ReconcileReport {
 }
 
 /// Reconcile a `sysml_ir::Model` against a `KgExport` (and optional corpus directory for
-/// SHA-256 stale-file checks), with [`DEFAULT_MIN_ENTITY_COVERAGE_PCT`] as the minimum coverage.
-pub fn reconcile_model(model: &Model, kg: &KgExport, corpus_dir: Option<&Path>) -> ReconcileReport {
-    reconcile_model_with_min_coverage(model, kg, corpus_dir, DEFAULT_MIN_ENTITY_COVERAGE_PCT)
-}
-
-/// [`reconcile_model`] with an explicit minimum entity coverage (percent): below it the run is
+/// SHA-256 stale-file checks). Below the minimum entity coverage (percent; see
+/// [`DEFAULT_MIN_ENTITY_COVERAGE_PCT`]) the run is
 /// `incomplete`, so a model that matches few KG entities cannot read as a pass.
 pub fn reconcile_model_with_min_coverage(
     model: &Model,
@@ -458,7 +454,8 @@ mod tests {
         };
 
         // 1 of 3 KG entities matched is 33.3%, below the default 80% minimum: incomplete, not ok.
-        let report = reconcile_model(&model, &kg, None);
+        let report =
+            reconcile_model_with_min_coverage(&model, &kg, None, DEFAULT_MIN_ENTITY_COVERAGE_PCT);
         assert_eq!(report.status, Verdict::Unknown);
         assert!(!report.ok);
         assert_eq!(report.summary.entity_coverage_pct, 33.3);
@@ -510,7 +507,8 @@ mod tests {
             entities,
             conflicts_and_gaps: vec![],
         };
-        let default_run = reconcile_model(&model, &kg, None);
+        let default_run =
+            reconcile_model_with_min_coverage(&model, &kg, None, DEFAULT_MIN_ENTITY_COVERAGE_PCT);
         assert_eq!(default_run.summary.matched_entities, 1);
         assert_eq!(default_run.summary.kg_entities, 4);
         assert_eq!(default_run.summary.entity_coverage_pct, 25.0);

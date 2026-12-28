@@ -298,9 +298,10 @@ fn cli_new_scaffolds_layered_crate_and_refuses_overwrite() {
         "pub struct PumpStationSystem",
         "#[sysml::connect(",
         "Source: TODO — replace with document reference",
-        "audit_model_with_stdlib(\"pump_station\"",
+        "\nsysml_emit::sysml_checks!(build_model);\n",
         "sysml_std::std_packages()",
-        "cargo test            # run inside this crate's directory",
+        "//! rsysdsl check    #",
+        "//! cargo test    #",
     ] {
         assert!(lib.contains(needle), "lib.rs missing `{needle}`");
     }
@@ -334,7 +335,7 @@ fn cli_new_scaffolds_layered_crate_and_refuses_overwrite() {
     }
 
     let emit = std::fs::read_to_string(dir.join("src/bin/emit.rs")).unwrap();
-    assert!(emit.contains("pump_station::build_model()"));
+    assert!(emit.contains("pump_station::emit_sysml()"));
 
     // A second run must refuse to overwrite the existing directory.
     let again = run_new(&dir, "PumpStation");
@@ -901,7 +902,7 @@ fn cli_new_product_line_scaffold_builds_and_has_a_matrix() {
 }
 
 /// `rsysdsl new --split --product-line`: one file per layer package, each with `require_source`,
-/// and `lib.rs` keeps the product-line tests (the modeling loop scaffolds this way).
+/// and `lib.rs` keeps the line that checks the model (the modeling loop scaffolds this way).
 #[test]
 fn cli_new_split_product_line_writes_one_file_per_layer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -937,7 +938,7 @@ fn cli_new_split_product_line_writes_one_file_per_layer() {
         );
     }
     assert!(
-        lib.contains("fn every_product_slice_audits_on_its_own"),
+        lib.ends_with("\nsysml_emit::sysml_checks!(build_model);\n"),
         "{lib}"
     );
     assert!(lib.contains("`src/modules.rs`, `src/core.rs`"), "{lib}");

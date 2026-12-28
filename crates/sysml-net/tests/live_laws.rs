@@ -1,7 +1,7 @@
 //! Dynamic values and laws in a live run (DESIGN 2026-12-18, step 3): a camera whose NIC heats
 //! with the bandwidth it serves, and whose crystal drifts with that temperature.
 
-use sysml_net::net::dynamics::{first_order, Tempco, ThermalMass};
+use sysml_net::net::dynamics::{Tempco, ThermalMass};
 use sysml_net::net::reference::{baseline8, SensorD128M30};
 use sysml_net::net::*;
 use sysml_net::sim::LiveSim;
@@ -87,7 +87,7 @@ fn the_nic_heats_towards_its_steady_temperature() {
     let port = s.ports.iter().find(|p| p.path.contains(".d1.")).unwrap();
     let served = port.utilization * port.speed_bps;
     let steady = thermal().steady_c(served, 25.0);
-    let expect = first_order(25.0, steady, thermal().tau_s(), 3.0);
+    let expect = steady + (25.0 - steady) * (-3.0 / thermal().tau_s()).exp();
     let t = cam.nic_thermal.temperature_c;
     assert!(steady > 26.0, "steady {steady}");
     assert!(

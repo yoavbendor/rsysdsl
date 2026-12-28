@@ -293,44 +293,12 @@ pub fn build_model() -> Model {
     Model::new(pkgs)
 }
 
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bicycle_model::*;
-    use sysml_analyze::{audit_model_with_stdlib, lint_model};
-    use sysml_emit::emit_model;
-
-    #[test]
-    fn bicycle_model_audits_zero_errors_zero_warnings_zero_orphans() {
-        let model = build_model();
-        let sysml = emit_model(&model);
-        let audit = audit_model_with_stdlib("bicycle", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert!(
-            audit.ok,
-            "bicycle audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-        assert_eq!(
-            audit.validation_errors, 0,
-            "validation errors: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-        assert_eq!(
-            audit.validation_warnings, 0,
-            "validation warnings: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-        assert!(
-            audit.orphan_requirements.is_empty(),
-            "orphan requirements: {:?}",
-            audit.orphan_requirements
-        );
-    }
-
-    #[test]
-    fn bicycle_model_lints_clean() {
-        let model = build_model();
-        let lint = lint_model("bicycle", &model);
-        assert!(lint.clean, "bicycle lint failed: {lint:#?}");
-    }
 
     #[test]
     fn bicycle_physics_calcs_execute_accurately() {

@@ -744,3 +744,10 @@ pub fn build_cycle4_model() -> Model {
     pkgs.push(px4_brownfield::sysml_package());
     Model::new(pkgs)
 }
+
+sysml_emit::sysml_checks!(
+    mod cycle1 = build_cycle1_model,
+    allow("W001", "FmuFlightStack", "this first stage has no allocation yet"),
+    allow("W001", "Px4IoFailsafeMixer", "this first stage has no allocation yet"),
+);
+sysml_emit::sysml_checks!(mod cycle4 = build_cycle4_model);

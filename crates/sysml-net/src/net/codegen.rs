@@ -173,7 +173,9 @@ pub fn rust_source(net: &Network, fn_name: &str, source: &str) -> Result<String,
          \x20   let {mutable}net = Network::new({:?});\n\
          {body}\
          \x20   net\n\
-         }}\n",
+         }}\n\
+         \n\
+         sysml_net::sysml_checks!({fn_name});\n",
         net.name
     ))
 }

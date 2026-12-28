@@ -95,6 +95,12 @@ clap = { version = "4", features = ["derive"] }
 trybuild = "1"
 tempfile = "3"
 
+# Function names are a fifth of the `rsysdsl` program, and only a stack trace shows them. A panic still
+# says its message, file and line. (`codegen-units = 1` would save 4 MB more, but `lift` and `audit`
+# get 8 to 10 % slower.)
+[profile.release]
+strip = "symbols"
+
 # Keep file:line panic backtraces on workspace crates while stripping full DWARF
 # type/variable info from dependencies (notably vendored Open-MBEE `sysmlv2-model`,
 # which otherwise inflates every test binary to ~190 MB and target/debug to >20 GB).

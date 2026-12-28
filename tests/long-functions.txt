@@ -53,8 +53,8 @@ sysml-cli/src/net_serve.rs handle_ingest 63
 sysml-cli/src/net_serve.rs handle_ws_sim 86
 sysml-cli/src/net_serve.rs run_server 69
 sysml-cli/src/scaffold.rs add_workspace_member 61
-sysml-cli/src/scaffold.rs scaffold_with 124
-sysml-cli/src/scaffold.rs split_lib_layers 77
+sysml-cli/src/scaffold.rs scaffold_with 112
+sysml-cli/src/scaffold.rs split_lib_layers 74
 sysml-emit/src/emit_cli.rs run 74
 sysml-ir/src/products.rs drop_dependents 72
 sysml-ir/src/products.rs slice 72
@@ -85,7 +85,7 @@ sysml-macros/src/values.rs expand_struct 162
 sysml-net/src/check.rs loops 70
 sysml-net/src/columnar.rs RunOut::finish 64
 sysml-net/src/columnar.rs query_run_dir 71
-sysml-net/src/control.rs ControlSession::cmd_apply_spec 129
+sysml-net/src/control.rs ControlSession::cmd_apply_spec 118
 sysml-net/src/control.rs ControlSession::cmd_get_schema 63
 sysml-net/src/control.rs ControlSession::dispatch 128
 sysml-net/src/control.rs apply_json_op 74
@@ -111,7 +111,6 @@ sysml-net/src/sim/external.rs NetSim::inject_external_ptp 107
 sysml-net/src/sim/l2.rs L2Runtime::new 169
 sysml-net/src/sim/l2.rs NetSim::l2_copy 97
 sysml-net/src/sim/l2.rs NetSim::l2_forward 146
-sysml-net/src/sim/live.rs LiveSim::run_with_feed 127
 sysml-net/src/sim/live.rs NetSim::apply_spec 143
 sysml-net/src/sim/mcast.rs NetSim::build_multicast 139
 sysml-net/src/sim/mcast.rs NetSim::on_mcast_rx 141

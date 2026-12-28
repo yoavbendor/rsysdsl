@@ -60,14 +60,6 @@ pub trait Dynamics {
     }
 }
 
-/// Exact step of the first-order law `dx/dt = (target - x) / tau` over `dt`.
-pub fn first_order(x: f64, target: f64, tau_s: f64, dt_s: f64) -> f64 {
-    if tau_s <= 0.0 {
-        return target;
-    }
-    target + (x - target) * (-dt_s / tau_s).exp()
-}
-
 pub use thermal::{crystal_drift, heating, heating_step, Tempco, ThermalMass};
 
 /// Heat and what it does to a clock. rustc and SysML have the same formulas: a law
@@ -166,14 +158,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_order_steps_compose_exactly() {
-        let one = first_order(25.0, 60.0, 4.0, 10.0);
-        let mut x = 25.0;
+    fn many_small_steps_are_one_large_one() {
+        let mass = ThermalMass {
+            thermal_resistance_k_per_w: 20.0,
+            heat_capacity_j_per_k: 0.5,
+            idle_power_w: 0.5,
+            power_w_per_gbps: 1.0,
+            temperature_c: 25.0,
+        };
+        let (mut one, mut many) = (mass.clone(), mass);
+        one.step(0.5e9, 25.0, 10.0);
         for _ in 0..1000 {
-            x = first_order(x, 60.0, 4.0, 0.01);
+            many.step(0.5e9, 25.0, 0.01);
         }
-        assert!((x - one).abs() < 1e-9, "{x} vs {one}");
-        assert_eq!(first_order(25.0, 60.0, 0.0, 0.01), 60.0);
+        assert!((many.temperature_c - one.temperature_c).abs() < 1e-9);
     }
 
     #[test]

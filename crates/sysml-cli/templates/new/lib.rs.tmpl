@@ -14,11 +14,9 @@
 //! Verify after every change (`rsysdsl` = `cargo install --path crates/sysml-cli` in the rsysdsl
 //! repo, or run it there as `cargo run -q -p sysml-cli -- ...`):
 //! ```text
-//! {{TEST_CMD}}
-//! {{EMIT_CMD}}
-//! rsysdsl audit --files target/{{SNAKE}}.sysml --stdlib --strict --pretty
-//! rsysdsl lint --files target/{{SNAKE}}.sysml --strict --format markdown
-//! rsysdsl tbd --files target/{{SNAKE}}.sysml --format markdown
+//! {{CHECK_CMD}}    # compile, write target/{{SNAKE}}.sysml, audit, lint: a `fix:` for every problem
+//! {{TEST_CMD}}    # the same checks for every gap and product, and your own tests
+//! rsysdsl tbd --files target/{{SNAKE}}.sysml --format markdown    # the open gaps
 //! ```
 //!
 //! Gaps in the source are TBDs, never invented values: `tbd_value = "reason"` (value not
@@ -219,31 +217,13 @@ pub fn build_model() -> Model {
     Model::new(packages)
 }
 
+// Checks this model in `cargo test` and lets `src/bin/emit.rs` write it. Every model needs it.
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_analyze::{audit_model_with_stdlib, lint_model};
     use sysml_emit::emit_model;
-
-    #[test]
-    fn model_emits_and_audits_zero_errors_zero_warnings() {
-        let model = build_model();
-        let sysml = emit_model(&model);
-        assert!(sysml.contains("package {{PASCAL}}Context"));
-
-        let audit = audit_model_with_stdlib("{{SNAKE}}", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert!(
-            audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
-            "{{SNAKE}} audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-    }
-
-    #[test]
-    fn model_is_lint_clean() {
-        let report = lint_model("{{SNAKE}}", &build_model());
-        assert!(report.clean, "lint findings: {:#?}", report.findings);
-    }
 
     #[test]
     fn placeholder_requirement_is_satisfied_by_a_subsystem() {

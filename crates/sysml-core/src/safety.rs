@@ -156,12 +156,6 @@ impl AsilDecomposable<AsilD, AsilC> for AsilD {}
 impl AsilDecomposable<AsilC, AsilD> for AsilD {}
 impl AsilDecomposable<AsilD, AsilD> for AsilD {}
 
-/// Compile-time check that `G` is a valid ISO 26262 safety goal.
-pub const fn assert_safety_goal<G: SafetyGoal>() {}
-
-/// Compile-time check that parts `A` and `B` are witnessed mutually independent.
-pub const fn assert_independent<A: IndependentFrom<B>, B: SysmlPartCore>() {}
-
 /// Compile-time check that decomposing safety goal `G` into `(LeftPart: LeftAsil, RightPart: RightAsil)`
 /// satisfies BOTH ISO 26262-9 Table 1 ASIL decomposition AND freedom-from-interference independence.
 pub const fn assert_asil_decomposition<G, LeftPart, LeftAsil, RightPart, RightAsil>()

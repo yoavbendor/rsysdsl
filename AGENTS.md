@@ -20,7 +20,7 @@ You are authoring a **System as Code** model in **`rsysdsl`** — a strongly typ
    - Put physics loops, test harnesses, or fault injectors in a separate `<system>_sim` crate (or `#[cfg(test)]`).
 3. **Never invent requirements, thresholds, limits or units** that are not in the user's diagram or documents. A gap is a **TBD with a written reason**, not a comment or a guess: `tbd_value = "reason"` (value not given, no `default`), `tbd_unit = "reason"` (unit not given), `#[sysml::tbd(reason = "...")]` (element open), `#[sysml::connect(tbd = "reason", ...)]` (link whose protocol is open). This includes numbers inherited from concrete `sysml-std` parents (such as 50 Hz / 230 V on `AcMainsSupply`; abstract `sysml-std` bases and flow items carry units only, with no numeric defaults): redefine those your source specifies, blank the ones it leaves open with `redefines = "...", tbd_value = "reason"`; `rsysdsl lint` lists the rest as `inherited_std_default`. Every TBD is emitted as `@TBD`, listed by `rsysdsl tbd`, and must be resolved by its `resolve_by` phase (`concept < preliminary < detailed < release`, default `detailed`): `rsysdsl audit --strict --maturity <phase>` fails on any TBD due at or before that phase (`release` = zero TBDs). Never add a TBD where the source gives the value, and never raise a `tbd-baseline.json` except deliberately, in the same commit as the new TBD.
 4. **A product line is modules -> product core + product features -> products, in layer packages — never one package with every product mixed in.** Use `#[sysml::module]`, `#[sysml::product_core]`, `#[sysml::feature]` and `#[sysml::product]` (PATTERNS Pattern 11, `examples/power_tools_line/`; scaffold with `rsysdsl new <name> --product-line`); `rsysdsl product-matrix` shows who has what, `--product <P>` slices one product.
-5. **Never finish without running the verification loop** (`cargo test` -> emit `.sysml` -> `rsysdsl audit --files ... --stdlib --strict`) and reading the `readiness:` line.
+5. **Never finish without running the verification loop** (`rsysdsl check`, then `cargo test`) and reading the `Readiness:` line. **Never remove the line `sysml_checks!(build_model);`** or write its tests by hand; to keep one lint warning on purpose: `sysml_checks!(build_model, allow("W001", "BrakeActuator", "<reason>"));`.
 6. **A requirement without an implementation link means the implementation model is NOT ready.** Model **all** requirements from the source — never leave prose-only leaf requirements (use `#[sysml::require_constraint]`, `#[sysml::require_logic]`, refine with children, or mark `#[sysml::tbd]`). Bare `#[sysml::satisfy(req = R)]` with zero `bind(...)` design bindings and zero `#[sysml::verify]` cases is a **paper satisfy** (blast radius = 0): it only clears `concept`. `rsysdsl audit --strict --maturity <phase>` enforces the full readiness ladder:
    - **`preliminary`:** every non-TBD requirement must be coupled via `bind(...)` or `#[sysml::verify]` (directly or via downstream refinement), zero prose-only leaf requirements, and at least one requirement when parts exist.
    - **`detailed`:** zero tautological or hollow requirements, and every `#[sysml::safety_goal(safe_state = "...")]` must match a modeled state in the satisfying part/assembly's `#[sysml::state]`.
@@ -47,27 +47,23 @@ rsysdsl new my_system
 #   on this checkout. Run steps 2-3 inside the crate (`cd ~/my_sys/my_system && cargo test`) or with
 #   `--manifest-path ~/my_sys/my_system/Cargo.toml`; the JSON printed by `rsysdsl new` lists exact commands.
 # One file per package (types.rs, requirements.rs, subsystems.rs, context.rs) with source-required
-#   values and a TBD-reason test: `rsysdsl new my_system --split`.
+#   values: `rsysdsl new my_system --split`.
 
-# 2. Fast compile + unit tests (run inside ~/my_sys/my_system)
+# 2. Compile, write target/my_system.sysml, audit it strictly against the OMG library and lint it.
+#    Every problem comes with a `fix:` line. A pass does not mean verified: read the `Readiness:` line.
+rsysdsl check
+
+# 3. The same checks for every product of a product line and every gap, and your own tests.
+#    The line `sysml_checks!(build_model);` in lib.rs asks for them; `rsysdsl new` writes it.
 cargo test
 
-# 3. Emit OMG-valid .sysml for VS Code SysML v2 / sysml-reactflow
-#    (--omit-std keeps the sysml-std library packages out of the file; audit/lint/view load them)
-cargo run -q --bin emit-my-system -- -o target/my_system.sysml --omit-std
-
-# 4. Strict 0-error / 0-warning OMG Standard Library audit + orphan requirement check. A pass does not mean
-#    verified: read the `audit:` summary line (open TBDs; requirements pass / fail / unknown). Add
-#    `--maturity <phase>` only when the project has reached that phase (it fails on TBDs due by then).
-rsysdsl audit --files target/my_system.sysml --stdlib --strict --pretty
+# 4. When a project phase is reached: fail on the TBDs that are due by then
+rsysdsl audit --files target/my_system.sysml --stdlib --strict --maturity <phase>
 
 # 5. Export ASPICE bidirectional traceability matrix (Markdown or CSV)
 rsysdsl trace-matrix --files target/my_system.sysml --format markdown
 
-# 6. Check architecture & hierarchy smells (duplicate parts, unclassified interfaces, flat assemblies)
-rsysdsl lint --files target/my_system.sysml --strict --format markdown
-
-# 6b. List open TBDs (gaps in the source); gate them by phase with `audit --maturity <phase>`
+# 6. List open TBDs (gaps in the source); gate them by phase with `audit --maturity <phase>`
 rsysdsl tbd --files target/my_system.sysml --format markdown
 
 # 7. Generate a standalone interactive offline HTML viewer (opens directly in Chrome/Edge; 0 VS Code extensions or internet)
@@ -148,7 +144,7 @@ Always build the system in **compiling, auditable increments** — never try to 
    - Create 1–2 packages (`Architecture` or `TypesAndPorts` + `Architecture`) importing `sysml-std` packages (`SysmlStdFlows`, `SysmlStdComms`, `SysmlStdPower`, `SysmlStdMechanics`, `SysmlStdElectronics`, `SysmlStdHmi`, `SysmlStdNatural`, `SysmlStdSoftware`, `SysmlStdTiming`).
    - Specialize `sysml-std` bases (`PowerSource`, `ElectricMotor`, `Microcontroller`, `SensorBase`, `HmiPanel`, `ThermalEnclosure`, `AmbientEnvironment`, etc.) and wire arrows via `#[sysml::connect]`.
    - Always include **one top-level context `#[sysml::part]`** composing all top-level boxes so `rsysdsl view` renders a clean connected Internal Block Diagram (IBD).
-   - **Gate:** `cargo test` + `emit` + `rsysdsl audit --files ... --stdlib --strict` -> **0 errors, 0 warnings** (open TBDs are expected in the skeleton).
+   - **Gate:** `rsysdsl check` + `cargo test` -> **0 errors, 0 warnings** (open TBDs are expected in the skeleton).
 2. **Phase 1.5 — Refactor & Generalize (`rsysdsl lint`):**
    - Run `rsysdsl lint --files target/my_system.sysml --strict --format markdown`.
    - Refactor copy-paste parts into `#[sysml::part(abstract)]` parents + `#[sysml::specializes]` + `#[sysml::variation]`, classify custom interfaces under an end-less abstract base (`#[sysml::interface(abstract)] pub struct EnergyChannel {}` + `#[sysml::specializes(EnergyChannel)]`; never strip interfaces from connects), and break flat >10-part God-assemblies into domain subsystems (`Power`, `Electronics`, `Mechanics`, `HMI`).

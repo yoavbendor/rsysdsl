@@ -919,47 +919,27 @@ pub fn build_model() -> Model {
     Model::new(packages)
 }
 
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::dishwasher_model::*;
     use super::*;
     use sysml_analyze::{audit_model_with_stdlib, lint_model};
-    use sysml_emit::emit_model;
     use sysml_std::prelude::{
         attenuated_noise_db, convective_heat_loss_w, heating_time_s, sensible_heat_energy_j,
     };
 
     #[test]
-    fn dishwasher_model_audits_zero_errors_zero_warnings_zero_orphans() {
+    fn it_has_four_requirements_and_no_lint_note() {
         let model = build_model();
-        let sysml = emit_model(&model);
         let audit = audit_model_with_stdlib("dishwasher", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert_eq!(audit.total_requirements, 4);
-        assert_eq!(audit.satisfied_requirements, 4);
-        assert!(
-            audit.orphan_requirements.is_empty(),
-            "unexpected orphan requirements: {:?}",
-            audit.orphan_requirements
-        );
-        assert!(
-            audit.ok && audit.validation_errors == 0 && audit.validation_warnings == 0,
-            "dishwasher audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
-        );
-    }
-
-    #[test]
-    fn dishwasher_model_lints_clean() {
-        let model = build_model();
-        let report = lint_model("dishwasher", &model);
-        assert!(
-            report.clean && report.summary.warning_count == 0,
-            "lint report had warnings: {report:#?}"
-        );
         assert_eq!(
-            report.summary.info_count, 0,
-            "lint report had infos: {report:#?}"
+            (audit.total_requirements, audit.satisfied_requirements),
+            (4, 4)
         );
+        let lint = lint_model("dishwasher", &model);
+        assert_eq!(lint.summary.info_count, 0, "{:#?}", lint.findings);
     }
 
     #[test]

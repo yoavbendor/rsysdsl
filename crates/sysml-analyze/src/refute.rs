@@ -582,34 +582,11 @@ pub fn render_refute_markdown(r: &RefuteReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_model::{attr, role, usage};
     use sysml_ir::{
-        AttributeUsage, BudgetRole, Package, PackageMember, PartDef, PartUsage, RequirementBinding,
+        AttributeUsage, BudgetRole, Package, PackageMember, PartDef, RequirementBinding,
         RequirementDef, SatisfyStmt, VariantPart,
     };
-
-    fn attr(name: &str, val: &str, unit: &str) -> AttributeUsage {
-        AttributeUsage {
-            name: Some(name.into()),
-            value: (!val.is_empty()).then(|| val.into()),
-            unit: (!unit.is_empty()).then(|| unit.into()),
-            ..Default::default()
-        }
-    }
-
-    fn role(name: &str, val: &str, unit: &str, r: BudgetRole) -> AttributeUsage {
-        AttributeUsage {
-            budget_role: Some(r),
-            ..attr(name, val, unit)
-        }
-    }
-
-    fn usage(name: &str, ty: &str) -> PartUsage {
-        PartUsage {
-            name: Some(name.into()),
-            type_names: vec![ty.into()],
-            ..Default::default()
-        }
-    }
 
     /// Battery x tool product line; `Config` binds TOOL-001's measured runtime to
     /// `battery.energyCapacity / tool.ratedPower`.

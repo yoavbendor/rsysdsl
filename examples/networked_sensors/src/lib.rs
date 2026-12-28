@@ -28,6 +28,8 @@ pub fn model() -> Model {
     lift_sysml_units(&sysml_net::reference_units()).model
 }
 
+sysml_emit::sysml_checks!(model);
+
 /// Run Baseline8 and return it as a `sysml_sim` run.
 pub fn run_baseline8() -> ScenarioOutcome {
     let spec = elaborate_units(

@@ -15,7 +15,7 @@ Use this compact guide instead of the full manual when authoring a new model wit
    - Allowed base SI units: `s`, `m`, `kg`, `N`, `W`, `V`, `A`, `K`, `Hz`, `Pa`, `J`, and ASCII composites (`m/s`, `N*m`, `J/(kg*K)`). Convert non-SI source values at compile time with `sysml_dsl::prelude` constants (e.g. `default = 37.0 * WH, unit = "J"`, `default = 6.0 * BAR, unit = "Pa"`, `default = 7.5 * KW, unit = "W"`, `MM`/`CM`/`KM`/`IN`/`FT`/`NM`/`KNOT`/`KM_H`/`TONNE`/`LB`/`KN`/`LBF`/`KW`/`MW`/`PS`/`BHP`/`HP`/`WH`/`KWH`/`BAR`/`PSI`/`ATM`/`MS`/`MIN`/`HOUR`/`DAY`/`DEG`/`KHZ`/`MHZ`/`GHZ`).
    - Counts of identical parts are a multiplicity, never a `*_count` attribute: `#[sysml::part] pub impeller: [Impeller; 5]` (exact count is inferred from `[T; N]`; add `mult = "2..5"` only for ranges).
    - Every stated value carries `/// Source: <Doc> › <Section> (line N): "<quote>"` (the quote holds no `"`: for a line with quotes in it, such as a CSV row, quote a fragment between them; a compile error in `--split` crates when missing; a `#[sysml::requirement]` with `#[sysml::rationale("Source: ...")]` already covers its limit attributes).
-5. **Verify every step:** Run `rsysdsl check <dir>` — read each `fix:` line and repair before adding more code.
+5. **Verify every step:** Run `rsysdsl check <dir>` — read each `fix:` line and repair before adding more code. Leave the line `sysml_checks!(build_model);` at the end of `lib.rs`: it is all the checking code a model needs.
 
 ---
 
@@ -228,7 +228,7 @@ Check with `rsysdsl product-matrix --files <f>.sysml --format markdown` (it must
 | `must declare one of: unit = ...` | Add `unit = "W"` (or `dimensionless` / `tbd_unit = "..."`). |
 | `dimension mismatch in <=` | Both sides of `<=` / `+` / `-` must have identical SI dimensions. |
 | `orphan-requirement` | Add `#[sysml::satisfy(req = MyReq, id = "REQ-...", bind(...))]` on a realizing `#[sysml::part]`. |
-| `uncoupled-requirement` / `paper_satisfy` | Bare `satisfy` = blast radius 0 (NOT ready for `preliminary`). Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` or a `#[sysml::verification]` + `#[sysml::verify(req = ...)]`. |
+| `uncoupled-requirement` / `paper_satisfy` | Bare `satisfy` = blast radius 0 (NOT ready for `preliminary`). Add `bind(req_attr = self.path)` or, for a sum over all parts, `bind(req_attr = budget(power))` (also `mass`, `waste_heat`, `cost`); a formula such as `a + b` is refused or a `#[sysml::verification]` + `#[sysml::verify(req = ...)]`. |
 | `prose-only-requirement` | Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic("...")]`, refine with child requirements, or mark `#[sysml::tbd(reason = "...")]`. |
 | `missing-safe-state` | Add a state matching `@SafetyGoal.safe_state` to the satisfying part/assembly's `#[sysml::state]` enum. When using `#[sysml::safety_goal]`, include `sysml_emit::iso26262_metadata_package()` in `build_model()` and `#[sysml::import("ISO26262Metadata::*")]`. |
 | `unclassified_interfaces` (lint) | Add `#[sysml::interface(abstract)] pub struct BaseChannel {}` and `#[sysml::specializes(BaseChannel)]`. |

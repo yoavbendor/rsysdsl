@@ -2,7 +2,6 @@
 //! channeling, sensor/MCU TX replacement, L2-less bridge forwarding, `RingCaptureSink`, and the
 //! AI-agent JSON `ControlSession` (`control`).
 
-use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
@@ -456,10 +455,10 @@ fn feeder_endian_tsresol_tsoffset_chunk_splits_and_errors() {
     }
 
     let mut seven_byte = PcapNgFeeder::new(cfg.clone()).unwrap();
-    let mut cur = Cursor::new(&stream);
-    while !seven_byte.stats().eof {
-        seven_byte.read_from(&mut cur, 7).unwrap();
+    for chunk in stream.chunks(7) {
+        seven_byte.push_bytes(chunk).unwrap();
     }
+    seven_byte.mark_eof();
 
     assert_eq!(full.stats().packets_parsed, 5);
     assert_eq!(full.stats().packets_dropped_unmapped, 1);
@@ -957,11 +956,6 @@ fn bidirectional_gptp_channel_slave_and_gm_modes() {
     // Parse outbound PCAPNG back with a second PcapNgFeeder to verify valid PCAPNG + SyncCredit.
     let mut parser = PcapNgFeeder::new(FeedConfig::default()).unwrap();
     parser.push_bytes(&tx1).unwrap();
-    // Ensure reset_tx_stream re-emits SHB on next poll.
-    feeder.reset_tx_stream();
-    let tx_reset = feeder.poll_tx_bytes(&live, 0.5, true);
-    assert_eq!(&tx_reset[0..4], &0x0A0D_0D0Au32.to_le_bytes());
-
     // Find Pdelay_Req inside tx1 bytes (skip blocks until EPB with 0x88f7).
     let mut off = 0usize;
     let mut saw_pdelay_req = None;
@@ -1794,7 +1788,6 @@ fn control_session_edge_paths_and_mutations() {
     // Accessors & inactive feeder/capture paths
     let _ = sess.live_mut();
     assert!(sess.feeder().is_none());
-    assert!(sess.feeder_mut().is_none());
     assert_eq!(sess.revision(), 0);
     assert_eq!(sess.speed(), 1.0);
     assert!(sess.subscriptions().is_empty());
@@ -2198,12 +2191,10 @@ fn control_session_edge_paths_and_mutations() {
 }
 
 #[test]
-fn speed_pacer_and_native_run_with_feed() {
-    use std::io::Read;
-    use std::sync::mpsc;
-    use sysml_net::feed::{FeedRunOptions, SpeedPacer};
+fn speed_pacer() {
+    use sysml_net::feed::SpeedPacer;
 
-    // 1. SpeedPacer arithmetic: validation, 0x (as fast as possible), 0.5x, set_speed, rebase, sleep_ns_until
+    // Validation, 0x (as fast as possible), 0.5x, set_speed, rebase, sleep_ns_until
     assert!(SpeedPacer::new(-0.1, 0, 0).is_err());
     assert!(SpeedPacer::new(f64::NAN, 0, 0).is_err());
     assert!(SpeedPacer::new(f64::INFINITY, 0, 0).is_err());
@@ -2228,174 +2219,6 @@ fn speed_pacer_and_native_run_with_feed() {
     p.rebase(5_000, 3_500);
     assert_eq!(p.target_sim_ns(5_000, 10_000, 10_000), 3_500);
     assert_eq!(p.sleep_ns_until(5_000, 4_500), 500);
-
-    // 2. LiveSim::step_with_feed directly
-    let cfg = FeedConfig {
-        ports: vec![PortFeedConfig {
-            if_name: "cam1".into(),
-            node: "cam1".into(),
-            port: "eth".into(),
-            mode: FeedMode::Replace,
-            ptp: ExternalPtpMode::Channel,
-            default_pcp: 0,
-            rewrite: None,
-        }],
-        ..FeedConfig::default()
-    };
-    let mut live_step = LiveSim::new(mini_sensor_net(0.05)).unwrap();
-    let mut feeder = PcapNgFeeder::new(cfg.clone()).unwrap();
-    feeder.apply_port_modes(&mut live_step).unwrap();
-    let frame_a = eth_data(
-        [0x01, 0x00, 0x5e, 0x00, 0x01, 0x01],
-        [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
-        None,
-        64,
-    );
-    let mut single_pcap = Vec::new();
-    single_pcap.extend(shb(true, u64::MAX));
-    single_pcap.extend(idb(true, 1, 65535, Some("cam1"), Some(9), None));
-    single_pcap.extend(epb(true, 0, 5_000_000, &frame_a));
-    feeder.push_bytes(&single_pcap).unwrap();
-    feeder.mark_eof();
-    let injected = live_step.step_with_feed(&mut feeder, 10_000_000).unwrap();
-    assert_eq!(injected, 1);
-    assert!((live_step.now_s() - 0.01).abs() < 1e-9);
-
-    // 3. LiveSim::run_with_feed with a multi-chunk blocking Read + Send channel reader,
-    //    outbound PCAPNG writer (Pdelay_Req + SyncCredit), and replay speed = 5.0
-    struct ChanReader {
-        rx: mpsc::Receiver<Vec<u8>>,
-        cur: Vec<u8>,
-        pos: usize,
-    }
-    impl Read for ChanReader {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            while self.pos >= self.cur.len() {
-                match self.rx.recv() {
-                    Ok(v) if v.is_empty() => continue,
-                    Ok(v) => {
-                        self.cur = v;
-                        self.pos = 0;
-                    }
-                    Err(_) => return Ok(0),
-                }
-            }
-            let n = (self.cur.len() - self.pos).min(buf.len());
-            buf[..n].copy_from_slice(&self.cur[self.pos..self.pos + n]);
-            self.pos += n;
-            Ok(n)
-        }
-    }
-
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let mut header_bytes = Vec::new();
-    header_bytes.extend(shb(true, u64::MAX));
-    header_bytes.extend(idb(true, 1, 65535, Some("cam1"), Some(9), None));
-    let mut chunk1 = Vec::new();
-    chunk1.extend(epb(true, 0, 2_000_000, &frame_a));
-    chunk1.extend(encode_rsys_custom_block(&RsysCustomBlock::Watermark {
-        up_to_ns: 10_000_000,
-    }));
-    let mut chunk2 = Vec::new();
-    chunk2.extend(epb(true, 0, 15_000_000, &frame_a));
-    chunk2.extend(encode_rsys_custom_block(&RsysCustomBlock::Watermark {
-        up_to_ns: 30_000_000,
-    }));
-
-    let producer = std::thread::spawn(move || {
-        tx.send(header_bytes).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        tx.send(chunk1).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        tx.send(chunk2).unwrap();
-    });
-
-    let mut live_run = LiveSim::new(mini_sensor_net(0.03)).unwrap();
-    let mut out_pcap = Vec::new();
-    let opts = FeedRunOptions {
-        step_ns: 2_000_000,
-        speed: 5.0,
-        poll_sleep_ms: 1,
-        read_chunk_bytes: 1024,
-    };
-    let (summary, stats) = live_run
-        .run_with_feed(
-            ChanReader {
-                rx,
-                cur: Vec::new(),
-                pos: 0,
-            },
-            Some(&mut out_pcap),
-            cfg,
-            opts,
-        )
-        .unwrap();
-    producer.join().unwrap();
-
-    assert_eq!(stats.packets_parsed, 2);
-    assert_eq!(stats.packets_injected, 2);
-    assert!((summary.duration_s - 0.03).abs() < 1e-9);
-    assert!((live_run.now_s() - 0.03).abs() < 1e-9);
-    // Outbound PCAPNG should contain SHB + IDB + SyncCredit custom block(s)
-    assert!(out_pcap.len() > 32);
-    assert_eq!(&out_pcap[0..4], &0x0A0D_0D0Au32.to_le_bytes());
-    let has_credit = out_pcap
-        .windows(4)
-        .any(|w| w == PCAPNG_CUSTOM_BLOCK.to_le_bytes());
-    assert!(has_credit, "expected outbound SyncCredit custom block");
-}
-
-#[test]
-fn native_run_with_feed_backpressures_without_dropping() {
-    use sysml_net::feed::{FeedRunOptions, PcapNgFeeder};
-
-    // Tiny feeder caps (16 KiB / 32 frames) with 200 frames pushed from a fast in-memory reader
-    // under paced speed = 10.0: headroom gating must stall rx instead of dropping frames.
-    let cfg = FeedConfig {
-        ports: vec![PortFeedConfig {
-            if_name: "cam1".into(),
-            node: "cam1".into(),
-            port: "eth".into(),
-            mode: FeedMode::Replace,
-            ptp: ExternalPtpMode::Channel,
-            default_pcp: 0,
-            rewrite: None,
-        }],
-        max_buffer_bytes: 16 * 1024,
-        max_queued_frames: 32,
-        ..FeedConfig::default()
-    };
-    let feeder_probe = PcapNgFeeder::new(cfg.clone()).unwrap();
-    assert_eq!(feeder_probe.free_bytes(), 16 * 1024);
-    assert_eq!(feeder_probe.free_frames(), 32);
-    assert!(feeder_probe.can_accept(1024, 16));
-
-    let frame = eth_data(
-        [0x01, 0x00, 0x5e, 0x00, 0x01, 0x01],
-        [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
-        None,
-        128,
-    );
-    let mut pcap = Vec::new();
-    pcap.extend(shb(true, u64::MAX));
-    pcap.extend(idb(true, 1, 65535, Some("cam1"), Some(9), None));
-    for i in 0..200u64 {
-        pcap.extend(epb(true, 0, (i + 1) * 100_000, &frame));
-    }
-
-    let mut live = LiveSim::new(mini_sensor_net(0.025)).unwrap();
-    let opts = FeedRunOptions {
-        step_ns: 1_000_000,
-        speed: 20.0,
-        poll_sleep_ms: 1,
-        read_chunk_bytes: 1024,
-    };
-    let (_summary, stats) = live
-        .run_with_feed(Cursor::new(pcap), None, cfg, opts)
-        .unwrap();
-    assert_eq!(stats.packets_dropped_backpressure, 0);
-    assert_eq!(stats.packets_parsed, 200);
-    assert_eq!(stats.packets_injected, 200);
 }
 
 /// A whole network as JSON text, the way a page or an agent sends it.

@@ -166,6 +166,23 @@ pub mod flight_controller {
     }
 }
 
+/// The model as SysML. The controller itself has no `std` and no SysML text, so only the tests
+/// put its packages together.
+#[cfg(all(test, feature = "reflect"))]
+mod model {
+    extern crate std;
+    use sysml_dsl::prelude::*;
+
+    pub fn build_model() -> Model {
+        Model::new(std::vec![
+            sysml_emit::iso26262_metadata_package(),
+            crate::flight_controller::sysml_package(),
+        ])
+    }
+
+    sysml_emit::sysml_checks!(build_model);
+}
+
 #[cfg(test)]
 mod tests {
     use super::flight_controller::*;
@@ -244,14 +261,10 @@ mod tests {
     #[cfg(feature = "reflect")]
     #[test]
     fn emitted_iso26262_sysml_validates_zero_errors_zero_warnings_with_stdlib() {
-        use std::vec;
         use sysml_analyze::{discover_omg_stdlib, validate_sysml_source_with_stdlib};
-        use sysml_emit::{emit_model, iso26262_metadata_package};
+        use sysml_emit::emit_model;
 
-        let model = Model::new(vec![
-            iso26262_metadata_package(),
-            crate::flight_controller::sysml_package(),
-        ]);
+        let model = super::model::build_model();
         let sysml = emit_model(&model);
 
         assert!(sysml.contains("@SafetyGoal {"));
@@ -289,14 +302,9 @@ mod tests {
     #[cfg(feature = "reflect")]
     #[test]
     fn lint_does_not_flag_missing_safe_state() {
-        use std::vec;
         use sysml_analyze::lint_model;
-        use sysml_emit::iso26262_metadata_package;
 
-        let model = Model::new(vec![
-            iso26262_metadata_package(),
-            crate::flight_controller::sysml_package(),
-        ]);
+        let model = super::model::build_model();
         let report = lint_model("embedded-flight-controller", &model);
         let missing: std::vec::Vec<_> = report
             .findings

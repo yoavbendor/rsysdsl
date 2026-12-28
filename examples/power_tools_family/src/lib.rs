@@ -723,12 +723,13 @@ pub fn build_model() -> Model {
     Model::new(pkgs)
 }
 
+sysml_emit::sysml_checks!(build_model);
+
 #[cfg(test)]
 mod tests {
     use super::power_tools_family_model::*;
     use super::*;
     use sysml_analyze::{audit_model_with_stdlib, lint_model};
-    use sysml_emit::emit_model;
 
     /// `rsysdsl layer` on this mixed family: the layers `examples/power_tools_line` was built with.
     #[test]
@@ -788,34 +789,17 @@ mod tests {
     }
 
     #[test]
-    fn model_audits_zero_errors_zero_warnings_zero_orphans() {
+    fn it_has_three_requirements_and_reuses_the_platform() {
         let model = build_model();
-        let sysml = emit_model(&model);
         let audit = audit_model_with_stdlib("power_tools_family", &model, None, None, true);
-        assert!(audit.stdlib_loaded, "OMG sysml.library must be loaded");
-        assert!(
-            audit.ok
-                && audit.validation_errors == 0
-                && audit.validation_warnings == 0
-                && audit.orphan_requirements.is_empty(),
-            "audit failed: {audit:#?}\n--- SYSML ---\n{sysml}"
+        assert_eq!(
+            (audit.total_requirements, audit.satisfied_requirements),
+            (3, 3)
         );
-        assert_eq!(audit.total_requirements, 3);
-        assert_eq!(audit.satisfied_requirements, 3);
-    }
-
-    #[test]
-    fn model_lints_clean_and_shows_platform_reuse() {
-        let model = build_model();
-        let report = lint_model("power_tools_family", &model);
-        assert!(
-            report.clean && report.summary.warning_count == 0,
-            "lint report not clean: {:#?}",
-            report.findings
-        );
-        assert_eq!(report.summary.variations, 2);
-        assert!(report.summary.redefinitions > 0);
-        assert!(report.summary.specializations >= 12);
+        let lint = lint_model("power_tools_family", &model).summary;
+        assert_eq!(lint.variations, 2);
+        assert!(lint.redefinitions > 0);
+        assert!(lint.specializations >= 12);
     }
 
     #[test]

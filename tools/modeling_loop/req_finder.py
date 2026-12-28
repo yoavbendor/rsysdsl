@@ -46,7 +46,6 @@ DEFAULT_ID_PATTERNS = (
     # REQ-7, FR-1, NFR3: short IDs, only after a prefix that means requirement
     r"\b((?:REQ|FR|NFR|SR|SRS|UR|SYS|SWR|HWR|QR|PR|DR|IR|SEC|PER|USR)-?\d{1,2}[a-z]?)(?![\w.-])",
 )
-WORK_ITEM_ID = re.compile(DEFAULT_ID_PATTERNS[0])
 SPEC_PREFIXES = frozenset({
     "ISO", "IEC", "IEEE", "SAE", "MIL", "RFC", "UTF", "SHA", "REV",
     "ANSI", "ASTM", "ASME", "DIN", "FIPS", "NIST", "ITU", "ETSI", "OMG",

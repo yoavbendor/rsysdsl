@@ -28,8 +28,8 @@ pub use product_line::{
 };
 pub use quantity::Quantity;
 pub use safety::{
-    assert_asil_decomposition, assert_independent, assert_safety_goal, Asil, AsilA, AsilB, AsilC,
-    AsilD, AsilDecomposable, AsilLevel, IndependentFrom, Qm, SafetyGoal,
+    assert_asil_decomposition, Asil, AsilA, AsilB, AsilC, AsilD, AsilDecomposable, AsilLevel,
+    IndependentFrom, Qm, SafetyGoal,
 };
 pub use traits::{
     assert_action_core, assert_calc_core, assert_interface_connect_core, assert_interface_core,
