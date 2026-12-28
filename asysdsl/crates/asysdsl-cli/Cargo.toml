@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 sysml-micro = { workspace = true }
 asysdsl-net = { workspace = true }
+asysdsl-paint = { workspace = true }
 sysml-ir = { workspace = true }
 sysml-view = { workspace = true }
 serde_json = { workspace = true }
