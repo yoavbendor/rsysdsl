@@ -119,18 +119,7 @@ fn all_13_golden_rsysdsl_models_compile_validate_and_execute_in_wasmi() {
                 if !vm.has_func(&exp_name) || calc.params.is_empty() {
                     continue;
                 }
-                // Skip calcs referencing unsupported math builtins (sqrt/sin/cos/ln/exp/pow)
                 let body = calc.result_expr.as_str();
-                if body.contains("sqrt")
-                    || body.contains("sin(")
-                    || body.contains("cos(")
-                    || body.contains("ln(")
-                    || body.contains("exp(")
-                    || body.contains('^')
-                    || body.contains("::")
-                {
-                    continue;
-                }
                 let args: Vec<f64> = (0..calc.params.len())
                     .map(|i| 1.5 + (i as f64) * 0.75)
                     .collect();

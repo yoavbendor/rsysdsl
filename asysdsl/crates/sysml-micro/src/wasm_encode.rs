@@ -59,6 +59,19 @@ impl Body {
         push_uleb128(&mut self.code, idx);
     }
 
+    pub fn local_tee(&mut self, idx: u32) {
+        self.code.push(0x22);
+        push_uleb128(&mut self.code, idx);
+    }
+
+    pub fn drop_op(&mut self) {
+        self.code.push(0x1A);
+    }
+
+    pub fn select(&mut self) {
+        self.code.push(0x1B);
+    }
+
     pub fn i32_load(&mut self, offset: u32) {
         self.code.push(0x28);
         push_uleb128(&mut self.code, 2); // align 4
@@ -91,6 +104,11 @@ impl Body {
     pub fn if_f64(&mut self) {
         self.code.push(0x04);
         self.code.push(ValType::F64.byte());
+    }
+
+    pub fn if_i32(&mut self) {
+        self.code.push(0x04);
+        self.code.push(ValType::I32.byte());
     }
 
     pub fn if_void(&mut self) {
@@ -136,11 +154,20 @@ impl Body {
     pub fn f64_neg(&mut self) {
         self.code.push(0x9A);
     }
-    pub fn f64_min(&mut self) {
-        self.code.push(0xA4);
+    pub fn f64_ceil(&mut self) {
+        self.code.push(0x9B);
     }
-    pub fn f64_max(&mut self) {
-        self.code.push(0xA5);
+    pub fn f64_floor(&mut self) {
+        self.code.push(0x9C);
+    }
+    pub fn f64_trunc(&mut self) {
+        self.code.push(0x9D);
+    }
+    pub fn f64_nearest(&mut self) {
+        self.code.push(0x9E);
+    }
+    pub fn f64_sqrt(&mut self) {
+        self.code.push(0x9F);
     }
     pub fn f64_add(&mut self) {
         self.code.push(0xA0);
@@ -153,6 +180,15 @@ impl Body {
     }
     pub fn f64_div(&mut self) {
         self.code.push(0xA3);
+    }
+    pub fn f64_min(&mut self) {
+        self.code.push(0xA4);
+    }
+    pub fn f64_max(&mut self) {
+        self.code.push(0xA5);
+    }
+    pub fn f64_copysign(&mut self) {
+        self.code.push(0xA6);
     }
     pub fn f64_eq(&mut self) {
         self.code.push(0x61);
@@ -172,6 +208,9 @@ impl Body {
     pub fn f64_ge(&mut self) {
         self.code.push(0x66);
     }
+    pub fn i32_trunc_f64_s(&mut self) {
+        self.code.push(0xAA);
+    }
     pub fn f64_convert_i32_s(&mut self) {
         self.code.push(0xB7);
     }
@@ -181,11 +220,35 @@ impl Body {
     pub fn i32_eq(&mut self) {
         self.code.push(0x46);
     }
+    pub fn i32_ne(&mut self) {
+        self.code.push(0x47);
+    }
     pub fn i32_lt_s(&mut self) {
         self.code.push(0x48);
     }
+    pub fn i32_gt_s(&mut self) {
+        self.code.push(0x4A);
+    }
+    pub fn i32_le_s(&mut self) {
+        self.code.push(0x4C);
+    }
+    pub fn i32_ge_s(&mut self) {
+        self.code.push(0x4E);
+    }
     pub fn i32_add(&mut self) {
         self.code.push(0x6A);
+    }
+    pub fn i32_sub(&mut self) {
+        self.code.push(0x6B);
+    }
+    pub fn i32_mul(&mut self) {
+        self.code.push(0x6C);
+    }
+    pub fn i32_div_s(&mut self) {
+        self.code.push(0x6D);
+    }
+    pub fn i32_rem_s(&mut self) {
+        self.code.push(0x6F);
     }
     pub fn i32_and(&mut self) {
         self.code.push(0x71);

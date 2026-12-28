@@ -255,3 +255,81 @@ function decodeB64(b64) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn zero_eval_vm_matches_v8_on_pure_wasm_math() {
+    let mut session = MicroSession::new();
+    let rep = session.apply_patch(
+        r#"
+pkg MathPaint {
+    part P { attr x: Real = 1.0 [1]; }
+    calc c_sqrt(x: 1) -> 1 { sqrt(x) }
+    calc c_round(x: 1) -> 1 { round(x) }
+    calc c_exp(x: 1) -> 1 { exp(x) }
+    calc c_ln(x: 1) -> 1 { ln(x) }
+    calc c_pow(a: 1, b: 1) -> 1 { pow(a, b) }
+    calc c_sin(x: 1) -> 1 { sin(x) }
+    calc c_cos(x: 1) -> 1 { cos(x) }
+    calc c_tan(x: 1) -> 1 { tan(x) }
+    calc c_atan2(y: 1, x: 1) -> 1 { atan2(y, x) }
+    calc c_clamp(x: 1, lo: 1, hi: 1) -> 1 { clamp(x, lo, hi) }
+}
+"#,
+        false,
+    );
+    assert!(rep.ok, "{:#?}", rep.diagnostics);
+    let html = paint_model_html(&session, "Math VM Parity", None).expect("html");
+    let mp = std::env::temp_dir().join("asysdsl_paint_math_vm_test.html");
+    std::fs::write(&mp, &html).unwrap();
+
+    let js = r#"
+const fs = require('fs'), assert = require('assert');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const m = html.match(/const PAYLOAD = (.*?);\nconst SCENE = PAYLOAD\.scene;/s);
+const bytes = Uint8Array.from(Buffer.from(JSON.parse(m[1]).scene.wasm_base64, 'base64'));
+const s = html.indexOf('function instantiateWasmVm(bytes)');
+const e = html.indexOf('\nfunction iconSvg', s);
+const vmFn = new Function(html.slice(s, e) + '; return instantiateWasmVm;')();
+(async () => {
+  const nat = (await WebAssembly.instantiate(bytes)).instance.exports;
+  const vm = vmFn(bytes).instance.exports;
+  const cases = [
+    ['calc_c_sqrt', [17.25]],
+    ['calc_c_round', [-2.5]],
+    ['calc_c_round', [3.5]],
+    ['calc_c_exp', [4.2]],
+    ['calc_c_exp', [-7.5]],
+    ['calc_c_ln', [12345.678]],
+    ['calc_c_pow', [2.5, 3.25]],
+    ['calc_c_pow', [-3.0, 3.0]],
+    ['calc_c_sin', [12.34]],
+    ['calc_c_cos', [-9.87]],
+    ['calc_c_tan', [0.75]],
+    ['calc_c_atan2', [-2.0, -3.0]],
+    ['calc_c_clamp', [12.0, -1.0, 5.0]],
+  ];
+  for (const [fn, args] of cases) {
+    const a = nat[fn](...args), b = vm[fn](...args);
+    assert.strictEqual(a, b, `${fn}(${args}) V8=${a} vs VM=${b}`);
+  }
+  console.log('MATH_VM_V8_BIT_EXACT_OK', cases.length, bytes.length);
+})().catch(err => { console.error(err); process.exit(1); });
+"#;
+    let node_bin = if Command::new("node").arg("--version").output().is_ok() {
+        "node"
+    } else {
+        "/opt/nvm/current/bin/node"
+    };
+    let out = Command::new(node_bin)
+        .arg("-e")
+        .arg(js)
+        .arg(&mp)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
