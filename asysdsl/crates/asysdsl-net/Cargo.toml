@@ -1,0 +1,17 @@
+[package]
+name = "asysdsl-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Deterministic in-vehicle Ethernet / gPTP / TSN modeling, checks, discrete-event simulation, WASM JIT, and offline viewer for asysdsl (zero rnanoarrow dependency)"
+
+[dependencies]
+sysml-ir = { workspace = true }
+sysml-micro = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

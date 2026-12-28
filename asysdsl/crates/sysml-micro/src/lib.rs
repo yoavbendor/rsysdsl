@@ -18,7 +18,7 @@ mod parse_part;
 mod parse_util;
 mod parser;
 mod session;
-mod wasm_encode;
+pub mod wasm_encode;
 mod wasm_jit;
 mod wasm_validate;
 
