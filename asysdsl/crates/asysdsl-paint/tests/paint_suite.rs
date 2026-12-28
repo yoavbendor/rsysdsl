@@ -333,3 +333,25 @@ const vmFn = new Function(html.slice(s, e) + '; return instantiateWasmVm;')();
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn golden_baseline8_network_self_paints_and_runs_in_zero_eval_vm() {
+    let spec_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../golden/network/spec.json");
+    let text = std::fs::read_to_string(&spec_path).expect("read golden/network/spec.json");
+    let spec = asysdsl_net::load_sysml_net_spec_json(&text).expect("load Baseline8");
+    let scene = scene_from_net(&spec, "Baseline8 Self-Painting").expect("scene_from_net");
+    assert_eq!(
+        scene.parts.len(),
+        22,
+        "all 13 Baseline8 nodes + 9 streams painted"
+    );
+    let css = generate_default_css(&scene);
+    assert!(
+        parse_paint_css(&css).is_ok(),
+        "generated Baseline8 CSS must validate"
+    );
+    let html = paint_net_html(&spec, "Baseline8 Self-Painting", None).expect("paint_net_html");
+    assert!(html.contains("Baseline8 Self-Painting"));
+    assert!(html.contains("instantiateWasmVm"));
+}

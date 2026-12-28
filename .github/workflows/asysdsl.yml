@@ -59,6 +59,7 @@ jobs:
           SYSML_LIBRARY_DIR: ${{ github.workspace }}/third_party/omg/sysml.library
         run: |
           cargo test -p sysml-micro \
+            --test math_oracle \
             --test golden_models_parity \
             --test rsysdsl_parity \
             --test wasm_execution \
@@ -71,6 +72,6 @@ jobs:
         env:
           SYSML_LIBRARY_DIR: ${{ github.workspace }}/third_party/omg/sysml.library
         run: |
-          cargo test -p asysdsl-net --test net_suite
+          cargo test -p asysdsl-net --test net_suite --test golden_network_parity
           cargo test -p asysdsl-paint --test paint_suite
           cargo test -p asysdsl-cli --test cli_e2e --test net_cli_e2e --test paint_cli_e2e --test run_cli_e2e
