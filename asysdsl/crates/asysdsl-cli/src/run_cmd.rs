@@ -6,29 +6,26 @@ use std::process::ExitCode;
 
 use asysdsl_net::{compile_net_wasm, parse_network};
 use serde_json::json;
-use sysml_micro::WasmRunner;
+use sysml_micro::{CompiledWasm, WasmLayout, WasmRunner};
 
-use crate::{flag_val, load_session, read_text};
+use crate::{flag_val, flag_vals, load_session, read_text};
+
+const RUN_USAGE: &str = "usage: asysdsl run <file.msysml> [--steps <N>] [--dt <S>] \
+[--set <Part::attr>=<number>]... [--event <seconds>:<Event>]... [--fuel <F>] [--no-stdlib]";
 
 pub fn cmd_run(args: &[String]) -> ExitCode {
     let Some(file) = args.first() else {
-        eprintln!(
-            "usage: asysdsl run <file.msysml> [--steps <N>] [--dt <S>] [--fuel <F>] [--no-stdlib]"
-        );
+        eprintln!("{RUN_USAGE}");
         return ExitCode::from(2);
     };
-    let no_stdlib = args.iter().any(|a| a == "--no-stdlib");
-    let steps: u32 = flag_val(args, "", "--steps")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(100);
-    let dt: f64 = flag_val(args, "", "--dt")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0.05);
-    let fuel: u64 = flag_val(args, "", "--fuel")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(50_000_000);
-
-    let (session, _report) = match load_session(file, !no_stdlib) {
+    let run = match Run::from_args(args) {
+        Ok(run) => run,
+        Err(e) => {
+            eprintln!("error: {e}\n{RUN_USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let (session, _report) = match load_session(file, !args.iter().any(|a| a == "--no-stdlib")) {
         Ok(r) => r,
         Err(rep) => {
             eprintln!(
@@ -38,66 +35,177 @@ pub fn cmd_run(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let compiled = session.emit_wasm();
-    let mut vm = match WasmRunner::new(&compiled.bytes, fuel) {
-        Ok(v) => v,
+    match run.simulate(&session.emit_wasm()) {
+        Ok((is_ok, result)) => {
+            println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            ExitCode::from(u8::from(!is_ok))
+        }
         Err(e) => {
             eprintln!("error: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    if vm.has_func("init_defaults") {
-        if let Err(e) = vm.call_void("init_defaults") {
-            eprintln!("error: {e}");
-            return ExitCode::from(1);
+            ExitCode::from(1)
         }
     }
-    if vm.has_func("rk4_step") {
-        for _ in 0..steps {
-            if let Err(e) = vm.call_f64_void("rk4_step", dt) {
-                eprintln!("error: {e}");
-                return ExitCode::from(1);
+}
+
+/// What `asysdsl run` is asked to do.
+struct Run {
+    steps: u32,
+    dt: f64,
+    fuel: u64,
+    /// Values that begin differently from the model.
+    set: Vec<(String, f64)>,
+    /// Events and the times at which they come, in order.
+    events: Vec<(f64, String)>,
+}
+
+impl Run {
+    fn from_args(args: &[String]) -> Result<Self, String> {
+        fn number<T: std::str::FromStr>(args: &[String], flag: &str, or: T) -> Result<T, String> {
+            let Some(text) = flag_val(args, "", flag) else {
+                return Ok(or);
+            };
+            text.parse()
+                .map_err(|_| format!("`{flag} {text}` is no number"))
+        }
+        let pairs = |flag: &str, sign: char| -> Result<Vec<(String, String)>, String> {
+            let split = |v: String| {
+                let (a, b) = v
+                    .split_once(sign)
+                    .ok_or(format!("`{flag} {v}` has no `{sign}`"))?;
+                Ok((a.trim().to_string(), b.trim().to_string()))
+            };
+            flag_vals(args, flag).into_iter().map(split).collect()
+        };
+        let parse = |s: &str| s.parse::<f64>().map_err(|_| format!("`{s}` is no number"));
+        let set = pairs("--set", '=')?.into_iter();
+        let events = pairs("--event", ':')?.into_iter();
+        let mut events = events
+            .map(|(time, name)| Ok((parse(&time)?, name)))
+            .collect::<Result<Vec<_>, String>>()?;
+        events.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(Self {
+            steps: number(args, "--steps", 100)?,
+            dt: number(args, "--dt", 0.05)?,
+            fuel: number(args, "--fuel", 50_000_000)?,
+            set: set
+                .map(|(key, value)| Ok((key, parse(&value)?)))
+                .collect::<Result<_, String>>()?,
+            events,
+        })
+    }
+
+    /// The result, and whether all requirements hold and everything could be computed.
+    fn simulate(&self, compiled: &CompiledWasm) -> Result<(bool, serde_json::Value), String> {
+        let layout = &compiled.layout;
+        let mut vm = WasmRunner::new(&compiled.bytes, self.fuel)?;
+        vm.call_void("init_defaults")?;
+        for (key, value) in &self.set {
+            vm.write_f64(offset(layout, key)?, *value)?;
+        }
+        let mut history = Vec::new();
+        let mut modes = modes(&vm, layout)?;
+        let first = modes
+            .iter()
+            .map(|(m, mode)| json!({"t": 0.0, "state": m, "mode": mode}));
+        history.extend(first);
+        let mut events = self.events.iter().peekable();
+        for step in 0..=self.steps {
+            let now = f64::from(step) * self.dt;
+            while let Some((_, event)) = events.next_if(|(t, _)| *t <= now + 1e-9) {
+                send(&mut vm, layout, event)?;
+                note_changes(&vm, layout, now, &mut modes, &mut history)?;
+            }
+            if step < self.steps {
+                vm.call_f64_void("rk4_step", self.dt)?;
+                note_changes(&vm, layout, now + self.dt, &mut modes, &mut history)?;
             }
         }
-    }
-    let mut attrs = BTreeMap::new();
-    for (k, &off) in &compiled.layout.attrs {
-        if let Ok(v) = vm.read_f64(off) {
-            attrs.insert(k.clone(), v);
+        if let Some((time, event)) = events.next() {
+            return Err(format!(
+                "`{event}` at {time} s comes after the end of the run"
+            ));
         }
-    }
-    let mut reqs = BTreeMap::new();
-    for exp in &compiled.layout.exports {
-        if let Some(id) = exp.strip_prefix("req_") {
-            if let Ok(ok) = vm.call_i32(exp) {
-                reqs.insert(id.to_string(), ok == 1);
+        let mut requirements = BTreeMap::new();
+        for name in layout.exports.iter().filter(|e| e.starts_with("req_")) {
+            requirements.insert(name["req_".len()..].to_string(), vm.call_i32(name)? == 1);
+        }
+        let mut attrs = BTreeMap::new();
+        for (key, offset) in layout.attrs.iter().chain(&layout.instances) {
+            // What a requirement takes from the design stands there.
+            if !layout.bound.contains(key) {
+                attrs.insert(key.clone(), json!(vm.read_f64(*offset)?));
             }
         }
-    }
-    let all_ok = if vm.has_func("check_all_reqs") {
-        vm.call_i32("check_all_reqs").unwrap_or(0) == 1
-    } else {
-        reqs.values().all(|&v| v)
-    };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&json!({
-            "ok": all_ok,
+        let is_ok = requirements.values().all(|holds| *holds) && layout.problems.is_empty();
+        let mut result = json!({
+            "ok": is_ok,
             "runtime": "wasmi",
             "wasm_bytes": compiled.bytes.len(),
-            "steps": steps,
-            "dt_s": dt,
+            "steps": self.steps,
+            "dt_s": self.dt,
             "fuel_consumed": vm.fuel_consumed(),
             "attrs": attrs,
-            "requirements": reqs,
-        }))
-        .unwrap()
-    );
-    if all_ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
+            "states": modes,
+            "history": history,
+            "requirements": requirements,
+        });
+        if !layout.problems.is_empty() {
+            result["not_simulated"] = json!(layout.problems);
+        }
+        if !layout.no_value.is_empty() {
+            result["began_with_0_as_the_model_gives_no_value"] = json!(layout.no_value);
+        }
+        Ok((is_ok, result))
     }
+}
+
+fn offset(layout: &WasmLayout, key: &str) -> Result<u32, String> {
+    let found = layout.attrs.get(key).or(layout.instances.get(key));
+    found.copied().ok_or_else(|| {
+        let all: Vec<_> = layout.attrs.keys().chain(layout.instances.keys()).collect();
+        format!("the model has no value `{key}`, only {all:?}")
+    })
+}
+
+/// The current mode of each state machine.
+fn modes(vm: &WasmRunner, layout: &WasmLayout) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (machine, offset) in &layout.states {
+        let now = vm.read_i32(*offset)?;
+        let mode = layout.state_modes[machine]
+            .iter()
+            .find(|(_, id)| **id == now);
+        out.extend(mode.map(|(mode, _)| (machine.clone(), mode.clone())));
+    }
+    Ok(out)
+}
+
+fn note_changes(
+    vm: &WasmRunner,
+    layout: &WasmLayout,
+    time: f64,
+    before: &mut BTreeMap<String, String>,
+    history: &mut Vec<serde_json::Value>,
+) -> Result<(), String> {
+    let now = modes(vm, layout)?;
+    let time = (time * 1e9).round() / 1e9;
+    for (machine, mode) in now.iter().filter(|(m, mode)| before.get(*m) != Some(*mode)) {
+        history.push(json!({"t": time, "state": machine, "mode": mode}));
+    }
+    *before = now;
+    Ok(())
+}
+
+/// Sends `event` to every state machine.
+fn send(vm: &mut WasmRunner, layout: &WasmLayout, event: &str) -> Result<(), String> {
+    let id = layout.events.get(event).ok_or_else(|| {
+        let all: Vec<_> = layout.events.keys().collect();
+        format!("no state waits for `{event}`, only for {all:?}")
+    })?;
+    for machine in layout.states.keys() {
+        vm.call_i32_i32(&format!("step_state_{machine}"), *id)?;
+    }
+    Ok(())
 }
 
 pub fn cmd_net_run(args: &[String]) -> ExitCode {
