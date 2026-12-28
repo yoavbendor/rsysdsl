@@ -72,7 +72,9 @@ pub fn cmd_net_check(args: &[String]) -> ExitCode {
 
 pub fn cmd_net_sim(args: &[String]) -> ExitCode {
     let Some(file) = args.first() else {
-        eprintln!("usage: asysdsl net-sim <file.net|file.json> [--out <run.jsonl>]");
+        eprintln!(
+            "usage: asysdsl net-sim <file.net|file.json> [--out <run.jsonl>] [--pcapng <out.pcapng>] [--capture <glob>]"
+        );
         return ExitCode::from(2);
     };
     let spec = match load_net(file) {
@@ -82,6 +84,16 @@ pub fn cmd_net_sim(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(pcap_path) = flag_val(args, "-p", "--pcapng") {
+        let cap_glob = flag_val(args, "-c", "--capture");
+        let bytes = asysdsl_net::write_pcapng_bytes(&spec, cap_glob.as_deref());
+        if let Err(e) = ensure_parent(&pcap_path).and_then(|()| {
+            fs::write(&pcap_path, bytes).map_err(|e| format!("failed to write '{pcap_path}': {e}"))
+        }) {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    }
     let (summary, obs) = match simulate(spec) {
         Ok(r) => r,
         Err(e) => {

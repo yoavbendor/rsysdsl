@@ -215,6 +215,9 @@ struct Sim {
     sample_interval_ns: u64,
     max_settle_ns: u64,
     events_run: u64,
+    multicast_replicated: u64,
+    multicast_dropped: u64,
+    early_drops_by_node: Vec<u64>,
 }
 
 fn s_to_ns(s: f64) -> u64 {
@@ -432,6 +435,7 @@ impl Sim {
             });
         }
 
+        let early_drops_by_node = vec![0; nodes.len()];
         Ok(Self {
             spec,
             obs,
@@ -449,6 +453,9 @@ impl Sim {
             sample_interval_ns,
             max_settle_ns,
             events_run: 0,
+            multicast_replicated: 0,
+            multicast_dropped: 0,
+            early_drops_by_node,
         })
     }
 
@@ -919,6 +926,20 @@ impl Sim {
         mut frame: QueuedFrame,
         eq: &mut EventQ,
     ) {
+        if now < s_to_ns(self.spec.nodes[node].ready_at_s()) {
+            self.early_drops_by_node[node] += 1;
+            if let FrameKind::Data {
+                stream_idx,
+                frame_seq,
+                total_frags,
+                release_ns,
+                ..
+            } = frame.kind
+            {
+                self.mark_frag_lost(now, stream_idx, frame_seq, total_frags, release_ns);
+            }
+            return;
+        }
         if frame.hops_left == 0 {
             if let FrameKind::Data {
                 stream_idx,
@@ -1141,6 +1162,37 @@ impl Sim {
             }
         }
         let fabric_ns = s_to_ns(b.fabric_latency_s);
+        if redirect_port.is_none() {
+            if let FrameKind::Data {
+                stream_idx,
+                frame_seq,
+                total_frags,
+                release_ns,
+                ..
+            } = frame.kind
+            {
+                if let Some(decision) = crate::sim::mcast::resolve_bridge_fanout(
+                    &self.spec.nodes[node],
+                    &b,
+                    in_port,
+                    &self.spec.streams[stream_idx],
+                ) {
+                    self.multicast_replicated += decision.replicated;
+                    self.multicast_dropped += decision.dropped;
+                    if decision.egress_ports.is_empty() {
+                        self.mark_frag_lost(now, stream_idx, frame_seq, total_frags, release_ns);
+                        return;
+                    }
+                    for op in decision.egress_ports {
+                        let pg = self.port_global(node, op);
+                        let mut fcopy = frame.clone();
+                        fcopy.hop_idx += 1;
+                        self.enqueue(now + fabric_ns, pg, fcopy, eq);
+                    }
+                    return;
+                }
+            }
+        }
         let out_port = if let Some(rp) = redirect_port {
             rp
         } else if let Some(hop) = self
@@ -1368,6 +1420,16 @@ impl Sim {
             })
             .collect();
 
+        let settle_s = self.max_settle_ns as f64 * 1e-9;
+        let (domain_clocks, cross_domain) =
+            crate::sim::domains::simulate_multi_domain(&self.spec, settle_s);
+        let management = crate::sim::mcu::simulate_management_cpus(&self.spec);
+        let (mipi_channels, pipelines) =
+            crate::sim::pipeline::simulate_mipi_and_pipelines(&self.spec);
+        let startup =
+            crate::sim::lifecycle::summarize_startup(&self.spec, &self.early_drops_by_node);
+        let services = crate::sim::lifecycle::simulate_someip_services(&self.spec);
+
         let mut requirements = Vec::new();
         let mut all_pass = true;
         for req in &self.spec.requirements {
@@ -1407,6 +1469,66 @@ impl Sim {
                         measured: format!("{:.3} us", val * 1e6),
                         limit: format!("{:.3} us", max_offset_s * 1e6),
                         failure: fail,
+                    });
+                }
+                RequirementSpec::DomainSyncAccuracy {
+                    id,
+                    domain,
+                    max_offset_s,
+                    ..
+                } => {
+                    let worst =
+                        domain_clocks
+                            .iter()
+                            .filter(|d| d.domain == *domain)
+                            .max_by(|a, b| {
+                                a.max_abs_offset_after_settle_s
+                                    .total_cmp(&b.max_abs_offset_after_settle_s)
+                            });
+                    let val = worst.map_or(0.0, |w| w.max_abs_offset_after_settle_s);
+                    let ok = val <= *max_offset_s;
+                    if !ok {
+                        all_pass = false;
+                    }
+                    requirements.push(RequirementVerdict {
+                        id: id.clone(),
+                        status: if ok { Verdict::Pass } else { Verdict::Fail },
+                        measured: format!("{:.3} us ({domain})", val * 1e6),
+                        limit: format!("{:.3} us", max_offset_s * 1e6),
+                        failure: (!ok).then(|| Failure {
+                            state: format!("{}.{domain}.trueOffsetFromGm", self.spec.system),
+                            at_s: self.spec.duration_s,
+                        }),
+                    });
+                }
+                RequirementSpec::CrossDomainAccuracy {
+                    id,
+                    node,
+                    from_domain,
+                    to_domain,
+                    max_error_s,
+                    ..
+                } => {
+                    let hit = cross_domain
+                        .iter()
+                        .find(|c| c.node == *node && c.from == *from_domain && c.to == *to_domain);
+                    let val = hit.map_or(f64::INFINITY, |c| c.max_abs_error_after_settle_s);
+                    let ok = val <= *max_error_s;
+                    if !ok {
+                        all_pass = false;
+                    }
+                    requirements.push(RequirementVerdict {
+                        id: id.clone(),
+                        status: if ok { Verdict::Pass } else { Verdict::Fail },
+                        measured: format!("{:.3} us", val * 1e6),
+                        limit: format!("{:.3} us", max_error_s * 1e6),
+                        failure: (!ok).then(|| Failure {
+                            state: format!(
+                                "{}.{node}.{from_domain}_to_{to_domain}",
+                                self.spec.system
+                            ),
+                            at_s: self.spec.duration_s,
+                        }),
                     });
                 }
                 RequirementSpec::StreamDeadline {
@@ -1452,6 +1574,28 @@ impl Sim {
                         }),
                     });
                 }
+                RequirementSpec::PipelineDeadline {
+                    id,
+                    pipeline,
+                    max_overrun_drops,
+                } => {
+                    let hit = pipelines.iter().find(|p| p.name == *pipeline);
+                    let drops = hit.map_or(u64::MAX, |p| p.overrun_drops);
+                    let ok = hit.is_some() && drops <= *max_overrun_drops;
+                    if !ok {
+                        all_pass = false;
+                    }
+                    requirements.push(RequirementVerdict {
+                        id: id.clone(),
+                        status: if ok { Verdict::Pass } else { Verdict::Fail },
+                        measured: format!("overrun_drops={drops}"),
+                        limit: format!("overrun_drops <= {max_overrun_drops}"),
+                        failure: (!ok).then(|| Failure {
+                            state: format!("{}.{pipeline}.overrunDrops", self.spec.system),
+                            at_s: self.spec.duration_s,
+                        }),
+                    });
+                }
             }
         }
 
@@ -1465,7 +1609,15 @@ impl Sim {
             states: self.obs.states.len(),
             streams,
             clocks,
+            cross_domain,
             ports,
+            management,
+            mipi_channels,
+            pipelines,
+            startup,
+            services,
+            multicast_replicated: self.multicast_replicated,
+            multicast_dropped: self.multicast_dropped,
             requirements,
             status: if all_pass {
                 Verdict::Pass

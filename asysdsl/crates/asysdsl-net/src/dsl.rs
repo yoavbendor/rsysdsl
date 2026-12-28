@@ -1,9 +1,10 @@
 //! Compact text parser for `.net.msysml` network definitions (plus JSON `NetSpec` passthrough).
 
 use crate::spec::{
-    Allow, BridgeKind, BridgeSpec, ForwardingMode, IpVersion, LinkSpec, LoopProtection, NetSpec,
-    NodeKind, NodeSpec, PortSpec, RequirementSpec, ShaperSpec, StreamSpec, TcamAction, TcamRule,
-    TraceLevel, TxPattern,
+    Allow, BridgeKind, BridgeSpec, ForwardingMode, GptpDomainSpec, IpVersion, LinkSpec,
+    LoopProtection, MipiChannelSpec, NetSpec, NodeKind, NodeSpec, PipelineSpec, PortSpec,
+    RequirementSpec, ShaperSpec, SomeIpServiceSpec, StreamSpec, TcamAction, TcamRule, TraceLevel,
+    TxPattern,
 };
 
 /// Parse either a JSON `NetSpec` (when input starts with `{`) or a declarative `net Name { ... }` file.
@@ -86,11 +87,187 @@ pub fn parse_network(text: &str) -> Result<NetSpec, String> {
                 continue;
             }
             "req" => spec.requirements.push(parse_req_line(&toks, *ln)?),
+            "sync_domain" => spec.gptp_domains.push(parse_sync_domain_line(&toks, *ln)?),
+            "mipi" => spec.mipi_channels.push(parse_mipi_line(&toks, *ln)?),
+            "pipeline" => spec.pipelines.push(parse_pipeline_line(&toks, *ln)?),
+            "service" => spec.services.push(parse_service_line(&toks, *ln)?),
             other => return Err(format!("line {ln}: unknown network keyword `{other}`")),
         }
         i += 1;
     }
     Ok(spec)
+}
+
+fn parse_sync_domain_line(toks: &[String], ln: usize) -> Result<GptpDomainSpec, String> {
+    let mut dom = GptpDomainSpec {
+        name: toks
+            .get(1)
+            .cloned()
+            .ok_or_else(|| format!("line {ln}: sync_domain needs name"))?,
+        ..GptpDomainSpec::default()
+    };
+    let mut k = 2;
+    while k < toks.len() {
+        match toks[k].as_str() {
+            "domain" => {
+                dom.domain_number = parse_num(toks, k + 1, ln)? as u8;
+                k += 2;
+            }
+            "gm" => {
+                dom.grandmaster = toks.get(k + 1).cloned();
+                k += 2;
+            }
+            "log_sync" => {
+                dom.log_sync_interval = parse_num(toks, k + 1, ln)? as i32;
+                k += 2;
+            }
+            _ => k += 1,
+        }
+    }
+    Ok(dom)
+}
+
+fn parse_mipi_line(toks: &[String], ln: usize) -> Result<MipiChannelSpec, String> {
+    let name = toks
+        .get(1)
+        .cloned()
+        .ok_or_else(|| format!("line {ln}: mipi needs name"))?;
+    let (mut camera, mut ecu, mut port) = (String::new(), String::new(), "csi0".to_string());
+    let (mut fps, mut transfer_s, mut fifo_depth) = (30.0, 0.026_666_667, 4usize);
+    let mut k = 2;
+    while k < toks.len() {
+        match toks[k].as_str() {
+            "from" => {
+                camera = toks.get(k + 1).cloned().unwrap_or_default();
+                k += 2;
+            }
+            "to" => {
+                let dst = toks.get(k + 1).cloned().unwrap_or_default();
+                if let Some((e, p)) = dst.split_once('.') {
+                    ecu = e.into();
+                    port = p.into();
+                } else {
+                    ecu = dst;
+                }
+                k += 2;
+            }
+            "fps" => {
+                fps = parse_num(toks, k + 1, ln)?;
+                k += 2;
+            }
+            "transfer" => {
+                transfer_s = parse_time(toks, k + 1, ln)?;
+                k += 2;
+            }
+            "fifo" => {
+                fifo_depth = parse_num(toks, k + 1, ln)? as usize;
+                k += 2;
+            }
+            _ => k += 1,
+        }
+    }
+    Ok(MipiChannelSpec {
+        name,
+        camera,
+        ecu,
+        port,
+        fps,
+        frame_bytes: 2_073_600,
+        transfer_s,
+        fifo_depth,
+    })
+}
+
+fn parse_pipeline_line(toks: &[String], ln: usize) -> Result<PipelineSpec, String> {
+    let name = toks
+        .get(1)
+        .cloned()
+        .ok_or_else(|| format!("line {ln}: pipeline needs name"))?;
+    let (mut ecu, mut emit_stream) = (String::new(), None);
+    let mut trigger_inputs = Vec::new();
+    let (mut processing_s, mut max_in_flight) = (0.002, 2usize);
+    let mut k = 2;
+    while k < toks.len() {
+        match toks[k].as_str() {
+            "on" => {
+                ecu = toks.get(k + 1).cloned().unwrap_or_default();
+                k += 2;
+            }
+            "in" => {
+                if let Some(v) = toks.get(k + 1) {
+                    trigger_inputs.extend(v.split(',').map(String::from));
+                }
+                k += 2;
+            }
+            "emit" => {
+                emit_stream = toks.get(k + 1).cloned();
+                k += 2;
+            }
+            "proc" => {
+                processing_s = parse_time(toks, k + 1, ln)?;
+                k += 2;
+            }
+            "inflight" => {
+                max_in_flight = parse_num(toks, k + 1, ln)? as usize;
+                k += 2;
+            }
+            _ => k += 1,
+        }
+    }
+    Ok(PipelineSpec {
+        name,
+        ecu,
+        trigger_inputs,
+        emit_stream,
+        processing_s,
+        max_in_flight,
+    })
+}
+
+fn parse_service_line(toks: &[String], ln: usize) -> Result<SomeIpServiceSpec, String> {
+    let name = toks
+        .get(1)
+        .cloned()
+        .ok_or_else(|| format!("line {ln}: service needs name"))?;
+    let (mut service_id, mut provider) = (1u16, String::new());
+    let mut subscribers = Vec::new();
+    let (mut offer_at_s, mut find_at_s) = (0.0, 0.0);
+    let mut k = 2;
+    while k < toks.len() {
+        match toks[k].as_str() {
+            "id" => {
+                service_id = parse_num(toks, k + 1, ln)? as u16;
+                k += 2;
+            }
+            "provider" => {
+                provider = toks.get(k + 1).cloned().unwrap_or_default();
+                k += 2;
+            }
+            "subs" => {
+                if let Some(v) = toks.get(k + 1) {
+                    subscribers.extend(v.split(',').map(String::from));
+                }
+                k += 2;
+            }
+            "offer_at" => {
+                offer_at_s = parse_time(toks, k + 1, ln)?;
+                k += 2;
+            }
+            "find_at" => {
+                find_at_s = parse_time(toks, k + 1, ln)?;
+                k += 2;
+            }
+            _ => k += 1,
+        }
+    }
+    Ok(SomeIpServiceSpec {
+        name,
+        service_id,
+        provider,
+        subscribers,
+        offer_at_s,
+        find_at_s,
+    })
 }
 
 fn split_tokens(line: &str) -> Vec<String> {
@@ -456,6 +633,10 @@ fn parse_link_line(toks: &[String], ln: usize) -> Result<LinkSpec, String> {
         delay_ab_s: delay,
         delay_ba_s: delay,
         bit_error_rate: 0.0,
+        connected_at_s: 0.0,
+        disconnected_at_s: None,
+        reconnected_at_s: None,
+        link_up_time_s: 0.0,
         allow,
     })
 }

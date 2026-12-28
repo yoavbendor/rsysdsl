@@ -83,6 +83,10 @@ fn all_9_checks_fire_and_allow_suppresses_error() {
         delay_ab_s: 25e-9,
         delay_ba_s: 25e-9,
         bit_error_rate: 0.0,
+        connected_at_s: 0.0,
+        disconnected_at_s: None,
+        reconnected_at_s: None,
+        link_up_time_s: 0.0,
         allow: vec![],
     });
     // 2 & 3) mac_clash + ip_clash
@@ -119,6 +123,10 @@ fn all_9_checks_fire_and_allow_suppresses_error() {
         delay_ab_s: 20e-9,
         delay_ba_s: 20e-9,
         bit_error_rate: 0.0,
+        connected_at_s: 0.0,
+        disconnected_at_s: None,
+        reconnected_at_s: None,
+        link_up_time_s: 0.0,
         allow: vec![],
     });
     spec.links.push(LinkSpec {
@@ -130,6 +138,10 @@ fn all_9_checks_fire_and_allow_suppresses_error() {
         delay_ab_s: 20e-9,
         delay_ba_s: 20e-9,
         bit_error_rate: 0.0,
+        connected_at_s: 0.0,
+        disconnected_at_s: None,
+        reconnected_at_s: None,
+        link_up_time_s: 0.0,
         allow: vec![],
     });
     // 5) vlan_mismatch

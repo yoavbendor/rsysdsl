@@ -4,7 +4,9 @@
 
 pub mod check;
 pub mod dsl;
+pub mod golden_compat;
 pub mod observe;
+pub mod pcapng;
 pub mod sim;
 pub mod spec;
 pub mod sysml;
@@ -13,10 +15,13 @@ pub mod wasm;
 
 pub use check::{check_all, check_config, BurstReport, Finding, QueueBound, CHECKS};
 pub use dsl::parse_network;
+pub use golden_compat::load_sysml_net_spec_json;
 pub use observe::{ChangeRecord, EventRecord, Observer, StateKind, StateMeta};
+pub use pcapng::{glob_match, write_pcapng_bytes};
 pub use sim::{
-    fragment_sizes, simulate, ClockSummary, Failure, PortPdelaySummary, PortSummary, QueueSummary,
-    RequirementVerdict, RunSummary, StreamSummary,
+    fragment_sizes, simulate, ClockSummary, CrossDomainSummary, Failure, ManagementSummary,
+    ManagementTaskSummary, MipiChannelSummary, PipelineSummary, PortPdelaySummary, PortSummary,
+    QueueSummary, RequirementVerdict, RunSummary, ServiceSummary, StartupSummary, StreamSummary,
 };
 pub use spec::*;
 pub use sysml::emit_net_sysml;

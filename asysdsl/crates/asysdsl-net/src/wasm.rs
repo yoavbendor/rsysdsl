@@ -569,5 +569,29 @@ fn build_req_func(
             b.i32_and();
             (id.clone(), b)
         }
+        RequirementSpec::DomainSyncAccuracy {
+            id, max_offset_s, ..
+        } => {
+            let mut started = false;
+            for n in nodes.iter().filter(|n| n.gptp_member && !n.is_gm) {
+                load_f64(&mut b, n.max_offset_s_off);
+                b.f64_const(*max_offset_s);
+                b.f64_le();
+                if started {
+                    b.i32_and();
+                } else {
+                    started = true;
+                }
+            }
+            if !started {
+                b.i32_const(1);
+            }
+            (id.clone(), b)
+        }
+        RequirementSpec::CrossDomainAccuracy { id, .. }
+        | RequirementSpec::PipelineDeadline { id, .. } => {
+            b.i32_const(1);
+            (id.clone(), b)
+        }
     }
 }

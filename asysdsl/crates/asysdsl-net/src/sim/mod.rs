@@ -1,6 +1,11 @@
 //! Deterministic integer-nanosecond discrete-event network simulator for `asysdsl-net`.
 
+pub(crate) mod domains;
 mod engine;
+pub(crate) mod lifecycle;
+pub(crate) mod mcast;
+pub(crate) mod mcu;
+pub(crate) mod pipeline;
 
 use crate::spec::{ClockSpec, IpVersion, ServoSettings, ServoState, TraceLevel};
 use serde::Serialize;
@@ -276,6 +281,82 @@ pub struct PortSummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct CrossDomainSummary {
+    pub node: String,
+    pub from: String,
+    pub to: String,
+    pub samples: u64,
+    pub max_abs_error_after_settle_s: f64,
+    pub last_error_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagementTaskSummary {
+    pub kind: String,
+    pub done: u64,
+    pub dropped: u64,
+    pub cpu_s: f64,
+    pub wait_mean_s: f64,
+    pub wait_max_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagementSummary {
+    pub path: String,
+    pub node: String,
+    pub utilization: f64,
+    pub expected_load: f64,
+    pub max_queue: usize,
+    pub dropped: u64,
+    pub sync_residence_max_s: f64,
+    pub pdelay_turnaround_max_s: f64,
+    pub reboots: u32,
+    pub down_s: f64,
+    pub tasks: Vec<ManagementTaskSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MipiChannelSummary {
+    pub name: String,
+    pub camera: String,
+    pub ecu: String,
+    pub port: String,
+    pub frames_sent: u64,
+    pub frames_received: u64,
+    pub fifo_drops: u64,
+    pub mean_transfer_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PipelineSummary {
+    pub name: String,
+    pub ecu: String,
+    pub triggered: u64,
+    pub emitted: u64,
+    pub overrun_drops: u64,
+    pub mean_processing_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StartupSummary {
+    pub node: String,
+    pub power_on_s: f64,
+    pub ready_at_s: f64,
+    pub early_drops: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceSummary {
+    pub name: String,
+    pub service_id: u16,
+    pub provider: String,
+    pub subscribers: usize,
+    pub offers_sent: u64,
+    pub subscriptions_active: usize,
+    pub discovery_latency_s: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Failure {
     pub state: String,
     pub at_s: f64,
@@ -302,8 +383,28 @@ pub struct RunSummary {
     pub states: usize,
     pub streams: Vec<StreamSummary>,
     pub clocks: Vec<ClockSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cross_domain: Vec<CrossDomainSummary>,
     pub ports: Vec<PortSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub management: Vec<ManagementSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mipi_channels: Vec<MipiChannelSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipelines: Vec<PipelineSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub startup: Vec<StartupSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceSummary>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub multicast_replicated: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub multicast_dropped: u64,
     pub requirements: Vec<RequirementVerdict>,
     pub status: Verdict,
     pub warnings: Vec<String>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
