@@ -1,7 +1,5 @@
 //! 3-way differential expression oracle, parser/rollback fuzzing, and determinism proofs.
 
-use std::process::Command;
-
 use sysml_analyze::expr_eval::Evaluator;
 use sysml_micro::{validate_wasm_bytes, MicroSession};
 
@@ -114,42 +112,17 @@ fn three_way_differential_expr_oracle_60_trees() {
         );
     }
 
-    // 3. Validate & execute in Node.js V8 WebAssembly
-    let dir = tempfile::tempdir().expect("tempdir");
-    let wasm_path = dir.path().join("diff.wasm");
-    let exp_path = dir.path().join("expected.json");
-    std::fs::write(&wasm_path, &compiled.bytes).expect("write wasm");
-    std::fs::write(&exp_path, serde_json::to_string(&expected).unwrap()).expect("write expected");
-
-    let js = r#"
-const fs = require('fs');
-const assert = require('assert');
-(async () => {
-  const bytes = fs.readFileSync(process.argv[1]);
-  assert.strictEqual(WebAssembly.validate(bytes), true, 'WebAssembly.validate failed');
-  const expected = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  const { instance } = await WebAssembly.instantiate(bytes);
-  const ex = instance.exports;
-  for (const [name, refVal] of expected) {
-    const got = ex['calc_' + name](3.5, 2.25, -1.5);
-    assert.ok(Math.abs(got - refVal) < 1e-9, `${name}: wasm=${got} ref=${refVal}`);
-  }
-  console.log('DIFF_ORACLE_OK count=' + expected.length);
-})();
-"#;
-    let out = Command::new("/opt/nvm/current/bin/node")
-        .arg("-e")
-        .arg(js)
-        .arg(&wasm_path)
-        .arg(&exp_path)
-        .output()
-        .expect("run node");
-    assert!(
-        out.status.success(),
-        "node failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // 3. Validate & execute in pure-Rust wasmi WebAssembly runtime (fuel-metered & deterministic)
+    let mut vm = sysml_micro::WasmRunner::new(&compiled.bytes, 5_000_000).expect("wasmi init");
+    for (name, ref_val) in &expected {
+        let got = vm
+            .call_f64_n(&format!("calc_{name}"), &[3.5, 2.25, -1.5])
+            .expect("call calc");
+        assert!(
+            (got - ref_val).abs() < 1e-9,
+            "{name}: wasmi={got} != ref={ref_val}"
+        );
+    }
 }
 
 #[test]

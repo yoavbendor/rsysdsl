@@ -1,8 +1,6 @@
-//! Executes a `.msysml`-compiled raw WebAssembly 1.0 module inside Node.js V8.
+//! Executes `.msysml`-compiled raw WebAssembly 1.0 modules directly in-process via `wasmi`.
 //! Verifies init_defaults, calc_* accuracy, guarded state transitions + action mutations,
 //! and 5,000-step RK4 ODE integration with live requirement monitoring.
-
-use std::process::Command;
 
 use sysml_micro::MicroSession;
 
@@ -68,88 +66,75 @@ fn compiled_wasm_runs_calcs_states_actions_and_rk4_in_v8() {
     assert_eq!(&compiled.bytes[..4], b"\0asm");
     assert_eq!(&compiled.bytes[4..8], &[1, 0, 0, 0]);
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let wasm_path = dir.path().join("model.wasm");
-    let layout_path = dir.path().join("layout.json");
-    std::fs::write(&wasm_path, &compiled.bytes).expect("write wasm");
-    std::fs::write(
-        &layout_path,
-        serde_json::to_string(&compiled.layout).unwrap(),
-    )
-    .expect("write layout");
+    let mut vm = sysml_micro::WasmRunner::new(&compiled.bytes, 50_000_000).expect("wasmi init");
+    vm.call_void("init_defaults").unwrap();
+    let temp_off = compiled.layout.attrs["Heater::temp"];
+    let power_off = compiled.layout.attrs["Heater::power"];
+    let hv_off = compiled.layout.attrs["Heater::hv_on"];
+    let closed_off = compiled.layout.attrs["Heater::door_closed"];
+    let open_off = compiled.layout.attrs["Heater::door_open"];
+    let state_off = compiled.layout.states["Mode"];
 
-    let js = r#"
-const fs = require('fs');
-const assert = require('assert');
-(async () => {
-  const bytes = fs.readFileSync(process.argv[1]);
-  const layout = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  const { instance } = await WebAssembly.instantiate(bytes);
-  const ex = instance.exports;
-  const f64 = new Float64Array(ex.memory.buffer);
-  const i32 = new Int32Array(ex.memory.buffer);
-
-  ex.init_defaults();
-  const tempOff = layout.attrs['Heater::temp'] / 8;
-  const powerOff = layout.attrs['Heater::power'] / 8;
-  const hvOff = layout.attrs['Heater::hv_on'] / 8;
-  const closedOff = layout.attrs['Heater::door_closed'] / 8;
-  const openOff = layout.attrs['Heater::door_open'] / 8;
-  const stateOff = layout.states['Mode'] / 4;
-
-  // 1. Defaults & calc accuracy
-  assert.strictEqual(f64[tempOff], 300.0);
-  assert.strictEqual(i32[stateOff], layout.state_modes.Mode.Standby);
-  assert.ok(Math.abs(ex.calc_double_power(450.0) - 900.0) < 1e-9);
-  assert.ok(Math.abs(ex.calc_warming(300.0, 500.0, 100.0) - 3.63) < 1e-9);
-
-  // 2. Guarded state transitions + action mutations
-  f64[closedOff] = 0.0;
-  assert.strictEqual(ex.step_state_Mode(layout.events.StartCmd), layout.state_modes.Mode.Standby);
-  assert.strictEqual(f64[hvOff], 0.0);
-
-  f64[closedOff] = 1.0;
-  assert.strictEqual(ex.step_state_Mode(layout.events.StartCmd), layout.state_modes.Mode.Heating);
-  assert.strictEqual(f64[hvOff], 1.0);
-
-  f64[openOff] = 1.0;
-  assert.strictEqual(ex.step_state_Mode(layout.events.DoorEvent), layout.state_modes.Mode.Cutoff);
-  assert.strictEqual(f64[hvOff], 0.0);
-
-  // 3. 5000-step RK4 ODE integration (steady state = 293.15 + 500/20 = 318.15 K <= 330 K -> PASS)
-  ex.init_defaults();
-  const passOk = ex.run_steps(5000, 0.01);
-  assert.strictEqual(passOk, 1, 'safe thermal trajectory should pass all 5000 steps');
-  assert.ok(Math.abs(f64[tempOff] - 318.15) < 1e-3, 'expected ~318.15 K, got ' + f64[tempOff]);
-
-  // 4. Fault trajectory (power = 900 W -> steady state 338.15 K > 330 K -> FAIL)
-  ex.init_defaults();
-  f64[powerOff] = 900.0;
-  const faultOk = ex.run_steps(5000, 0.01);
-  assert.strictEqual(faultOk, 0, 'overheating trajectory must violate MaxTemp');
-  assert.ok(f64[tempOff] > 330.0);
-  console.log('WASM_EXEC_OK bytes=' + bytes.length + ' temp_safe=' + f64[tempOff].toFixed(2));
-})().catch(e => { console.error(e); process.exit(1); });
-"#;
-
-    let out = Command::new("/opt/nvm/current/bin/node")
-        .arg("-e")
-        .arg(js)
-        .arg(&wasm_path)
-        .arg(&layout_path)
-        .output()
-        .expect("run node");
-    assert!(
-        out.status.success(),
-        "node failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+    // 1. Defaults & calc accuracy
+    assert_eq!(vm.read_f64(temp_off).unwrap(), 300.0);
+    assert_eq!(
+        vm.read_i32(state_off).unwrap(),
+        compiled.layout.state_modes["Mode"]["Standby"]
     );
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!((vm.call_f64_n("calc_double_power", &[450.0]).unwrap() - 900.0).abs() < 1e-9);
     assert!(
-        stdout.contains("WASM_EXEC_OK"),
-        "unexpected stdout: {stdout}"
+        (vm.call_f64_n("calc_warming", &[300.0, 500.0, 100.0])
+            .unwrap()
+            - 3.63)
+            .abs()
+            < 1e-9
     );
+
+    // 2. Guarded state transitions + action mutations
+    vm.write_f64(closed_off, 0.0).unwrap();
+    assert_eq!(
+        vm.call_i32_i32("step_state_Mode", compiled.layout.events["StartCmd"])
+            .unwrap(),
+        compiled.layout.state_modes["Mode"]["Standby"]
+    );
+    assert_eq!(vm.read_f64(hv_off).unwrap(), 0.0);
+
+    vm.write_f64(closed_off, 1.0).unwrap();
+    assert_eq!(
+        vm.call_i32_i32("step_state_Mode", compiled.layout.events["StartCmd"])
+            .unwrap(),
+        compiled.layout.state_modes["Mode"]["Heating"]
+    );
+    assert_eq!(vm.read_f64(hv_off).unwrap(), 1.0);
+
+    vm.write_f64(open_off, 1.0).unwrap();
+    assert_eq!(
+        vm.call_i32_i32("step_state_Mode", compiled.layout.events["DoorEvent"])
+            .unwrap(),
+        compiled.layout.state_modes["Mode"]["Cutoff"]
+    );
+    assert_eq!(vm.read_f64(hv_off).unwrap(), 0.0);
+
+    // 3. 5000-step RK4 ODE integration (steady state = 293.15 + 500/20 = 318.15 K <= 330 K -> PASS)
+    vm.call_void("init_defaults").unwrap();
+    for _ in 0..5000 {
+        vm.call_f64_void("rk4_step", 0.01).unwrap();
+    }
+    assert_eq!(vm.call_i32("check_all_reqs").unwrap(), 1);
+    let safe_t = vm.read_f64(temp_off).unwrap();
+    assert!(
+        (safe_t - 318.15).abs() < 1e-3,
+        "expected ~318.15 K, got {safe_t}"
+    );
+
+    // 4. Fault trajectory (power = 900 W -> steady state 338.15 K > 330 K -> FAIL)
+    vm.call_void("init_defaults").unwrap();
+    vm.write_f64(power_off, 900.0).unwrap();
+    for _ in 0..5000 {
+        vm.call_f64_void("rk4_step", 0.01).unwrap();
+    }
+    assert_eq!(vm.call_i32("check_all_reqs").unwrap(), 0);
+    assert!(vm.read_f64(temp_off).unwrap() > 330.0);
 }
 
 #[test]
@@ -174,49 +159,18 @@ pkg Osc {
     let compiled = session.emit_wasm();
     sysml_micro::validate_wasm_bytes(&compiled.bytes).expect("valid wasm");
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let wasm_path = dir.path().join("osc.wasm");
-    let layout_path = dir.path().join("osc.json");
-    std::fs::write(&wasm_path, &compiled.bytes).unwrap();
-    std::fs::write(
-        &layout_path,
-        serde_json::to_string(&compiled.layout).unwrap(),
-    )
-    .unwrap();
-
-    let js = r#"
-const fs = require('fs');
-const assert = require('assert');
-(async () => {
-  const bytes = fs.readFileSync(process.argv[1]);
-  assert.strictEqual(WebAssembly.validate(bytes), true);
-  const layout = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  const { instance } = await WebAssembly.instantiate(bytes);
-  const ex = instance.exports;
-  const f64 = new Float64Array(ex.memory.buffer);
-  ex.init_defaults();
-  const xOff = layout.attrs['State::x'] / 8;
-  const vOff = layout.attrs['State::v'] / 8;
-  const dt = (2 * Math.PI) / 1000;
-  for (let i = 0; i < 1000; i++) ex.rk4_step(dt);
-  assert.ok(Math.abs(f64[xOff] - 1.0) < 1e-7, 'x(2pi)=' + f64[xOff]);
-  assert.ok(Math.abs(f64[vOff]) < 1e-7, 'v(2pi)=' + f64[vOff]);
-  console.log('COUPLED_RK4_OK x=' + f64[xOff] + ' v=' + f64[vOff]);
-})().catch(e => { console.error(e); process.exit(1); });
-"#;
-    let out = Command::new("/opt/nvm/current/bin/node")
-        .arg("-e")
-        .arg(js)
-        .arg(&wasm_path)
-        .arg(&layout_path)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let mut vm = sysml_micro::WasmRunner::new(&compiled.bytes, 10_000_000).expect("wasmi init");
+    vm.call_void("init_defaults").unwrap();
+    let x_off = compiled.layout.attrs["State::x"];
+    let v_off = compiled.layout.attrs["State::v"];
+    let dt = std::f64::consts::TAU / 1000.0;
+    for _ in 0..1000 {
+        vm.call_f64_void("rk4_step", dt).unwrap();
+    }
+    let x = vm.read_f64(x_off).unwrap();
+    let v = vm.read_f64(v_off).unwrap();
+    assert!((x - 1.0).abs() < 1e-7, "x(2pi)={x}");
+    assert!(v.abs() < 1e-7, "v(2pi)={v}");
 }
 
 #[test]
@@ -267,47 +221,13 @@ pkg Dual {
         compiled.layout.instances["DualHeater::right::temp"]
     );
 
-    let dir = tempfile::tempdir().expect("tempdir");
-    let wasm_path = dir.path().join("dual.wasm");
-    let layout_path = dir.path().join("dual.json");
-    std::fs::write(&wasm_path, &compiled.bytes).unwrap();
-    std::fs::write(
-        &layout_path,
-        serde_json::to_string(&compiled.layout).unwrap(),
-    )
-    .unwrap();
-
-    let js = r#"
-const fs = require('fs');
-const assert = require('assert');
-(async () => {
-  const bytes = fs.readFileSync(process.argv[1]);
-  assert.strictEqual(WebAssembly.validate(bytes), true);
-  const layout = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  const { instance } = await WebAssembly.instantiate(bytes);
-  const ex = instance.exports;
-  const f64 = new Float64Array(ex.memory.buffer);
-  ex.init_defaults();
-  assert.strictEqual(ex.calc_with_local(2, 3), 23); // (2+3)^2 - 2
-  assert.strictEqual(ex.req_LeftMaxTemp(), 1);
-  assert.strictEqual(ex.req_RightMaxTemp(), 1);
-  f64[layout.instances['DualHeater::left::temp'] / 8] = 350.0;
-  assert.strictEqual(ex.req_LeftMaxTemp(), 0, 'left should fail');
-  assert.strictEqual(ex.req_RightMaxTemp(), 1, 'right must remain independent');
-  console.log('MULTI_INST_OK');
-})().catch(e => { console.error(e); process.exit(1); });
-"#;
-    let out = Command::new("/opt/nvm/current/bin/node")
-        .arg("-e")
-        .arg(js)
-        .arg(&wasm_path)
-        .arg(&layout_path)
-        .output()
+    let mut vm = sysml_micro::WasmRunner::new(&compiled.bytes, 1_000_000).expect("wasmi init");
+    vm.call_void("init_defaults").unwrap();
+    assert_eq!(vm.call_f64_n("calc_with_local", &[2.0, 3.0]).unwrap(), 23.0);
+    assert_eq!(vm.call_i32("req_LeftMaxTemp").unwrap(), 1);
+    assert_eq!(vm.call_i32("req_RightMaxTemp").unwrap(), 1);
+    vm.write_f64(compiled.layout.instances["DualHeater::left::temp"], 350.0)
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(vm.call_i32("req_LeftMaxTemp").unwrap(), 0);
+    assert_eq!(vm.call_i32("req_RightMaxTemp").unwrap(), 1);
 }

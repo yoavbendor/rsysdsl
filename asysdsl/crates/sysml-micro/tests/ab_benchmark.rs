@@ -361,7 +361,12 @@ const { performance } = require('perf_hooks');
   console.log(JSON.stringify({ ok, inst_ms: t1 - t0, run_ms: t3 - t2, bytes: bytes.length }));
 })();
 "#;
-    let node_out = Command::new("/opt/nvm/current/bin/node")
+    let node_bin = if Command::new("node").arg("--version").output().is_ok() {
+        "node"
+    } else {
+        "/opt/nvm/current/bin/node"
+    };
+    let node_out = Command::new(node_bin)
         .arg("-e")
         .arg(node_js)
         .arg(&wasm_path)
