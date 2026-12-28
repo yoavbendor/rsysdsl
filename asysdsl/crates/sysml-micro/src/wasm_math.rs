@@ -67,6 +67,11 @@ impl MathFn {
     }
 }
 
+/// Whether a function of the language has this name.
+pub fn is_function(name: &str) -> bool {
+    (1..=3).any(|arity| is_builtin_math(name, arity))
+}
+
 /// True when `name` with `arity` arguments is a built-in pure-WASM math function
 /// (either a native WebAssembly 1.0 MVP opcode or a `MathLib` helper).
 pub fn is_builtin_math(name: &str, arity: usize) -> bool {

@@ -14,10 +14,13 @@ use sysml_lift::generate_rust_dsl;
 
 use crate::ast::ScriptItem;
 use crate::check::check_program;
+use crate::check_names::check_names;
 use crate::diag::{MicroDiagnostic, MicroReport, MicroTimings};
+use crate::late_errors::{in_terms_of_the_source, FILE};
 use crate::lower::MicroProgram;
 use crate::parser::parse_script;
-use crate::wasm_jit::{compile_model_to_wasm, CompiledWasm};
+use crate::sysml_text::in_sysml;
+use crate::wasm_jit::{compile_program, CompiledWasm};
 
 /// Stateful in-memory modeling session backing the `.msysml` Micro-DSL.
 #[derive(Debug, Clone, Default)]
@@ -81,7 +84,8 @@ impl MicroSession {
 
         let t1 = Instant::now();
         let mut next = self.program.clone();
-        let mut diags = next.apply_script(&script);
+        let mut diags = check_names(&script);
+        diags.extend(next.apply_script(&script));
         let model = next.build_model();
         let lower_us = t1.elapsed().as_micros() as u64;
 
@@ -89,20 +93,31 @@ impl MicroSession {
         diags.extend(check_program(&model, &next.meta));
         let check_us = t2.elapsed().as_micros() as u64;
 
+        if !diags.iter().any(|d| d.severity == Severity::Error) {
+            diags.extend(simulation_problems(&model, &next));
+        }
+
         let t3 = Instant::now();
-        run_lint_and_gaps(&model, &mut diags);
+        let spelled = in_sysml(model.clone());
+        run_lint_and_gaps(&spelled, &mut diags);
         let lint_us = t3.elapsed().as_micros() as u64;
         let has_static_errors = diags.iter().any(|d| d.severity == Severity::Error);
         let (stdlib_audit_us, product_count) = if audit_stdlib && !has_static_errors {
-            run_stdlib_audit(&model, &mut diags)
+            run_stdlib_audit(&spelled, &mut diags)
         } else {
             (0, 0)
         };
         let has_errors = diags.iter().any(|d| d.severity == Severity::Error);
         if !has_errors {
             self.program = next;
-            self.cached_model = Some(model.with_checks());
+            self.cached_model = Some(model.clone().with_checks());
         }
+        if diags.iter().any(|d| d.element == FILE) {
+            let generated = emit_model(&spelled);
+            let late = diags.iter_mut().filter(|d| d.element == FILE);
+            late.for_each(|d| in_terms_of_the_source(d, &generated));
+        }
+        diags.iter_mut().for_each(|d| script.source.locate(d));
         let total_us = t0.elapsed().as_micros() as u64;
         let timings = MicroTimings {
             parse_us,
@@ -123,52 +138,62 @@ impl MicroSession {
             .unwrap_or_else(|| self.program.build_model())
     }
 
+    /// The model as SysML writes it, with `target.temp` and `RealFunctions::sqrt` in its formulas.
+    pub fn sysml_model(&self) -> Model {
+        in_sysml(self.model())
+    }
+
     /// Emit deterministic OMG SysML v2 textual notation from the committed model.
     pub fn emit_sysml(&self) -> String {
-        emit_model(&self.model())
+        emit_model(&self.sysml_model())
     }
 
     /// Emit deterministic `#[sysml::*]` Rust DSL source via `sysml-lift` codegen.
     pub fn emit_rust(&self) -> String {
-        generate_rust_dsl(&self.model(), &sysml_lift::CodegenOptions::default())
+        generate_rust_dsl(&self.sysml_model(), &sysml_lift::CodegenOptions::default())
     }
 
     /// Compile the committed model's behavior directly to WebAssembly 1.0 bytes in < 1 ms.
     pub fn emit_wasm(&self) -> CompiledWasm {
-        compile_model_to_wasm(&self.model())
+        compile_program(&self.model(), &self.program.meta)
     }
 }
 
+/// What the program that is made of `model` cannot compute.
+fn simulation_problems(model: &Model, program: &MicroProgram) -> Vec<MicroDiagnostic> {
+    let layout = compile_program(model, &program.meta).layout;
+    let cycles = layout.cycles.into_iter().map(|c| {
+        let fix = "give one of the values as a number";
+        MicroDiagnostic::error("value_cycle", c.element, c.problem, fix)
+    });
+    let problems = layout.problems.into_iter().map(|p| {
+        let problem = format!("not simulated: {}", p.problem);
+        let fix = "`asysdsl run` cannot compute with it; the model itself can be right";
+        MicroDiagnostic::warning("not_simulated", p.element, problem, fix)
+    });
+    cycles.chain(problems).collect()
+}
+
 fn run_lint_and_gaps(model: &Model, diags: &mut Vec<MicroDiagnostic>) {
-    let lint_report = lint_model("micro", model);
+    let lint_report = lint_model(FILE, model);
     for p in lint_problems(&lint_report, &[]) {
-        diags.push(MicroDiagnostic::warning("lint", "micro", p.what, p.fix));
+        diags.push(MicroDiagnostic::warning("lint", FILE, p.what, p.fix));
     }
     for p in gap_problems(model) {
-        diags.push(MicroDiagnostic::error(
-            "gap_no_reason",
-            "micro",
-            p.what,
-            p.fix,
-        ));
+        diags.push(MicroDiagnostic::error("gap_no_reason", FILE, p.what, p.fix));
     }
 }
 
 fn run_stdlib_audit(model: &Model, diags: &mut Vec<MicroDiagnostic>) -> (u64, usize) {
     let t4 = Instant::now();
-    for p in audit_problems("micro", model, &[]) {
-        diags.push(MicroDiagnostic::error("audit", "micro", p.what, p.fix));
+    for p in audit_problems(FILE, model, &[]) {
+        diags.push(MicroDiagnostic::error("audit", FILE, p.what, p.fix));
     }
     let matrix = sysml_analyze::product_matrix(model);
     let product_count = matrix.products.len();
     if product_count > 0 {
         for p in product_problems(model, &[]) {
-            diags.push(MicroDiagnostic::error(
-                "product_audit",
-                "micro",
-                p.what,
-                p.fix,
-            ));
+            diags.push(MicroDiagnostic::error("product_audit", FILE, p.what, p.fix));
         }
     }
     (t4.elapsed().as_micros() as u64, product_count)

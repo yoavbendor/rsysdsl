@@ -11,6 +11,9 @@ pub struct MicroDiagnostic {
     pub element: String,
     pub problem: String,
     pub fix: String,
+    /// The line in the `.msysml` text that was checked, counted from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
 }
 
 impl MicroDiagnostic {
@@ -26,6 +29,7 @@ impl MicroDiagnostic {
             element: element.into(),
             problem: problem.into(),
             fix: fix.into(),
+            line: None,
         }
     }
 
@@ -41,6 +45,7 @@ impl MicroDiagnostic {
             element: element.into(),
             problem: problem.into(),
             fix: fix.into(),
+            line: None,
         }
     }
 }

@@ -4,7 +4,7 @@ use sysml_ir::product_line::PlRole;
 
 use crate::ast::{MicroScript, PkgItem, PkgMode, PkgStmt, RemovePatch, ScriptItem, SetAttrPatch};
 use crate::diag::MicroDiagnostic;
-use crate::lexer::{tokenize, Tok};
+use crate::lexer::{tokenize, Tok, Token};
 use crate::parse_behavior::{
     parse_action_decl, parse_calc_decl, parse_logic_clause, parse_req_decl, parse_state_decl,
 };
@@ -16,14 +16,12 @@ use crate::parse_util::{parse_attr_value, parse_opt_unit, Cursor};
 
 /// Parse a `.msysml` source string into a [`MicroScript`], returning structured diagnostics on error.
 pub(crate) fn parse_script(input: &str) -> Result<MicroScript, Vec<MicroDiagnostic>> {
-    let tokens = tokenize(input).map_err(|(line, msg)| {
-        vec![MicroDiagnostic::error(
-            "parse_error",
-            format!("line {line}"),
-            msg,
-            "fix the lexer error in the `.msysml` source",
-        )]
-    })?;
+    let fix = "fix the lexer error in the `.msysml` source";
+    let tokens = tokenize(input).map_err(|e| vec![parse_error(e, fix)])?;
+    let bad_numbers: Vec<_> = tokens.iter().filter_map(bad_number).collect();
+    if !bad_numbers.is_empty() {
+        return Err(bad_numbers);
+    }
     let mut c = Cursor::new(tokens);
     let mut script = MicroScript::default();
     while !c.at_eof() {
@@ -32,16 +30,41 @@ pub(crate) fn parse_script(input: &str) -> Result<MicroScript, Vec<MicroDiagnost
             break;
         }
         let res = parse_top_item(&mut c, &mut script, doc);
-        if let Err((line, msg)) = res {
-            return Err(vec![MicroDiagnostic::error(
-                "parse_error",
-                format!("line {line}"),
-                msg,
-                "check `.msysml` syntax (pkg / upsert pkg / in pkg, part / module / core / feature / product / req / calc / state / set / remove)",
-            )]);
+        if let Err(e) = res {
+            return Err(vec![parse_error(e, "check `.msysml` syntax (pkg / upsert pkg / in pkg, part / module / core / feature / product / req / calc / state / set / remove)")]);
         }
     }
+    script.source = c.into_source_map();
     Ok(script)
+}
+
+fn parse_error((line, problem): (usize, String), fix: &str) -> MicroDiagnostic {
+    let mut d = MicroDiagnostic::error("parse_error", format!("line {line}"), problem, fix);
+    d.line = Some(line);
+    d
+}
+
+/// A number that a computer cannot hold: it would be computed with infinity, or with 0.
+fn bad_number(token: &Token) -> Option<MicroDiagnostic> {
+    let Tok::Num(text) = &token.kind else {
+        return None;
+    };
+    let mantissa = text.split(['e', 'E']).next().unwrap_or(text);
+    let is_zero = !mantissa.contains(|c: char| ('1'..='9').contains(&c));
+    let what = match text.parse::<f64>() {
+        Ok(v) if v.is_infinite() => "is too large",
+        Ok(v) if v == 0.0 && !is_zero => "is too small and would be 0",
+        Ok(_) => return None,
+        Err(_) => "is not a number",
+    };
+    let mut d = MicroDiagnostic::error(
+        "bad_number",
+        format!("line {}", token.line),
+        format!("`{text}` {what}"),
+        "write a number between 1e-300 and 1e300, or choose a larger or smaller unit",
+    );
+    d.line = Some(token.line);
+    Some(d)
 }
 
 fn parse_pkg_stmt(
@@ -50,18 +73,28 @@ fn parse_pkg_stmt(
     is_library: bool,
     doc: Option<String>,
 ) -> Result<PkgStmt, (usize, String)> {
+    let (line, start) = (c.line(), c.pos);
     let name = c.expect_ident()?;
     let layer = parse_pkg_layer(c)?;
-    let mut items = Vec::new();
+    let (mut items, mut item_lines) = (Vec::new(), Vec::new());
+    c.path.push(name.clone());
     c.expect_sym('{')?;
     while !c.at_sym('}') && !c.at_eof() {
         let idoc = c.take_docs();
         if c.at_sym('}') {
             break;
         }
-        items.push(parse_pkg_item(c, idoc)?);
+        let (item_line, item_start) = (c.line(), c.pos);
+        let item = parse_pkg_item(c, idoc)?;
+        if let (Some(name), false) = (item.name(), matches!(item, PkgItem::SubPkg(_))) {
+            c.defined(name, item_start);
+        }
+        items.push(item);
+        item_lines.push(item_line);
     }
     c.expect_sym('}')?;
+    c.path.pop();
+    c.defined(&name, start);
     Ok(PkgStmt {
         name,
         mode,
@@ -69,6 +102,8 @@ fn parse_pkg_stmt(
         layer,
         doc,
         items,
+        line,
+        item_lines,
     })
 }
 

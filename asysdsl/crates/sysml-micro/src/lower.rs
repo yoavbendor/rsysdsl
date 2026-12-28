@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sysml_ir::names::last;
 use sysml_ir::product_line::{PlMark, PlRole};
+use sysml_ir::scope::Scoped;
 use sysml_ir::{
     ActionDef, ActionNode, ActionUsage, AllocationUsage, AttributeUsage, BodyStep, CalcDef,
     CalcParam, ConnectionKind, ConnectionUsage, Formula, Import, InterfaceDef, InterfaceEnd,
@@ -18,6 +20,7 @@ use crate::ast::{
     StateDecl, TbdSpec, UnitSpec, VariationDecl,
 };
 use crate::diag::MicroDiagnostic;
+use crate::infer::{CalcSig, CalcSigs};
 
 /// A recorded Horn clause from `logic_rule`, `logic_fact`, or requirement `logic "..."`.
 #[derive(Debug, Clone)]
@@ -29,27 +32,79 @@ pub(crate) struct LogicEntry {
     pub text: String,
 }
 
-pub(crate) type ActionAssigns = (Option<(String, String)>, Vec<(String, String)>);
-
 /// Extra source-level metadata preserved for `rustc`-parity static checks before emission.
+/// A package is given by its path, and so is the definition that is the key of a map.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ProgramMeta {
     pub pkg_layers: BTreeMap<String, String>,
     pub logic: Vec<LogicEntry>,
-    pub satisfy_ids: Vec<(String, String, String, String)>, // (pkg, part, req, expected_id)
-    pub tbd_with_default: Vec<(String, String, String)>,    // (pkg, owner, attr)
-    pub bad_phases: Vec<(String, String, String)>,          // (pkg, owner, raw_phase)
-    pub empty_tbd_reasons: Vec<(String, String, String)>,   // (pkg, owner, kind)
-    pub numeric_no_unit: Vec<(String, String, String)>,     // (pkg, owner, attr)
+    pub satisfy_ids: Vec<(String, String, usize, String)>, // (pkg, part, which satisfy, expected_id)
+    pub tbd_with_default: Vec<(String, String, String)>,   // (pkg, owner, attr)
+    pub bad_phases: Vec<(String, String, String)>,         // (pkg, owner, raw_phase)
+    pub empty_tbd_reasons: Vec<(String, String, String)>,  // (pkg, owner, kind)
+    pub numeric_no_unit: Vec<(String, String, String)>,    // (pkg, owner, attr)
     pub custom_units: Vec<(String, String, String, String)>, // (pkg, owner, attr, reason)
-    pub calc_sigs: BTreeMap<String, (Vec<(String, String)>, String)>,
-    pub action_assigns: BTreeMap<String, ActionAssigns>,
-    pub after_units: Vec<(String, String, Option<String>)>, // (state_name, expr, unit)
-    pub pl_cores: BTreeMap<String, String>,                 // (def_name -> core_name)
-    pub pl_adapts: BTreeMap<String, Vec<(String, String)>>, // (def_name -> [(usage, variant)])
-    pub part_indep: BTreeMap<String, Vec<(String, String)>>, // (def_name -> [(a, b)])
-    pub variation_bases: BTreeMap<String, (String, Vec<(String, String)>)>,
+    pub calc_sigs: CalcSigs,
+    pub pl_cores: BTreeMap<String, String>, // (def -> core_name)
+    pub part_indep: BTreeMap<String, Vec<(String, String)>>, // (def -> [(a, b)])
     pub core_connect_paths: Vec<(String, String, String)>, // (pkg, owner, path without "core.")
+}
+
+impl ProgramMeta {
+    /// Forgets the definitions for which `is_gone(package, name)` holds.
+    fn forget(&mut self, is_gone: impl Fn(&str, &str) -> bool) {
+        let keep = |pkg: &str, name: &str| !is_gone(pkg, name);
+        let keep_path = |path: &str| {
+            let (pkg, name) = path.rsplit_once("::").unwrap_or(("", path));
+            !is_gone(pkg, name)
+        };
+        self.logic.retain(|l| keep(&l.pkg, &l.id));
+        self.satisfy_ids.retain(|(p, n, ..)| keep(p, n));
+        self.tbd_with_default.retain(|(p, n, _)| keep(p, n));
+        self.bad_phases.retain(|(p, n, _)| keep(p, n));
+        self.empty_tbd_reasons.retain(|(p, n, _)| keep(p, n));
+        self.numeric_no_unit.retain(|(p, n, _)| keep(p, n));
+        self.custom_units.retain(|(p, n, ..)| keep(p, n));
+        self.core_connect_paths.retain(|(p, n, _)| keep(p, n));
+        self.calc_sigs.retain(|path, _| keep_path(path));
+        self.pl_cores.retain(|path, _| keep_path(path));
+        self.part_indep.retain(|path, _| keep_path(path));
+    }
+
+    /// The same with the names that the definitions have in `scoped`, where each has its own.
+    pub fn named_as_in(&self, scoped: &Scoped<'_>) -> Self {
+        let named = |path: &str| {
+            let new = scoped.name_of(path);
+            if new == path { last(path) } else { new }.to_string()
+        };
+        let inner = |pkg: &str, name: &mut String| *name = named(&format!("{pkg}::{name}"));
+        let mut out = self.clone();
+        out.satisfy_ids
+            .iter_mut()
+            .for_each(|e| inner(&e.0, &mut e.1));
+        out.custom_units
+            .iter_mut()
+            .for_each(|e| inner(&e.0, &mut e.1));
+        out.core_connect_paths
+            .iter_mut()
+            .for_each(|e| inner(&e.0, &mut e.1));
+        out.calc_sigs = out
+            .calc_sigs
+            .into_iter()
+            .map(|(k, v)| (named(&k), v))
+            .collect();
+        out.part_indep = out
+            .part_indep
+            .into_iter()
+            .map(|(k, v)| (named(&k), v))
+            .collect();
+        out.pl_cores = out
+            .pl_cores
+            .into_iter()
+            .map(|(k, v)| (named(&k), v))
+            .collect();
+        out
+    }
 }
 
 /// Live lowered program: user packages + optional `sysml-std` flag + side metadata.
@@ -131,6 +186,9 @@ impl MicroProgram {
         let existing = self.user_packages.iter().position(|p| p.name == stmt.name);
         if stmt.mode == PkgMode::Declare || existing.is_none() {
             let mut pkg = new_package(stmt, self.use_std);
+            let inside = format!("{}::", stmt.name);
+            self.meta
+                .forget(|p, _| p == stmt.name || p.starts_with(&inside));
             self.apply_pkg_items(&mut pkg, &stmt.items, false, diags);
             match existing {
                 Some(idx) => self.user_packages[idx] = pkg,
@@ -164,45 +222,17 @@ impl MicroProgram {
     }
 
     fn clear_pkg_meta_for_items(&mut self, pkg_name: &str, items: &[PkgItem]) {
-        let mut names = BTreeSet::new();
-        for item in items {
-            match item {
-                PkgItem::Part(d) => {
-                    names.insert(d.name.clone());
-                }
-                PkgItem::Req(d) => {
-                    names.insert(d.name.clone());
-                }
-                PkgItem::Remove(r) if r.member.is_none() => {
-                    names.insert(r.target_def.clone());
-                }
-                _ => {}
-            }
-        }
-        self.meta
-            .satisfy_ids
-            .retain(|(p, part, _, _)| p != pkg_name || !names.contains(part));
-        self.meta
-            .tbd_with_default
-            .retain(|(p, owner, _)| p != pkg_name || !names.contains(owner));
-        self.meta
-            .bad_phases
-            .retain(|(p, owner, _)| p != pkg_name || !names.contains(owner));
-        self.meta
-            .empty_tbd_reasons
-            .retain(|(p, owner, _)| p != pkg_name || !names.contains(owner));
-        self.meta
-            .numeric_no_unit
-            .retain(|(p, owner, _)| p != pkg_name || !names.contains(owner));
-        self.meta
-            .custom_units
-            .retain(|(p, owner, _, _)| p != pkg_name || !names.contains(owner));
-        self.meta
-            .core_connect_paths
-            .retain(|(p, owner, _)| p != pkg_name || !names.contains(owner));
-        self.meta
-            .logic
-            .retain(|l| l.pkg != pkg_name || !names.contains(&l.id));
+        let removed = |item: &PkgItem| match item {
+            PkgItem::Remove(r) if r.member.is_none() => Some(r.target_def.clone()),
+            other => other.name().map(String::from),
+        };
+        let names: BTreeSet<String> = items.iter().filter_map(removed).collect();
+        self.meta.forget(|p, name| {
+            // A package inside this one goes with everything in it.
+            let inner = p.strip_prefix(pkg_name).and_then(|p| p.strip_prefix("::"));
+            let sub = inner.and_then(|p| p.split("::").next());
+            p == pkg_name && names.contains(name) || sub.is_some_and(|s| names.contains(s))
+        });
     }
 }
 
@@ -237,17 +267,17 @@ pub(crate) fn apply_one_pkg_item(
             upsert_member(pkg, PackageMember::PartDef(lower_part(d, pkg_name, meta)));
         }
         PkgItem::Variation(d) => {
-            upsert_member(pkg, PackageMember::PartDef(lower_variation(d, meta)));
+            upsert_member(pkg, PackageMember::PartDef(lower_variation(d)));
         }
         PkgItem::Req(d) => {
             let def = lower_req(d, pkg_name, meta);
             upsert_member(pkg, PackageMember::RequirementDef(def));
         }
         PkgItem::Calc(d) => {
-            upsert_member(pkg, PackageMember::CalcDef(lower_calc(d, meta)));
+            upsert_member(pkg, PackageMember::CalcDef(lower_calc(d, pkg_name, meta)));
         }
         PkgItem::Action(d) => {
-            upsert_member(pkg, PackageMember::ActionDef(lower_action(d, meta)));
+            upsert_member(pkg, PackageMember::ActionDef(lower_action(d)));
         }
         PkgItem::State(d) => {
             let def = lower_state(d, pkg_name, meta);
@@ -544,9 +574,7 @@ fn lower_interface(d: &InterfaceDecl, pkg: &str, meta: &mut ProgramMeta) -> Inte
     }
 }
 
-fn lower_variation(d: &VariationDecl, meta: &mut ProgramMeta) -> PartDef {
-    meta.variation_bases
-        .insert(d.name.clone(), (d.base.clone(), d.variants.clone()));
+fn lower_variation(d: &VariationDecl) -> PartDef {
     PartDef {
         name: d.name.clone(),
         is_variation: true,
@@ -565,7 +593,8 @@ fn lower_variation(d: &VariationDecl, meta: &mut ProgramMeta) -> PartDef {
     }
 }
 
-fn part_pl_specializes(d: &PartDecl, meta: &mut ProgramMeta) -> Vec<String> {
+fn part_pl_specializes(d: &PartDecl, pkg: &str, meta: &mut ProgramMeta) -> Vec<String> {
+    let path = format!("{pkg}::{}", d.name);
     let mut specializes = d.specializes.clone();
     if let Some(base) = &d.variant_of {
         if !specializes.contains(base) {
@@ -573,7 +602,7 @@ fn part_pl_specializes(d: &PartDecl, meta: &mut ProgramMeta) -> Vec<String> {
         }
     }
     if let Some(core) = &d.core {
-        meta.pl_cores.insert(d.name.clone(), core.clone());
+        meta.pl_cores.insert(path.clone(), core.clone());
         if !specializes.contains(core) {
             specializes.push(core.clone());
         }
@@ -585,12 +614,8 @@ fn part_pl_specializes(d: &PartDecl, meta: &mut ProgramMeta) -> Vec<String> {
             }
         }
     }
-    if !d.adapts.is_empty() {
-        meta.pl_adapts.insert(d.name.clone(), d.adapts.clone());
-    }
     if !d.independent.is_empty() {
-        meta.part_indep
-            .insert(d.name.clone(), d.independent.clone());
+        meta.part_indep.insert(path, d.independent.clone());
     }
     specializes
 }
@@ -672,7 +697,8 @@ fn populate_part_extras(part: &mut PartDef, d: &PartDecl, pkg: &str, meta: &mut 
     part.satisfies = d
         .satisfies
         .iter()
-        .map(|s| lower_satisfy(s, pkg, &d.name, meta))
+        .enumerate()
+        .map(|(i, s)| lower_satisfy(s, pkg, &d.name, i, meta))
         .collect();
     part.asil_decompositions = d
         .asil_decomps
@@ -688,7 +714,7 @@ fn populate_part_extras(part: &mut PartDef, d: &PartDecl, pkg: &str, meta: &mut 
 }
 
 fn lower_part(d: &PartDecl, pkg: &str, meta: &mut ProgramMeta) -> PartDef {
-    let specializes = part_pl_specializes(d, meta);
+    let specializes = part_pl_specializes(d, pkg, meta);
     let pl = d.pl_role.map(|role| PlMark {
         role,
         variant_of: d.variant_of.clone(),
@@ -776,10 +802,16 @@ fn lower_connect(
     }
 }
 
-fn lower_satisfy(s: &SatisfyDecl, pkg: &str, owner: &str, meta: &mut ProgramMeta) -> SatisfyStmt {
+fn lower_satisfy(
+    s: &SatisfyDecl,
+    pkg: &str,
+    owner: &str,
+    index: usize,
+    meta: &mut ProgramMeta,
+) -> SatisfyStmt {
     if let Some(id) = &s.id {
         meta.satisfy_ids
-            .push((pkg.into(), owner.into(), s.req.clone(), id.clone()));
+            .push((pkg.into(), owner.into(), index, id.clone()));
     }
     SatisfyStmt {
         asserted: true,
@@ -839,9 +871,12 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
     }
 }
 
-fn lower_calc(d: &CalcDecl, meta: &mut ProgramMeta) -> CalcDef {
-    meta.calc_sigs
-        .insert(d.name.clone(), (d.params.clone(), d.return_unit.clone()));
+fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
+    let sig = CalcSig {
+        params: d.params.clone(),
+        returns: d.return_unit.clone(),
+    };
+    meta.calc_sigs.insert(format!("{pkg}::{}", d.name), sig);
     CalcDef {
         name: d.name.clone(),
         doc: d.doc.clone(),
@@ -870,9 +905,7 @@ fn lower_calc(d: &CalcDecl, meta: &mut ProgramMeta) -> CalcDef {
     }
 }
 
-fn lower_action(d: &ActionDecl, meta: &mut ProgramMeta) -> ActionDef {
-    meta.action_assigns
-        .insert(d.name.clone(), (d.subject_param.clone(), d.assigns.clone()));
+fn lower_action(d: &ActionDecl) -> ActionDef {
     let mut body = Vec::new();
     for (lhs, rhs) in &d.assigns {
         body.push(BodyStep {
@@ -886,10 +919,13 @@ fn lower_action(d: &ActionDecl, meta: &mut ProgramMeta) -> ActionDef {
     let params = d
         .subject_param
         .iter()
-        .map(|(n, ty)| AttributeUsage {
-            name: Some(n.clone()),
-            type_name: Some(ty.clone()),
-            direction: Some(sysml_ir::Direction::InOut),
+        .map(|p| AttributeUsage {
+            name: Some(p.name.clone()),
+            type_name: Some(p.type_name.clone()),
+            direction: Some(match p.read_only {
+                true => sysml_ir::Direction::In,
+                false => sysml_ir::Direction::InOut,
+            }),
             ..Default::default()
         })
         .collect();
@@ -903,24 +939,21 @@ fn lower_action(d: &ActionDecl, meta: &mut ProgramMeta) -> ActionDef {
 }
 
 fn empty_action_usage(name: &Option<String>) -> Option<ActionUsage> {
-    name.as_ref().map(|a| ActionUsage {
-        name: String::new(),
-        type_name: Some(a.clone()),
+    typed_action(name.clone()?)
+}
+
+/// `action : Heat`
+pub(crate) fn typed_action(type_name: String) -> Option<ActionUsage> {
+    Some(ActionUsage {
+        type_name: Some(type_name),
         ..Default::default()
     })
 }
 
-fn lower_state_transitions(d: &StateDecl, meta: &mut ProgramMeta) -> Vec<Transition> {
+fn lower_state_transitions(d: &StateDecl) -> Vec<Transition> {
     d.transitions
         .iter()
         .map(|t| {
-            if t.after_expr.is_some() {
-                meta.after_units.push((
-                    d.name.clone(),
-                    t.after_expr.clone().unwrap_or_default(),
-                    t.after_unit.clone(),
-                ));
-            }
             let timing = if let Some(expr) = &t.after_expr {
                 let full = match &t.after_unit {
                     Some(u) => format!("{expr} [{u}]"),
@@ -964,7 +997,7 @@ fn lower_state(d: &StateDecl, pkg: &str, meta: &mut ProgramMeta) -> StateDef {
             ..Default::default()
         })
         .collect();
-    let transitions = lower_state_transitions(d, meta);
+    let transitions = lower_state_transitions(d);
     StateDef {
         name: d.name.clone(),
         doc: d.doc.clone(),

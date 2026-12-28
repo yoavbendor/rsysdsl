@@ -4,22 +4,25 @@
 //! into a clean, re-parseable `.msysml` program that compiles directly through
 //! `MicroSession::apply_patch -> emit_wasm -> wasmi`.
 
+use std::collections::BTreeSet;
+
 use sysml_ir::names::last;
 use sysml_ir::{CalcDef, Model, PackageMember, PartDef, RequirementDef, StateDef};
 
 /// Emit a canonical `.msysml` representation of all user packages in `model`.
 pub fn emit_msysml(model: &Model) -> String {
     let mut out = String::new();
+    let mut packages = BTreeSet::new();
     for pkg in &model.packages {
         if pkg.comes_with_the_tool() {
             continue;
         }
         let pname = sanitize_ident(&pkg.name);
-        if pname.is_empty() {
+        if pname.is_empty() || !packages.insert(pname.clone()) {
             continue;
         }
         let mut body = String::new();
-        emit_members(&pkg.members, &mut body);
+        emit_members(&pkg.members, &mut BTreeSet::new(), &mut body);
         if !body.is_empty() {
             out.push_str(&format!("pkg {pname} {{\n{body}}}\n\n"));
         }
@@ -32,14 +35,25 @@ pub fn emit_msysml(model: &Model) -> String {
     out
 }
 
-fn emit_members(members: &[PackageMember], out: &mut String) {
+/// `names` are those that the package has already: the packages inside it are written into it.
+fn emit_members(members: &[PackageMember], names: &mut BTreeSet<String>, out: &mut String) {
     for m in members {
+        let name: &str = match m {
+            PackageMember::PartDef(d) => &d.name,
+            PackageMember::CalcDef(d) => &d.name,
+            PackageMember::RequirementDef(d) => &d.name,
+            PackageMember::StateDef(d) => &d.name,
+            _ => "",
+        };
+        if !name.is_empty() && !names.insert(sanitize_ident(name)) {
+            continue;
+        }
         match m {
-            PackageMember::Package(sub) => emit_members(&sub.members, out),
+            PackageMember::Package(sub) => emit_members(&sub.members, names, out),
             PackageMember::PartDef(p) => emit_part(p, out),
             PackageMember::CalcDef(c) => emit_calc(c, out),
             PackageMember::RequirementDef(r) => emit_req(r, out),
-            PackageMember::StateDef(s) => emit_state(s, out),
+            PackageMember::StateDef(s) => emit_state(s, names, out),
             _ => {}
         }
     }
@@ -131,7 +145,7 @@ fn emit_req(r: &RequirementDef, out: &mut String) {
     out.push_str("    }\n");
 }
 
-fn emit_state(s: &StateDef, out: &mut String) {
+fn emit_state(s: &StateDef, names: &mut BTreeSet<String>, out: &mut String) {
     let name = sanitize_ident(&s.name);
     if name.is_empty() || s.states.is_empty() {
         return;
@@ -154,7 +168,7 @@ fn emit_state(s: &StateDef, out: &mut String) {
             }
         }
     }
-    for t in &trigs {
+    for t in trigs.iter().filter(|t| names.insert(t.to_string())) {
         out.push_str(&format!("    item {t};\n"));
     }
     out.push_str(&format!("    state {name} {{\n"));

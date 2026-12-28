@@ -8,7 +8,7 @@ use sysml_ir::{
 
 use crate::ast::{
     AnalysisDecl, AttrDefDecl, ConnDefDecl, EnumDecl, FlowDefDecl, FlowUsageDecl, MetadataDefDecl,
-    PartUsageDecl, PkgItem, PkgStmt, PortionDecl, VerifyDecl, ViewDefDecl, ViewUsageDecl,
+    PartUsageDecl, PkgItem, PortionDecl, VerifyDecl, ViewDefDecl, ViewUsageDecl,
 };
 use crate::diag::MicroDiagnostic;
 use crate::lower::{apply_one_pkg_item, lower_attr, new_package, upsert_member, ProgramMeta};
@@ -23,7 +23,10 @@ pub(crate) fn apply_ext_pkg_item(
     match item {
         PkgItem::SubPkg(sub) => {
             let mut sp = new_package(sub, false);
-            lower_sub_pkg(&mut sp, sub, meta, diags);
+            let path = format!("{pkg_name}::{}", sub.name);
+            for item in &sub.items {
+                apply_one_pkg_item(&mut sp, &path, item, meta, diags);
+            }
             upsert_member(pkg, PackageMember::Package(sp));
         }
         PkgItem::Enum(d) => upsert_member(pkg, PackageMember::EnumDef(lower_enum(d))),
@@ -74,18 +77,6 @@ pub(crate) fn apply_ext_pkg_item(
         _ => return false,
     }
     true
-}
-
-fn lower_sub_pkg(
-    sp: &mut Package,
-    stmt: &PkgStmt,
-    meta: &mut ProgramMeta,
-    diags: &mut Vec<MicroDiagnostic>,
-) {
-    let name = sp.name.clone();
-    for item in &stmt.items {
-        apply_one_pkg_item(sp, &name, item, meta, diags);
-    }
 }
 
 pub(crate) fn lower_one_part_usage(p: &PartUsageDecl) -> PartUsage {
