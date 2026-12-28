@@ -361,11 +361,7 @@ fn parse_trans(
     }
     c.bump();
     let to = c.expect_ident()?;
-    let guard = if c.eat_kw("when") {
-        Some(parse_calc_let_expr(c, &[';', '}'])?)
-    } else {
-        None
-    };
+    let guard = parse_guard(c)?;
     let effect = if c.eat_kw("effect") {
         c.expect_sym(':')?;
         Some(c.expect_ident()?)
@@ -383,6 +379,20 @@ fn parse_trans(
         guard,
         effect,
     })
+}
+
+/// `when <condition>` after a transition. Before a `from` it begins the next transition instead.
+fn parse_guard(c: &mut Cursor) -> Result<Option<String>, (usize, String)> {
+    let start = c.pos;
+    if !c.eat_kw("when") {
+        return Ok(None);
+    }
+    let condition = parse_calc_let_expr(c, &[';', '}'])?;
+    if c.at_kw("from") {
+        c.pos = start;
+        return Ok(None);
+    }
+    Ok(Some(condition))
 }
 
 pub(crate) fn parse_logic_clause(
