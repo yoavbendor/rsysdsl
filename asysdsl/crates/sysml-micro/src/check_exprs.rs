@@ -420,10 +420,15 @@ fn infer_dim(
             td
         }
         Expr::Call(func, args) => {
-            for a in args {
-                let _ = infer_dim(a, env, idx, code, elem, diags);
-            }
-            if !idx.calcs.contains(func) && !idx.calcs.contains(last(func)) {
+            let arg_dims: Vec<DimVal> = args
+                .iter()
+                .map(|a| infer_dim(a, env, idx, code, elem, diags))
+                .collect();
+            let short = last(func);
+            if !idx.calcs.contains(func)
+                && !idx.calcs.contains(short)
+                && !crate::wasm_math::is_builtin_math(short, args.len())
+            {
                 diags.push(MicroDiagnostic::error(
                     "opaque_call_in_calc",
                     elem,
@@ -431,7 +436,21 @@ fn infer_dim(
                     "declare a `calc` with that name inside the model",
                 ));
             }
-            DimVal::UNKNOWN
+            match short {
+                "abs" | "floor" | "ceil" | "trunc" | "nearest" | "round" | "copysign" => {
+                    arg_dims.first().copied().unwrap_or(DimVal::UNKNOWN)
+                }
+                "min" | "max" | "clamp" => {
+                    if arg_dims.len() >= 2 {
+                        check_same_dim(arg_dims[0], arg_dims[1], short, code, elem, diags);
+                    }
+                    if arg_dims.len() >= 3 {
+                        check_same_dim(arg_dims[0], arg_dims[2], short, code, elem, diags);
+                    }
+                    arg_dims.first().copied().unwrap_or(DimVal::UNKNOWN)
+                }
+                _ => DimVal::UNKNOWN,
+            }
         }
         Expr::Bin(op, l, r) => infer_bin_dim(*op, l, r, env, idx, code, elem, diags),
         Expr::Range(a, b) => {

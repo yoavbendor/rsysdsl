@@ -20,6 +20,7 @@ mod parser;
 mod session;
 pub mod wasm_encode;
 mod wasm_jit;
+mod wasm_math;
 mod wasm_run;
 mod wasm_validate;
 

@@ -262,7 +262,7 @@ fn validate_body(body: &[u8], fn_idx: u32) -> Result<(), String> {
                     return Err(format!("extra end in fn {fn_idx}"));
                 }
             }
-            0x0C | 0x0D | 0x10 | 0x20 | 0x21 => {
+            0x0C | 0x0D | 0x10 | 0x20 | 0x21 | 0x22 => {
                 read_uleb(body, &mut p)?;
             }
             0x28 | 0x2B | 0x36 | 0x39 => {
@@ -277,16 +277,19 @@ fn validate_body(body: &[u8], fn_idx: u32) -> Result<(), String> {
                 p += 8;
             }
             0x0F
-            | 0x45
-            | 0x46
-            | 0x48
-            | 0x6A
+            | 0x1A
+            | 0x1B
+            | 0x45..=0x48
+            | 0x4A
+            | 0x4C
+            | 0x4E
+            | 0x61..=0x66
+            | 0x6A..=0x6D
+            | 0x6F
             | 0x71
             | 0x72
-            | 0x61..=0x66
-            | 0x99
-            | 0x9A
-            | 0xA0..=0xA5
+            | 0x99..=0xA6
+            | 0xAA
             | 0xB7 => {}
             _ => return Err(format!("unsupported opcode 0x{op:02x} in fn {fn_idx}")),
         }

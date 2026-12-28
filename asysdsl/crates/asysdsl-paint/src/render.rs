@@ -290,7 +290,7 @@ function instantiateWasmVm(bytes) {
               if (instrs[oi].elseIdx >= 0) instrs[instrs[oi].elseIdx].end = idx;
             }
             instrs.push({ op, a: 0, end: idx, elseIdx: -1 });
-          } else if (op === 0x0c || op === 0x0d || op === 0x10 || op === 0x20 || op === 0x21) {
+          } else if (op === 0x0c || op === 0x0d || op === 0x10 || op === 0x20 || op === 0x21 || op === 0x22) {
             instrs.push({ op, a: readUleb(st) });
           } else if (op === 0x28 || op === 0x2b || op === 0x36 || op === 0x39) {
             readUleb(st); instrs.push({ op, a: readUleb(st) });
@@ -299,10 +299,11 @@ function instantiateWasmVm(bytes) {
           } else if (op === 0x44) {
             const v = dvIn.getFloat64(st.pos, true); st.pos += 8; instrs.push({ op, a: v });
           } else if (
-            op === 0x0f || op === 0x45 || op === 0x46 || op === 0x48 ||
-            op === 0x6a || op === 0x71 || op === 0x72 ||
-            (op >= 0x61 && op <= 0x66) || op === 0x99 || op === 0x9a ||
-            (op >= 0xa0 && op <= 0xa5) || op === 0xb7
+            op === 0x0f || op === 0x1a || op === 0x1b ||
+            (op >= 0x45 && op <= 0x48) || op === 0x4a || op === 0x4c || op === 0x4e ||
+            (op >= 0x61 && op <= 0x66) || (op >= 0x6a && op <= 0x6d) || op === 0x6f ||
+            op === 0x71 || op === 0x72 ||
+            (op >= 0x99 && op <= 0xa6) || op === 0xaa || op === 0xb7
           ) {
             instrs.push({ op, a: 0 });
           } else {
@@ -356,8 +357,11 @@ function instantiateWasmVm(bytes) {
           if (cal.results) stack.push(ret);
           break;
         }
+        case 0x1a: stack.pop(); break;
+        case 0x1b: { const c = stack.pop(), b = stack.pop(), a = stack.pop(); stack.push(c ? a : b); break; }
         case 0x20: stack.push(locals[ins.a]); break;
         case 0x21: locals[ins.a] = stack.pop(); break;
+        case 0x22: { const v = stack[stack.length - 1]; locals[ins.a] = v; break; }
         case 0x28: stack.push(dv.getInt32((stack.pop() + ins.a) >>> 0, true)); break;
         case 0x2b: stack.push(dv.getFloat64((stack.pop() + ins.a) >>> 0, true)); break;
         case 0x36: { const v = stack.pop(); dv.setInt32((stack.pop() + ins.a) >>> 0, v | 0, true); break; }
@@ -365,8 +369,16 @@ function instantiateWasmVm(bytes) {
         case 0x41: case 0x44: stack.push(ins.a); break;
         case 0x45: stack.push((stack.pop() | 0) === 0 ? 1 : 0); break;
         case 0x46: { const b = stack.pop(); stack.push((stack.pop() | 0) === (b | 0) ? 1 : 0); break; }
+        case 0x47: { const b = stack.pop(); stack.push((stack.pop() | 0) !== (b | 0) ? 1 : 0); break; }
         case 0x48: { const b = stack.pop(); stack.push((stack.pop() | 0) < (b | 0) ? 1 : 0); break; }
+        case 0x4a: { const b = stack.pop(); stack.push((stack.pop() | 0) > (b | 0) ? 1 : 0); break; }
+        case 0x4c: { const b = stack.pop(); stack.push((stack.pop() | 0) <= (b | 0) ? 1 : 0); break; }
+        case 0x4e: { const b = stack.pop(); stack.push((stack.pop() | 0) >= (b | 0) ? 1 : 0); break; }
         case 0x6a: { const b = stack.pop(); stack.push((stack.pop() + b) | 0); break; }
+        case 0x6b: { const b = stack.pop(); stack.push((stack.pop() - b) | 0); break; }
+        case 0x6c: { const b = stack.pop(); stack.push(Math.imul(stack.pop(), b)); break; }
+        case 0x6d: { const b = stack.pop() | 0; stack.push(Math.trunc((stack.pop() | 0) / b) | 0); break; }
+        case 0x6f: { const b = stack.pop() | 0; stack.push(((stack.pop() | 0) % b) | 0); break; }
         case 0x71: { const b = stack.pop(); stack.push((stack.pop() & b) | 0); break; }
         case 0x72: { const b = stack.pop(); stack.push((stack.pop() | b) | 0); break; }
         case 0x61: { const b = stack.pop(); stack.push(stack.pop() === b ? 1 : 0); break; }
@@ -377,12 +389,19 @@ function instantiateWasmVm(bytes) {
         case 0x66: { const b = stack.pop(); stack.push(stack.pop() >= b ? 1 : 0); break; }
         case 0x99: stack.push(Math.abs(stack.pop())); break;
         case 0x9a: stack.push(-stack.pop()); break;
+        case 0x9b: stack.push(Math.ceil(stack.pop())); break;
+        case 0x9c: stack.push(Math.floor(stack.pop())); break;
+        case 0x9d: stack.push(Math.trunc(stack.pop())); break;
+        case 0x9e: { const x = stack.pop(); const r = Math.round(x); stack.push(Math.abs(x - r) === 0.5 && (r & 1) ? r - 1 : r); break; }
+        case 0x9f: stack.push(Math.sqrt(stack.pop())); break;
         case 0xa0: { const b = stack.pop(); stack.push(stack.pop() + b); break; }
         case 0xa1: { const b = stack.pop(); stack.push(stack.pop() - b); break; }
         case 0xa2: { const b = stack.pop(); stack.push(stack.pop() * b); break; }
         case 0xa3: { const b = stack.pop(); stack.push(stack.pop() / b); break; }
         case 0xa4: { const b = stack.pop(); stack.push(Math.min(stack.pop(), b)); break; }
         case 0xa5: { const b = stack.pop(); stack.push(Math.max(stack.pop(), b)); break; }
+        case 0xa6: { const b = stack.pop(), a = stack.pop(); stack.push(Math.abs(a) * (Object.is(b, -0) || b < 0 ? -1 : 1)); break; }
+        case 0xaa: stack.push(Math.trunc(stack.pop()) | 0); break;
         case 0xb7: stack.push(stack.pop() | 0); break;
       }
     }

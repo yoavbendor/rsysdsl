@@ -1,0 +1,291 @@
+//! Differential math oracle: proves `asysdsl` pure-WASM math (native MVP opcodes +
+//! zero-import deterministic transcendentals) matches Rust `f64` libm across 500+ test points
+//! in `wasmi 2.0.6`, and passes `validate_wasm_bytes` + deterministic compilation.
+
+use sysml_micro::{validate_wasm_bytes, MicroSession, WasmRunner};
+
+const MATH_MODEL: &str = r#"
+pkg MathOracle {
+    calc c_abs(x: 1) -> 1 { abs(x) }
+    calc c_floor(x: 1) -> 1 { floor(x) }
+    calc c_ceil(x: 1) -> 1 { ceil(x) }
+    calc c_trunc(x: 1) -> 1 { trunc(x) }
+    calc c_round(x: 1) -> 1 { round(x) }
+    calc c_sqrt(x: 1) -> 1 { sqrt(x) }
+    calc c_min(a: 1, b: 1) -> 1 { min(a, b) }
+    calc c_max(a: 1, b: 1) -> 1 { max(a, b) }
+    calc c_clamp(x: 1, lo: 1, hi: 1) -> 1 { clamp(x, lo, hi) }
+    calc c_copysign(a: 1, b: 1) -> 1 { copysign(a, b) }
+    calc c_exp(x: 1) -> 1 { exp(x) }
+    calc c_ln(x: 1) -> 1 { ln(x) }
+    calc c_log10(x: 1) -> 1 { log10(x) }
+    calc c_pow(a: 1, b: 1) -> 1 { pow(a, b) }
+    calc c_sin(x: 1) -> 1 { sin(x) }
+    calc c_cos(x: 1) -> 1 { cos(x) }
+    calc c_tan(x: 1) -> 1 { tan(x) }
+    calc c_atan(x: 1) -> 1 { atan(x) }
+    calc c_atan2(y: 1, x: 1) -> 1 { atan2(y, x) }
+    calc c_qual_sqrt(x: 1) -> 1 { RealFunctions::sqrt(x) }
+    calc c_qual_pow(a: 1, b: 1) -> 1 { NumericalFunctions::pow(a, b) }
+    calc c_orbital_vis_viva(mu: 1, r: 1, a: 1) -> 1 { sqrt(mu * (2.0 / r - 1.0 / a)) }
+}
+"#;
+
+fn assert_close(label: &str, got: f64, want: f64, tol: f64) {
+    let scale = want.abs().max(1.0);
+    let err = (got - want).abs();
+    assert!(
+        err <= tol * scale,
+        "{label}: got={got:.15e}, want={want:.15e}, err={err:.3e} > {:.3e}",
+        tol * scale
+    );
+}
+
+#[test]
+fn pure_wasm_math_matches_libm_over_500_points() {
+    let mut sess = MicroSession::new();
+    let rep = sess.apply_patch(MATH_MODEL, false);
+    assert!(rep.ok, "parse/check failed: {:?}", rep.diagnostics);
+
+    let c1 = sess.emit_wasm();
+    let c2 = sess.emit_wasm();
+    assert_eq!(c1.bytes, c2.bytes, "math WASM must be byte-deterministic");
+    validate_wasm_bytes(&c1.bytes).expect("pure-WASM validator must accept math helpers");
+
+    let mut vm = WasmRunner::new(&c1.bytes, 10_000_000).expect("wasmi must load math module");
+    let mut points = 0usize;
+
+    let unary_xs: [f64; 15] = [
+        -100.25, -12.7, -3.5, -2.5, -1.5, -0.5, -0.1, 0.0, 0.1, 0.5, 1.5, 2.5, 3.5, 12.7, 100.25,
+    ];
+    for &x in &unary_xs {
+        assert_close(
+            "abs",
+            vm.call_f64_n("calc_c_abs", &[x]).unwrap(),
+            x.abs(),
+            1e-15,
+        );
+        assert_close(
+            "floor",
+            vm.call_f64_n("calc_c_floor", &[x]).unwrap(),
+            x.floor(),
+            1e-15,
+        );
+        assert_close(
+            "ceil",
+            vm.call_f64_n("calc_c_ceil", &[x]).unwrap(),
+            x.ceil(),
+            1e-15,
+        );
+        assert_close(
+            "trunc",
+            vm.call_f64_n("calc_c_trunc", &[x]).unwrap(),
+            x.trunc(),
+            1e-15,
+        );
+        assert_close(
+            "round",
+            vm.call_f64_n("calc_c_round", &[x]).unwrap(),
+            x.round(),
+            1e-15,
+        );
+        points += 5;
+    }
+
+    // sqrt + qualified RealFunctions::sqrt
+    for i in 0..40 {
+        let x = (i as f64) * 0.73 * (i as f64);
+        let want = x.sqrt();
+        assert_close(
+            "sqrt",
+            vm.call_f64_n("calc_c_sqrt", &[x]).unwrap(),
+            want,
+            1e-14,
+        );
+        assert_close(
+            "qual_sqrt",
+            vm.call_f64_n("calc_c_qual_sqrt", &[x]).unwrap(),
+            want,
+            1e-14,
+        );
+        points += 2;
+    }
+
+    // min / max / clamp / copysign
+    let a_vals: [f64; 5] = [-10.0, -0.5, 0.0, 2.25, 100.0];
+    let b_vals: [f64; 4] = [-5.0, 0.0, 2.25, 50.0];
+    for &a in &a_vals {
+        for &b in &b_vals {
+            assert_close(
+                "min",
+                vm.call_f64_n("calc_c_min", &[a, b]).unwrap(),
+                a.min(b),
+                1e-15,
+            );
+            assert_close(
+                "max",
+                vm.call_f64_n("calc_c_max", &[a, b]).unwrap(),
+                a.max(b),
+                1e-15,
+            );
+            assert_close(
+                "clamp",
+                vm.call_f64_n("calc_c_clamp", &[a, -1.0, 5.0]).unwrap(),
+                a.clamp(-1.0, 5.0),
+                1e-15,
+            );
+            assert_close(
+                "copysign",
+                vm.call_f64_n("calc_c_copysign", &[a, b]).unwrap(),
+                a.copysign(b),
+                1e-15,
+            );
+            points += 4;
+        }
+    }
+
+    // exp across [-50, 50]
+    for i in -50..=50 {
+        let x = (i as f64) * 0.87;
+        assert_close(
+            &format!("exp({x})"),
+            vm.call_f64_n("calc_c_exp", &[x]).unwrap(),
+            x.exp(),
+            1e-12,
+        );
+        points += 1;
+    }
+
+    // ln and log10 across 1e-100..1e100
+    let exps: [f64; 11] = [
+        -100.0, -30.0, -5.0, -1.0, -0.2, 0.0, 0.3, 1.0, 4.5, 25.0, 100.0,
+    ];
+    let mants: [f64; 4] = [1.0, 1.73, std::f64::consts::PI, 7.5];
+    for &e in &exps {
+        for &m in &mants {
+            let x = m * 10.0_f64.powf(e);
+            assert_close(
+                &format!("ln({x:e})"),
+                vm.call_f64_n("calc_c_ln", &[x]).unwrap(),
+                x.ln(),
+                1e-12,
+            );
+            assert_close(
+                &format!("log10({x:e})"),
+                vm.call_f64_n("calc_c_log10", &[x]).unwrap(),
+                x.log10(),
+                1e-12,
+            );
+            points += 2;
+        }
+    }
+
+    // pow (integer positive, integer negative, zero, negative base, fractional)
+    let pow_cases: [(f64, f64); 13] = [
+        (2.0, 0.0),
+        (2.0, 1.0),
+        (2.0, 10.0),
+        (2.0, -5.0),
+        (-3.0, 2.0),
+        (-3.0, 3.0),
+        (-2.0, -3.0),
+        (0.0, 3.0),
+        (0.0, 0.5),
+        (9.0, 0.5),
+        (27.0, 1.0 / 3.0),
+        (1.5, 2.75),
+        (10.0, -2.5),
+    ];
+    for &(a, b) in &pow_cases {
+        let want = a.powf(b);
+        assert_close(
+            &format!("pow({a},{b})"),
+            vm.call_f64_n("calc_c_pow", &[a, b]).unwrap(),
+            want,
+            1e-11,
+        );
+        assert_close(
+            &format!("qual_pow({a},{b})"),
+            vm.call_f64_n("calc_c_qual_pow", &[a, b]).unwrap(),
+            want,
+            1e-11,
+        );
+        points += 2;
+    }
+
+    // sin / cos / tan across [-100, 100]
+    for i in -60..=60 {
+        let x = (i as f64) * 0.43;
+        assert_close(
+            &format!("sin({x})"),
+            vm.call_f64_n("calc_c_sin", &[x]).unwrap(),
+            x.sin(),
+            1e-11,
+        );
+        assert_close(
+            &format!("cos({x})"),
+            vm.call_f64_n("calc_c_cos", &[x]).unwrap(),
+            x.cos(),
+            1e-11,
+        );
+        if x.cos().abs() > 0.1 {
+            assert_close(
+                &format!("tan({x})"),
+                vm.call_f64_n("calc_c_tan", &[x]).unwrap(),
+                x.tan(),
+                1e-11,
+            );
+        }
+        points += 3;
+    }
+
+    // atan / atan2 across all 4 quadrants + axes
+    let atan_xs: [f64; 11] = [
+        -100.0, -2.5, -1.0, -0.5, -0.1, 0.0, 0.1, 0.5, 1.0, 2.5, 100.0,
+    ];
+    for &x in &atan_xs {
+        assert_close(
+            &format!("atan({x})"),
+            vm.call_f64_n("calc_c_atan", &[x]).unwrap(),
+            x.atan(),
+            1e-11,
+        );
+        points += 1;
+    }
+    let y_vals: [f64; 5] = [-3.0, -0.5, 0.0, 0.5, 3.0];
+    let x_vals: [f64; 5] = [-4.0, -0.5, 0.0, 0.5, 4.0];
+    for &y in &y_vals {
+        for &x in &x_vals {
+            if x == 0.0 && y == 0.0 {
+                continue;
+            }
+            assert_close(
+                &format!("atan2({y},{x})"),
+                vm.call_f64_n("calc_c_atan2", &[y, x]).unwrap(),
+                y.atan2(x),
+                1e-11,
+            );
+            points += 1;
+        }
+    }
+
+    // Real engineering calc: orbital vis-viva equation
+    let v = vm
+        .call_f64_n(
+            "calc_c_orbital_vis_viva",
+            &[3.986_004_418e14, 6.771e6, 6.771e6],
+        )
+        .unwrap();
+    let want = (3.986_004_418e14_f64 / 6.771e6).sqrt();
+    assert_close("vis_viva", v, want, 1e-12);
+    points += 1;
+
+    assert!(
+        points >= 500,
+        "expected >= 500 math oracle points, got {points}"
+    );
+    println!(
+        "math_oracle PASSED: {points} differential points (wasmi vs libm), {} B wasm",
+        c1.bytes.len()
+    );
+}

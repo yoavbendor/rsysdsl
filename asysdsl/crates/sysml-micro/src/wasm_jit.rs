@@ -12,6 +12,7 @@ use sysml_ir::names::last;
 use sysml_ir::{ActionDef, ActionNode, CalcDef, Model, PackageMember, RequirementDef, StateDef};
 
 use crate::wasm_encode::{Body, FuncType, ValType, WasmModule};
+use crate::wasm_math::{MathFn, MathLib};
 
 /// Linear memory map emitted alongside `.wasm` bytes so hosts/UIs can read/write signals.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -69,13 +70,30 @@ pub fn compile_model_to_wasm(model: &Model) -> CompiledWasm {
     collect_state_slots(&mut layout, &mut col, &mut next_i32);
     let mut module = WasmModule::new(1);
     let mut calc_indices = BTreeMap::new();
+    let mut math = MathLib::default();
+    scan_math_uses(&col, &mut math);
     let mut exports = vec!["memory".into()];
     emit_init(&mut module, &col, &mut exports);
+    math.emit(&mut module);
     reserve_calcs(&mut module, &col.calcs, &mut calc_indices, &mut exports);
-    emit_calcs(&mut module, &layout, &col.calcs, &calc_indices);
-    let req_indices = emit_reqs(&mut module, &layout, &col, &calc_indices, &mut exports);
+    emit_calcs(&mut module, &layout, &col.calcs, &calc_indices, &math);
+    let req_indices = emit_reqs(
+        &mut module,
+        &layout,
+        &col,
+        &calc_indices,
+        &math,
+        &mut exports,
+    );
     let check_idx = emit_check_all_reqs(&mut module, &req_indices, &mut exports);
-    emit_states(&mut module, &layout, &col, &calc_indices, &mut exports);
+    emit_states(
+        &mut module,
+        &layout,
+        &col,
+        &calc_indices,
+        &math,
+        &mut exports,
+    );
     let rk4_idx = emit_rk4_step(
         &mut module,
         &layout,
@@ -88,6 +106,65 @@ pub fn compile_model_to_wasm(model: &Model) -> CompiledWasm {
     CompiledWasm {
         bytes: module.finish(),
         layout,
+    }
+}
+
+fn scan_math_uses(col: &IrCollect<'_>, math: &mut MathLib) {
+    let mut scan_str = |s: &str| {
+        if let Ok(e) = parse_expr(s) {
+            scan_expr_math(&e, math);
+        }
+    };
+    for c in &col.calcs {
+        for loc in &c.locals {
+            scan_str(loc.expr.as_str());
+        }
+        scan_str(c.result_expr.as_str());
+    }
+    for r in &col.reqs {
+        for rc in &r.require_constraints {
+            scan_str(rc.as_str());
+        }
+    }
+    for s in &col.states {
+        for tr in &s.transitions {
+            if let Some(g) = &tr.guard {
+                scan_str(g.as_str());
+            }
+        }
+    }
+    for act in col.actions.values() {
+        for step in &act.body {
+            if let ActionNode::Assign { value, .. } = &step.node {
+                scan_str(value.as_str());
+            }
+        }
+    }
+}
+
+fn scan_expr_math(expr: &Expr, math: &mut MathLib) {
+    match expr {
+        Expr::WithUnit(inner, _) | Expr::Neg(inner) | Expr::Not(inner) => {
+            scan_expr_math(inner, math);
+        }
+        Expr::Bin(_, l, r) => {
+            scan_expr_math(l, math);
+            scan_expr_math(r, math);
+        }
+        Expr::If(c, t, e) => {
+            scan_expr_math(c, math);
+            scan_expr_math(t, math);
+            scan_expr_math(e, math);
+        }
+        Expr::Call(name, args) => {
+            if let Some(mf) = MathFn::from_name(last(name)) {
+                math.require(mf);
+            }
+            for a in args {
+                scan_expr_math(a, math);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -312,6 +389,7 @@ fn emit_calcs(
     layout: &WasmLayout,
     calcs: &[&CalcDef],
     indices: &BTreeMap<String, u32>,
+    math: &MathLib,
 ) {
     for c in calcs {
         let Some(&idx) = indices.get(&c.name) else {
@@ -327,7 +405,7 @@ fn emit_calcs(
             let base = c.params.len() as u32;
             for (li, loc) in c.locals.iter().enumerate() {
                 if let Ok(lexpr) = parse_expr(loc.expr.as_str()) {
-                    emit_f64(&lexpr, &params, layout, None, None, indices, &mut b);
+                    emit_f64(&lexpr, &params, layout, None, None, indices, math, &mut b);
                 } else {
                     b.f64_const(0.0);
                 }
@@ -337,7 +415,7 @@ fn emit_calcs(
             }
         }
         if let Ok(expr) = parse_expr(c.result_expr.as_str()) {
-            emit_f64(&expr, &params, layout, None, None, indices, &mut b);
+            emit_f64(&expr, &params, layout, None, None, indices, math, &mut b);
         } else {
             b.f64_const(0.0);
         }
@@ -350,6 +428,7 @@ fn emit_reqs(
     layout: &WasmLayout,
     col: &IrCollect<'_>,
     calc_indices: &BTreeMap<String, u32>,
+    math: &MathLib,
     exports: &mut Vec<String>,
 ) -> Vec<u32> {
     let ty = module.intern_type(FuncType {
@@ -371,6 +450,7 @@ fn emit_reqs(
                         Some(&r.name),
                         col.req_bindings.get(&r.name),
                         calc_indices,
+                        math,
                         &mut b,
                     );
                 } else {
@@ -418,6 +498,7 @@ fn emit_states(
     layout: &WasmLayout,
     col: &IrCollect<'_>,
     calc_indices: &BTreeMap<String, u32>,
+    math: &MathLib,
     exports: &mut Vec<String>,
 ) {
     let ty = module.intern_type(FuncType {
@@ -434,7 +515,17 @@ fn emit_states(
         b.i32_load_at(state_off);
         b.local_set(1);
         for tr in &s.transitions {
-            emit_one_transition(s, tr, state_off, modes, col, layout, calc_indices, &mut b);
+            emit_one_transition(
+                s,
+                tr,
+                state_off,
+                modes,
+                col,
+                layout,
+                calc_indices,
+                math,
+                &mut b,
+            );
         }
         b.local_get(1);
         let name = format!("step_state_{}", s.name);
@@ -452,6 +543,7 @@ fn emit_one_transition(
     col: &IrCollect<'_>,
     layout: &WasmLayout,
     calc_indices: &BTreeMap<String, u32>,
+    math: &MathLib,
     b: &mut Body,
 ) {
     let Some(&src_id) = modes.get(&tr.source) else {
@@ -480,13 +572,14 @@ fn emit_one_transition(
                 s.subject_type.as_deref(),
                 None,
                 calc_indices,
+                math,
                 b,
             );
             b.i32_and();
         }
     }
     b.if_void();
-    emit_transition_body(s, tr, state_off, dst_id, col, layout, calc_indices, b);
+    emit_transition_body(s, tr, state_off, dst_id, col, layout, calc_indices, math, b);
     b.end();
 }
 
@@ -499,13 +592,22 @@ fn emit_transition_body(
     col: &IrCollect<'_>,
     layout: &WasmLayout,
     calc_indices: &BTreeMap<String, u32>,
+    math: &MathLib,
     b: &mut Body,
 ) {
     b.i32_const(0);
     b.i32_const(dst_id);
     b.i32_store(state_off);
     if let Some(eff) = &tr.effect {
-        emit_action_call(eff, col, layout, s.subject_type.as_deref(), calc_indices, b);
+        emit_action_call(
+            eff,
+            col,
+            layout,
+            s.subject_type.as_deref(),
+            calc_indices,
+            math,
+            b,
+        );
     }
     if let Some(m) = s.states.iter().find(|m| m.name == tr.target) {
         if let Some(ent) = &m.entry_action {
@@ -520,6 +622,7 @@ fn emit_transition_body(
                 layout,
                 s.subject_type.as_deref(),
                 calc_indices,
+                math,
                 b,
             );
         }
@@ -544,6 +647,7 @@ fn emit_action_call(
     layout: &WasmLayout,
     owner: Option<&str>,
     calc_indices: &BTreeMap<String, u32>,
+    math: &MathLib,
     b: &mut Body,
 ) {
     let Some(act) = col.actions.get(last(action_name)) else {
@@ -570,6 +674,7 @@ fn emit_action_call(
                     Some(s),
                     None,
                     calc_indices,
+                    math,
                     b,
                 );
             } else {
@@ -769,6 +874,7 @@ fn emit_run_steps(
     exports.push("run_steps".into());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_f64(
     expr: &Expr,
     params: &BTreeMap<String, u32>,
@@ -776,42 +882,117 @@ fn emit_f64(
     owner: Option<&str>,
     bindings: Option<&BTreeMap<String, String>>,
     calcs: &BTreeMap<String, u32>,
+    math: &MathLib,
     b: &mut Body,
 ) {
     match expr {
         Expr::Num { value, .. } => b.f64_const(*value),
         Expr::Bool(v) => b.f64_const(if *v { 1.0 } else { 0.0 }),
-        Expr::WithUnit(inner, _) => emit_f64(inner, params, layout, owner, bindings, calcs, b),
+        Expr::WithUnit(inner, _) => {
+            emit_f64(inner, params, layout, owner, bindings, calcs, math, b)
+        }
         Expr::Neg(inner) => {
-            emit_f64(inner, params, layout, owner, bindings, calcs, b);
+            emit_f64(inner, params, layout, owner, bindings, calcs, math, b);
             b.f64_neg();
         }
         Expr::Not(inner) => {
-            emit_i32(inner, params, layout, owner, bindings, calcs, b);
+            emit_i32(inner, params, layout, owner, bindings, calcs, math, b);
             b.i32_eqz();
             b.f64_convert_i32_s();
         }
         Expr::Ref(segs) => emit_ref_f64(segs, params, layout, owner, bindings, b),
         Expr::Call(name, args) => {
-            for a in args {
-                emit_f64(a, params, layout, owner, bindings, calcs, b);
-            }
-            if let Some(&idx) = calcs.get(last(name)) {
-                b.call(idx);
-            } else {
-                b.f64_const(0.0);
-            }
+            emit_call_f64(name, args, params, layout, owner, bindings, calcs, math, b);
         }
         Expr::If(cond, t, e) => {
-            emit_i32(cond, params, layout, owner, bindings, calcs, b);
+            emit_i32(cond, params, layout, owner, bindings, calcs, math, b);
             b.if_f64();
-            emit_f64(t, params, layout, owner, bindings, calcs, b);
+            emit_f64(t, params, layout, owner, bindings, calcs, math, b);
             b.else_op();
-            emit_f64(e, params, layout, owner, bindings, calcs, b);
+            emit_f64(e, params, layout, owner, bindings, calcs, math, b);
             b.end();
         }
-        Expr::Bin(op, l, r) => emit_bin_f64(*op, l, r, params, layout, owner, bindings, calcs, b),
+        Expr::Bin(op, l, r) => {
+            emit_bin_f64(*op, l, r, params, layout, owner, bindings, calcs, math, b)
+        }
         _ => b.f64_const(0.0),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_call_f64(
+    name: &str,
+    args: &[Expr],
+    params: &BTreeMap<String, u32>,
+    layout: &WasmLayout,
+    owner: Option<&str>,
+    bindings: Option<&BTreeMap<String, String>>,
+    calcs: &BTreeMap<String, u32>,
+    math: &MathLib,
+    b: &mut Body,
+) {
+    let fname = last(name);
+    if let Some(&idx) = calcs.get(fname) {
+        for a in args {
+            emit_f64(a, params, layout, owner, bindings, calcs, math, b);
+        }
+        b.call(idx);
+        return;
+    }
+    match (fname, args) {
+        ("abs", [x]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            b.f64_abs();
+        }
+        ("floor", [x]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            b.f64_floor();
+        }
+        ("ceil", [x]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            b.f64_ceil();
+        }
+        ("trunc", [x]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            b.f64_trunc();
+        }
+        ("nearest", [x]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            b.f64_nearest();
+        }
+        ("sqrt", [x]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            b.f64_sqrt();
+        }
+        ("min", [x, y]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            emit_f64(y, params, layout, owner, bindings, calcs, math, b);
+            b.f64_min();
+        }
+        ("max", [x, y]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            emit_f64(y, params, layout, owner, bindings, calcs, math, b);
+            b.f64_max();
+        }
+        ("copysign", [x, y]) => {
+            emit_f64(x, params, layout, owner, bindings, calcs, math, b);
+            emit_f64(y, params, layout, owner, bindings, calcs, math, b);
+            b.f64_copysign();
+        }
+        _ => {
+            if let Some(mf) = MathFn::from_name(fname) {
+                if args.len() == mf.arity() {
+                    if let Some(idx) = math.index(mf) {
+                        for a in args {
+                            emit_f64(a, params, layout, owner, bindings, calcs, math, b);
+                        }
+                        b.call(idx);
+                        return;
+                    }
+                }
+            }
+            b.f64_const(0.0);
+        }
     }
 }
 
@@ -863,12 +1044,13 @@ fn emit_bin_f64(
     owner: Option<&str>,
     bindings: Option<&BTreeMap<String, String>>,
     calcs: &BTreeMap<String, u32>,
+    math: &MathLib,
     b: &mut Body,
 ) {
     match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-            emit_f64(l, params, layout, owner, bindings, calcs, b);
-            emit_f64(r, params, layout, owner, bindings, calcs, b);
+            emit_f64(l, params, layout, owner, bindings, calcs, math, b);
+            emit_f64(r, params, layout, owner, bindings, calcs, math, b);
             match op {
                 BinOp::Add => b.f64_add(),
                 BinOp::Sub => b.f64_sub(),
@@ -884,6 +1066,7 @@ fn emit_bin_f64(
                 owner,
                 bindings,
                 calcs,
+                math,
                 b,
             );
             b.f64_convert_i32_s();
@@ -891,6 +1074,7 @@ fn emit_bin_f64(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_i32(
     expr: &Expr,
     params: &BTreeMap<String, u32>,
@@ -898,22 +1082,23 @@ fn emit_i32(
     owner: Option<&str>,
     bindings: Option<&BTreeMap<String, String>>,
     calcs: &BTreeMap<String, u32>,
+    math: &MathLib,
     b: &mut Body,
 ) {
     match expr {
         Expr::Bool(v) => b.i32_const(if *v { 1 } else { 0 }),
         Expr::Not(inner) => {
-            emit_i32(inner, params, layout, owner, bindings, calcs, b);
+            emit_i32(inner, params, layout, owner, bindings, calcs, math, b);
             b.i32_eqz();
         }
         Expr::Bin(BinOp::And, l, r) => {
-            emit_i32(l, params, layout, owner, bindings, calcs, b);
-            emit_i32(r, params, layout, owner, bindings, calcs, b);
+            emit_i32(l, params, layout, owner, bindings, calcs, math, b);
+            emit_i32(r, params, layout, owner, bindings, calcs, math, b);
             b.i32_and();
         }
         Expr::Bin(BinOp::Or, l, r) => {
-            emit_i32(l, params, layout, owner, bindings, calcs, b);
-            emit_i32(r, params, layout, owner, bindings, calcs, b);
+            emit_i32(l, params, layout, owner, bindings, calcs, math, b);
+            emit_i32(r, params, layout, owner, bindings, calcs, math, b);
             b.i32_or();
         }
         Expr::Bin(
@@ -921,8 +1106,8 @@ fn emit_i32(
             l,
             r,
         ) => {
-            emit_f64(l, params, layout, owner, bindings, calcs, b);
-            emit_f64(r, params, layout, owner, bindings, calcs, b);
+            emit_f64(l, params, layout, owner, bindings, calcs, math, b);
+            emit_f64(r, params, layout, owner, bindings, calcs, math, b);
             match op {
                 BinOp::Lt => b.f64_lt(),
                 BinOp::Le => b.f64_le(),
@@ -933,7 +1118,7 @@ fn emit_i32(
             }
         }
         other => {
-            emit_f64(other, params, layout, owner, bindings, calcs, b);
+            emit_f64(other, params, layout, owner, bindings, calcs, math, b);
             b.f64_const(0.0);
             b.f64_ne();
         }
