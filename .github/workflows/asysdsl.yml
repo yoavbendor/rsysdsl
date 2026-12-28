@@ -1,0 +1,76 @@
+name: asysdsl CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/asysdsl*"
+  pull_request:
+    branches:
+      - main
+      - "feat/asysdsl*"
+  workflow_dispatch:
+
+concurrency:
+  group: asysdsl-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  asysdsl-check-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache asysdsl Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: asysdsl
+          key: asysdsl-1.97.0
+
+      - name: Check formatting (rustfmt)
+        working-directory: asysdsl
+        run: |
+          rustfmt --check --edition 2021 \
+            crates/sysml-micro/src/*.rs crates/sysml-micro/tests/*.rs \
+            crates/asysdsl-net/src/*.rs crates/asysdsl-net/src/sim/*.rs crates/asysdsl-net/tests/*.rs \
+            crates/asysdsl-paint/src/*.rs crates/asysdsl-paint/tests/*.rs \
+            crates/asysdsl-cli/src/*.rs crates/asysdsl-cli/tests/*.rs
+
+      - name: Clippy (-D warnings)
+        working-directory: asysdsl
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run sysml-micro & parent rsysdsl parity suites (wasmi + OMG stdlib)
+        working-directory: asysdsl
+        env:
+          SYSML_LIBRARY_DIR: ${{ github.workspace }}/third_party/omg/sysml.library
+        run: |
+          cargo test -p sysml-micro \
+            --test golden_models_parity \
+            --test rsysdsl_parity \
+            --test wasm_execution \
+            --test differential_and_fuzz \
+            --test guardrail_parity \
+            --test ir_coverage_oracle
+
+      - name: Run asysdsl-net, asysdsl-paint, and CLI end-to-end suites
+        working-directory: asysdsl
+        env:
+          SYSML_LIBRARY_DIR: ${{ github.workspace }}/third_party/omg/sysml.library
+        run: |
+          cargo test -p asysdsl-net --test net_suite
+          cargo test -p asysdsl-paint --test paint_suite
+          cargo test -p asysdsl-cli --test cli_e2e --test net_cli_e2e --test paint_cli_e2e --test run_cli_e2e

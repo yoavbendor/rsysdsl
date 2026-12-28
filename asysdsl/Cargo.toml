@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/sysml-micro",
+    "crates/asysdsl-net",
+    "crates/asysdsl-paint",
     "crates/asysdsl-cli",
 ]
 
@@ -21,6 +23,9 @@ sysml-analyze = { path = "../crates/sysml-analyze" }
 sysml-lift = { path = "../crates/sysml-lift" }
 sysml-view = { path = "../crates/sysml-view" }
 sysml-micro = { path = "crates/sysml-micro" }
+asysdsl-net = { path = "crates/asysdsl-net" }
+asysdsl-paint = { path = "crates/asysdsl-paint" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic"] }

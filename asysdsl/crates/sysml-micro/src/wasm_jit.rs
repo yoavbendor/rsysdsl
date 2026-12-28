@@ -50,7 +50,7 @@ struct IrCollect<'a> {
 }
 
 /// Compile all behavioral elements of `model` directly to a standalone `.wasm` module.
-pub(crate) fn compile_model_to_wasm(model: &Model) -> CompiledWasm {
+pub fn compile_model_to_wasm(model: &Model) -> CompiledWasm {
     let mut layout = WasmLayout::default();
     let mut col = IrCollect {
         calcs: Vec::new(),
