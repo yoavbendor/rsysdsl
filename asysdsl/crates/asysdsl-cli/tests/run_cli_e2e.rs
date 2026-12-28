@@ -127,9 +127,13 @@ pkg P {
 "#;
 
 fn run_lamp(args: &[&str]) -> (bool, serde_json::Value, String) {
+    run_text(LAMP, args)
+}
+
+fn run_text(model: &str, args: &[&str]) -> (bool, serde_json::Value, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lamp.msysml");
-    fs::write(&path, LAMP).unwrap();
+    fs::write(&path, model).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_asysdsl"));
     command.arg("run").arg(&path).arg("--no-stdlib").args(args);
     let out = command.output().unwrap();
@@ -167,5 +171,72 @@ fn run_sets_values_and_names_what_it_does_not_know() {
     ] {
         let (is_ok, _, errors) = run_lamp(&args);
         assert!(!is_ok && errors.contains(word), "{args:?}: {errors}");
+    }
+}
+
+/// A limit that is passed in the middle of the run is missed, also when all is well at the end.
+#[test]
+fn a_limit_passed_during_the_run_is_missed() {
+    let limited = LAMP.replace(
+        "action On(",
+        "req Dim \"R-1\" on Lamp { attr limit = 0.5 [1]; attr actual = 0.0 [1] @evidence
+            require actual <= limit }
+        action On(",
+    );
+    let limited = limited.replace(
+        "attr hold = 1.0 [s]",
+        "attr hold = 1.0 [s]; satisfy Dim id: \"R-1\" (bind actual = lit)",
+    );
+    let press = ["--steps", "30", "--dt", "0.1", "--event", "0.5:Press"];
+    let (is_ok, result, errors) = run_text(&limited, &press);
+    assert_eq!(result["states"]["Light"], "Dark", "{errors}");
+    assert_eq!(result["attrs"]["Lamp::lit"], 0.0);
+    assert_eq!(result["requirements"]["Dim"], false);
+    assert_eq!(result["missed_first_at_s"]["Dim"], 0.5);
+    assert!(!is_ok);
+    // Without the event nothing is missed.
+    let (is_ok, result, _) = run_text(&limited, &[]);
+    assert!(is_ok && result["missed_first_at_s"].is_null());
+}
+
+/// What has yet to be reached is not missed: it counts at the end.
+#[test]
+fn a_goal_may_be_reached_later() {
+    let goal = LAMP.replace(
+        "action On(",
+        "req Bright \"R-1\" on Lamp { attr least = 0.5 [1]; attr actual = 0.0 [1] @evidence
+            require actual >= least }
+        action On(",
+    );
+    let goal = goal.replace(
+        "attr hold = 1.0 [s]",
+        "attr hold = 1.0 [s]; satisfy Bright id: \"R-1\" (bind actual = lit)",
+    );
+    let press = |steps| ["--steps", steps, "--dt", "0.1", "--event", "0.5:Press"];
+    assert!(run_text(&goal, &press("10")).0);
+    assert!(!run_text(&goal, &press("4")).0);
+    assert!(!run_text(&goal, &press("30")).0, "reached, then lost");
+}
+
+#[test]
+fn help_is_help_and_a_missing_file_is_named() {
+    let asysdsl = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_asysdsl"))
+            .args(args)
+            .output();
+        let out = out.unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    for args in [&["run", "--help"][..], &["check", "-h"], &["--help"]] {
+        let (is_ok, text) = asysdsl(args);
+        assert!(is_ok && text.contains("--event"), "{args:?}: {text}");
+    }
+    for command in ["run", "emit-sysml"] {
+        let (is_ok, text) = asysdsl(&[command, "nowhere.msysml"]);
+        assert!(
+            !is_ok && text.contains("nowhere.msysml"),
+            "{command}: {text}"
+        );
     }
 }

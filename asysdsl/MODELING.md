@@ -17,7 +17,10 @@ says `"ok": true` with no `diagnostics`, and `run` shows that it behaves as the 
 - **Source:** a `///` comment above each part, value and requirement says where it comes from:
   `/// Source: Cooler sheet, line 3: "12 V"`.
 - **Never invent a value.** What the source does not say is `attr mass = TBD("not in the sheet") [kg]`; a part, port,
-  connection or requirement that is open gets `@tbd("reason")` after its name.
+  connection or requirement that is open gets `@tbd("reason")` after its name. That is also the place for what is
+  undecided and has no number: `part Box @tbd("how loud it may be is not decided") { ... }`. A comment is not enough.
+- **At the end, go through the source line by line** and name for each line where it stands in the model: a value that
+  nothing computes with (a supply voltage) is easily forgotten, and no check can find it.
 - **Every value has a unit** of SI: `[kg]`, `[W]`, `[V]`, `[Pa]`, `[K]`, `[s]`, `[m^3]`, `[J/K]`, `[1/s]`, or `[1]` for a
   plain number. Factors are converted (`0.5 [kg] <= 600.0 [g]`), but `°C` has another zero than `K`: use `K`.
 - **Every requirement** has an ID and a `require` that can be computed, and a part that `satisfy`s it with a `bind` to a
@@ -119,7 +122,10 @@ transitions, all with `effect: Action` if needed:
 - `on Event from A -> B when temp > 280.0 and event.level > 0.5`: a guard names the values of the part, and those of
   the event as `event.x`;
 - `after 2.0 [s] from A -> B`: a time or a value of the part;
-- `when temp > 330.0 [K] from A -> B`: a condition, tried in every step.
+- `when temp > hottest from A -> B`: a condition, tried in every step.
+
+Write limits and times as values of the part and use their names, not numbers: only so can a run try others. Units are
+converted: grams of an event may be compared with kilograms of the part.
 
 In a transition the `exit` action comes first, then the `effect`, then the `entry` action. A state acts on the values of
 its own part only: what another part has to know goes there as an event, or both values stand in one part.
@@ -133,10 +139,13 @@ by name, and the result is per second. A value has one law: add up all that chan
 asysdsl run m.msysml --steps 600 --dt 0.1 --event 5:Start --event 20:Stop --set Plate::temp=280
 ```
 
-- `history` has the time of each change of mode, `states` the last mode, `attrs` the last values and `requirements`
-  which of them hold at the end. `ok` is false when one does not.
+- The run lasts `steps` times `dt` seconds. An event has to come before its end.
+- `history` has the time of each change of mode, `states` the last mode, `attrs` the last values.
+- `requirements` tells which hold. One that held and was then missed, even for a moment, is false, with the time in
+  `missed_first_at_s`; one that begins as missed has to hold at the end. `ok` is false when one is false.
 - `--event <seconds>:<Item>` sends an event to all states. Its values are those of the `item`.
-- `--set <Part::value>=<number>` begins with another value: try the edges (too hot, empty, no power).
+- `--set <Part::value>=<number>` begins with another value, in the unit that the model gives it: try the edges (too
+  hot, empty, no power). It works for the values of an event too: `--set Start::amount=200`.
 - Values are named by the type: `Fan::power`. Where a part has two or more of one type, each has values of its own:
   `Cooler::left::power`. A state acts on `Fan::power` only.
 - A value that is `TBD` is listed in `began_with_0_as_the_model_gives_no_value`: a result that needs it means nothing

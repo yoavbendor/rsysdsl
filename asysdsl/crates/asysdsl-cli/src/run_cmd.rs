@@ -108,16 +108,20 @@ impl Run {
             .iter()
             .map(|(m, mode)| json!({"t": 0.0, "state": m, "mode": mode}));
         history.extend(first);
+        let mut limits = Limits::new(layout);
+        limits.look(&mut vm, 0.0)?;
         let mut events = self.events.iter().peekable();
         for step in 0..=self.steps {
             let now = f64::from(step) * self.dt;
             while let Some((_, event)) = events.next_if(|(t, _)| *t <= now + 1e-9) {
                 send(&mut vm, layout, event)?;
                 note_changes(&vm, layout, now, &mut modes, &mut history)?;
+                limits.look(&mut vm, now)?;
             }
             if step < self.steps {
                 vm.call_f64_void("rk4_step", self.dt)?;
                 note_changes(&vm, layout, now + self.dt, &mut modes, &mut history)?;
+                limits.look(&mut vm, now + self.dt)?;
             }
         }
         if let Some((time, event)) = events.next() {
@@ -125,10 +129,7 @@ impl Run {
                 "`{event}` at {time} s comes after the end of the run"
             ));
         }
-        let mut requirements = BTreeMap::new();
-        for name in layout.exports.iter().filter(|e| e.starts_with("req_")) {
-            requirements.insert(name["req_".len()..].to_string(), vm.call_i32(name)? == 1);
-        }
+        let requirements = limits.verdicts();
         let mut attrs = BTreeMap::new();
         for (key, offset) in layout.attrs.iter().chain(&layout.instances) {
             // What a requirement takes from the design stands there.
@@ -149,6 +150,9 @@ impl Run {
             "history": history,
             "requirements": requirements,
         });
+        if !limits.missed_at.is_empty() {
+            result["missed_first_at_s"] = json!(limits.missed_at);
+        }
         if !layout.problems.is_empty() {
             result["not_simulated"] = json!(layout.problems);
         }
@@ -156,6 +160,46 @@ impl Run {
             result["began_with_0_as_the_model_gives_no_value"] = json!(layout.no_value);
         }
         Ok((is_ok, result))
+    }
+}
+
+/// The requirements over the whole run.
+struct Limits {
+    /// Name, and whether it holds now.
+    now: BTreeMap<String, bool>,
+    /// When one that held was first missed. What has yet to be reached is not missed.
+    missed_at: BTreeMap<String, f64>,
+}
+
+impl Limits {
+    fn new(layout: &WasmLayout) -> Self {
+        let names = layout.exports.iter().filter_map(|e| e.strip_prefix("req_"));
+        Self {
+            now: names.map(|name| (name.to_string(), false)).collect(),
+            missed_at: BTreeMap::new(),
+        }
+    }
+
+    fn look(&mut self, vm: &mut WasmRunner, time: f64) -> Result<(), String> {
+        for (name, held) in &mut self.now {
+            let holds = vm.call_i32(&format!("req_{name}"))? == 1;
+            if *held && !holds {
+                let first = self.missed_at.entry(name.clone());
+                first.or_insert((time * 1e9).round() / 1e9);
+            }
+            *held = holds;
+        }
+        Ok(())
+    }
+
+    /// Whether each holds at the end and was never missed after it held.
+    fn verdicts(&self) -> BTreeMap<&str, bool> {
+        let verdict =
+            |(name, holds): (&'_ String, &bool)| *holds && !self.missed_at.contains_key(name);
+        self.now
+            .iter()
+            .map(|r| (r.0.as_str(), verdict(r)))
+            .collect()
     }
 }
 
