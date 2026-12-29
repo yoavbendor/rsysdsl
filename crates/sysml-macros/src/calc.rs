@@ -58,6 +58,7 @@ fn calc_param(field: &syn::Field) -> syn::Result<TokenStream> {
     let mult = kv.get_str("mult").map(|m| parse_multiplicity_str(&m));
     let (mult, subsets) = (quote_opt_mult(&mult.or(rust_mult)), quote_opt_str(&subsets));
     let (value, is_default) = param_value(&kv);
+    let unit = quote_opt_str(&kv.get_str("unit"));
     Ok(quote! {
         ::sysml_dsl::ir::CalcParam {
             name: ::std::string::String::from(#name),
@@ -67,6 +68,7 @@ fn calc_param(field: &syn::Field) -> syn::Result<TokenStream> {
             multiplicity: #mult,
             value: #value,
             is_default: #is_default,
+            unit: #unit,
         }
     })
 }
@@ -78,12 +80,14 @@ fn calc_returns(kv: &KvArgs) -> TokenStream {
     let ty = ty.unwrap_or_default();
     let subsets = quote_opt_str(&kv.get_str("subsets"));
     let mult = quote_opt_mult(&kv.get_str("mult").map(|m| parse_multiplicity_str(&m)));
+    let return_unit = quote_opt_str(&kv.get_str("unit"));
     let result = kv.get_str("expr").unwrap_or_default();
     quote! {
         return_name: ::std::string::String::from(#name),
         return_type: ::std::string::String::from(#ty),
         return_subsets: #subsets,
         return_multiplicity: #mult,
+        return_unit: #return_unit,
         result_expr: ::sysml_dsl::ir::Formula::from(#result),
     }
 }
@@ -204,6 +208,7 @@ impl CalcBody {
                 multiplicity: ::std::option::Option::None,
                 value: ::std::option::Option::None,
                 is_default: false,
+                unit: ::std::option::Option::None,
             }
         });
         Ok(())

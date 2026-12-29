@@ -116,7 +116,6 @@ fn check_one_connection(
         return;
     }
     if let (Some((lt, lc)), Some((rt, rc))) = (lhs, rhs) {
-        check_port_pair(idx, &elem, lt, lc, rt, rc, diags);
         if let Some(via) = conn.type_name.as_deref() {
             check_interface_via(idx, &elem, via, lt, lc, rt, rc, diags);
         }
@@ -146,49 +145,6 @@ fn resolve_port_endpoint<'a>(
         cur_type = idx.child_part_type(cur_type, part_seg)?;
     }
     idx.port_usage_info(cur_type, rest[rest.len() - 1])
-}
-
-fn is_symmetric_port(idx: &SymIndex<'_>, port_name: &str) -> bool {
-    let mut cur = last(port_name);
-    for _ in 0..8 {
-        let Some(p) = idx.port(cur) else { return false };
-        if p.is_symmetric {
-            return true;
-        }
-        let Some(base) = p.specializes.first() else {
-            return false;
-        };
-        cur = last(base);
-    }
-    false
-}
-
-fn check_port_pair(
-    idx: &SymIndex<'_>,
-    elem: &str,
-    lt: &str,
-    lc: bool,
-    rt: &str,
-    rc: bool,
-    diags: &mut Vec<MicroDiagnostic>,
-) {
-    if last(lt) != last(rt) {
-        diags.push(MicroDiagnostic::error(
-            "bad_port_mismatch",
-            elem,
-            format!("incompatible port types `{lt}` and `{rt}`"),
-            "connect matching port types (one plain `MyPort`, one `~MyPort`), or mark `@tbd(\"reason\")`",
-        ));
-        return;
-    }
-    if lc == rc && !is_symmetric_port(idx, lt) {
-        diags.push(MicroDiagnostic::error(
-            "bad_port_polarity",
-            elem,
-            format!("port polarity mismatch: both ends are {}`{lt}`", if lc { "~" } else { "" }),
-            "make the receiving port conjugated (`~MyPort`), swap `from`/`to`, or mark the port `symmetric`",
-        ));
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

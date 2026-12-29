@@ -908,9 +908,10 @@ fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
         params: d
             .params
             .iter()
-            .map(|(n, _)| CalcParam {
+            .map(|(n, u)| CalcParam {
                 name: n.clone(),
                 type_name: "Real".into(),
+                unit: (!u.is_empty()).then(|| u.clone()),
                 ..Default::default()
             })
             .collect(),
@@ -924,6 +925,7 @@ fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
             .collect(),
         return_name: "result".into(),
         return_type: "Real".into(),
+        return_unit: (!d.return_unit.is_empty()).then(|| d.return_unit.clone()),
         result_expr: Formula::from(d.body.as_str()),
         rate_of: d.rate_of.clone(),
         ..Default::default()

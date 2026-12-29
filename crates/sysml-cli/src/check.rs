@@ -98,6 +98,62 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     Ok(report)
 }
 
+/// Like [`run_check`], plus shared IR behavior checks and optional frozen-package governance
+/// against a baseline `.sysml` or `.msysml` model file.
+pub fn run_check_with_baseline(
+    crate_dir: &Path,
+    skip_lint: bool,
+    baseline: Option<&Path>,
+    freezes: &[String],
+) -> Result<CheckReport, String> {
+    let mut report = run_check(crate_dir, skip_lint)?;
+    let Some(emitted_path) = report.emitted_sysml.clone() else {
+        return Ok(report);
+    };
+    let units = crate::source::read_units_with_std(&[std::path::PathBuf::from(&emitted_path)])?;
+    let candidate = lift_sysml_units(&units).model;
+    let behavior: Vec<_> = sysml_analyze::check_ir_behavior(&candidate)
+        .into_iter()
+        .map(of_ir_diag)
+        .collect();
+    if !behavior.is_empty() {
+        report.ok = false;
+        report.diagnostics.extend(behavior);
+    }
+    if let Some(base_path) = baseline {
+        let base_units = crate::source::read_units_with_std(&[base_path.to_path_buf()])?;
+        let base_model = lift_sysml_units(&base_units).model;
+        let frozen_diags: Vec<_> =
+            sysml_analyze::check_frozen_packages(&base_model, &candidate, freezes)
+                .into_iter()
+                .map(of_ir_diag)
+                .collect();
+        if !frozen_diags.is_empty() {
+            report.stage_reached = "freeze".into();
+            report.ok = false;
+            report.diagnostics.extend(frozen_diags);
+        }
+    }
+    Ok(report)
+}
+
+fn of_ir_diag(d: sysml_analyze::IrDiagnostic) -> CheckDiagnostic {
+    let stage = if d.code == "frozen_package" {
+        "freeze"
+    } else {
+        "behavior"
+    };
+    CheckDiagnostic {
+        stage: stage.into(),
+        severity: d.severity,
+        file: None,
+        line: None,
+        code: Some(d.code.clone()),
+        message: format!("[{}] {}: {}", d.code, d.element, d.message),
+        fix: format!("fix: {}", d.suggested_fix),
+    }
+}
+
 /// Check a `.msysml` file (with optional frozen packages and patch overlay) without `rustc`.
 pub fn run_check_msysml(
     file: &Path,
