@@ -117,6 +117,21 @@ impl<'m, 'a> Objects<'m, 'a> {
         (0..self.all.len()).filter(is_it).collect()
     }
 
+    /// Readable label for `object` (`Parent::child` for instances, otherwise the part def name).
+    pub fn label(&self, object: usize) -> String {
+        let obj = &self.all[object];
+        if obj.is_instance {
+            if let Some(&slot) = obj.values.values().next() {
+                let key = &self.slots[slot].key;
+                let tail = last(key);
+                if let Some(prefix) = key.strip_suffix(tail).and_then(|s| s.strip_suffix("::")) {
+                    return prefix.to_string();
+                }
+            }
+        }
+        obj.def.to_string()
+    }
+
     /// The value `path` (`motor.power`) of `object`.
     pub fn slot<S: AsRef<str>>(&self, object: usize, path: &[S]) -> Option<usize> {
         let (value, parts) = path.split_last()?;

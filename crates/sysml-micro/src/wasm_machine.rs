@@ -17,6 +17,10 @@ const MOST_AT_ONCE: i32 = 64;
 
 pub(crate) struct Machine<'a> {
     pub def: &'a StateDef,
+    /// Layout/export name (`Mode` for single instance, `<Parent>_<child>_Mode` for multi-instance).
+    pub name: String,
+    /// Target object instance in `Objects::all`, if bound to a specific part instance.
+    pub object: Option<usize>,
     pub modes: BTreeMap<String, i32>,
     /// Where the number of the current mode is.
     pub mode_at: u32,
@@ -29,10 +33,19 @@ impl<'a> Machine<'a> {
         let modes = def.states.iter().map(|m| m.name.clone()).zip(0..);
         Self {
             def,
+            name: def.name.clone(),
+            object: None,
             modes: modes.collect(),
             mode_at: 0,
             clock_at: None,
         }
+    }
+
+    pub fn for_instance(def: &'a StateDef, label: &str, object: usize) -> Self {
+        let mut m = Self::new(def);
+        m.name = format!("{}_{}", label.replace("::", "_"), def.name);
+        m.object = Some(object);
+        m
     }
 
     pub fn initial(&self) -> i32 {
@@ -164,7 +177,7 @@ impl<'a> Machines<'_, '_, 'a> {
             ..Scope::default()
         };
         if let Some(part) = m.def.subject_type.as_deref() {
-            scope.object = self.gen.objects.of_def(part);
+            scope.object = m.object.or_else(|| self.gen.objects.of_def(part));
             let prefixes = ["target", "subject", "self"];
             scope.env.parts.extend(prefixes.map(|name| (name, part)));
         }

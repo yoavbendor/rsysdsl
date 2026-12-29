@@ -38,7 +38,6 @@ sysml-net expect_no_errors  # the macro sysml_checks! calls it in the crate of a
 
 # sysml-micro APIs used by the `asysdsl` sub-workspace or integration tests.
 sysml-micro is_frozen       # queried by guardrail_parity tests to verify package locking
-sysml-micro emit_rust       # emits Rust DSL source from a session; verified by guardrail_parity
 sysml-micro emit_msysml     # emits canonical `.msysml` from IR; verified by golden_models_parity
 sysml-micro has_func        # checks WASM export presence in golden_models_parity
 sysml-micro call_i32_void   # invokes `inject_burst` in `asysdsl-net` and `asysdsl-cli`

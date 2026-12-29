@@ -1,0 +1,21 @@
+pkg DualPumps {
+  item Start {
+    attr level = 0.0 [1]
+  }
+  part Pump {
+    attr power = 0.0 [W]
+    attr rated = 100.0 [W]
+    exhibit PumpMode
+  }
+  action RunPump(p: &mut Pump) { p.power = p.rated }
+  state PumpMode on Pump {
+    initial Off
+    mode Off
+    mode On entry: RunPump
+    on Start from Off -> On when event.level > 0.5
+  }
+  part Station {
+    part left : Pump
+    part right : Pump
+  }
+}
