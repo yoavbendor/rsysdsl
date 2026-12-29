@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    # Named, so that a failure before a pipe counts (`-o pipefail`).
+    shell: bash
+
 jobs:
   compare:
     runs-on: ubuntu-latest
@@ -24,6 +29,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            poc/wasm-runtimes/runner
+            poc/wasm-runtimes/standalone
+            asysdsl
 
       - name: Get wasmtime, wasmer and wasm2c
         run: |
@@ -46,6 +58,9 @@ jobs:
           asysdsl/target/release/asysdsl emit-wasm pack.msysml -o pack.wasm --no-stdlib > /dev/null
           export RUNNER=poc/wasm-runtimes/runner/target/release/runner
           export WASMTIME=$PWD/tools/wasmtime/wasmtime WASMER=$PWD/tools/wasmer/bin/wasmer
+          # A name that `create-exe` 6.1.0 needs and its library lacks (see probestack.S).
+          nm tools/wasmer6/lib/libwasmer.a 2> /dev/null | grep -i "probestack$" | sort -u || true
+          cc -c poc/wasm-runtimes/probestack.S -o probestack.o && ar r tools/wasmer6/lib/libwasmer.a probestack.o
           export WASMER6=$PWD/tools/wasmer6/bin/wasmer LIBWASMER6=$PWD/tools/wasmer6/lib/libwasmer.a
           lscpu | grep "Model name"
           python3 poc/wasm-runtimes/bench.py pack.wasm --quick | tee -a "$GITHUB_STEP_SUMMARY"

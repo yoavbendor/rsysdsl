@@ -1,7 +1,9 @@
 //! Runs a program of `asysdsl emit-wasm` on three engines inside this process, and tells the times.
 //!
 //! runner wrap  IN.wasm OUT.wasm STEPS DT [CHECKSUM]   adds `bench`, `steps_only` and, with a checksum, `_start`
+//!                                                     (and for a name ending in `wasi.wasm` an import that `create-exe` insists on)
 //! runner ENGINE OUT.wasm STEPS DT                     one line of JSON
+//! runner precompile OUT.wasm X.cwasm                  wasmtime's machine code, for `standalone`
 //! runner start OUT.wasm                               calls `_start` with wasmi, and nothing else
 use std::time::Instant;
 
@@ -37,7 +39,16 @@ fn timed<T>(f: impl FnOnce() -> Res<T>) -> Res<(f64, T)> {
 /// Adds functions that need nothing from outside, so that each command line can start them.
 fn wrap(input: &str, output: &str, steps: i32, dt: f64, checksum: Option<&str>) -> Res<()> {
     let bytes = std::fs::read(input)?;
-    let text = wasmprinter::print_bytes(&bytes)?;
+    let mut text = String::new();
+    // With names in place of numbers, an import can be added without counting all functions anew.
+    wasmprinter::Config::new()
+        .name_unnamed(true)
+        .print(&bytes, &mut wasmprinter::PrintFmtWrite(&mut text))?;
+    if output.ends_with("wasi.wasm") {
+        let import =
+            "(module (import \"wasi_snapshot_preview1\" \"proc_exit\" (func $exit (param i32)))";
+        text = text.replacen("(module", import, 1);
+    }
     let end = text.rfind(')').ok_or("no module")?;
     let index = |name: &str| -> Res<String> {
         let line = format!("(export \"{name}\" (func ");
@@ -208,6 +219,13 @@ fn main() -> Res<()> {
             dt.parse()?,
             checksum.first().copied(),
         );
+    }
+    if let ["precompile", file, output] = args.as_slice() {
+        let engine = wasmtime::Engine::default();
+        return Ok(std::fs::write(
+            output,
+            engine.precompile_module(&std::fs::read(file)?)?,
+        )?);
     }
     if let ["start", file] = args.as_slice() {
         let engine = wasmi::Engine::default();

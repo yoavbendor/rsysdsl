@@ -8,7 +8,6 @@ import json
 import os
 import platform
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -29,7 +28,7 @@ def tool(name: str) -> str | None:
 
 
 def seconds(command: list, repeat: int = REPEAT) -> float:
-    """The median time of the whole process."""
+    """The best time of the whole process: other work on the computer only ever adds."""
     times = []
     for _ in range(repeat):
         start = time.perf_counter()
@@ -37,15 +36,12 @@ def seconds(command: list, repeat: int = REPEAT) -> float:
         times.append(time.perf_counter() - start)
         if done.returncode:
             sys.exit(f"{' '.join(map(str, command))}\nexit {done.returncode}\n{done.stderr[-1500:]}{done.stdout[-500:]}")
-    return statistics.median(times)
+    return min(times)
 
 
-def memory_mb(command: list) -> float:
-    """The most memory that the process held, measured in a process of its own."""
-    code = ("import resource,subprocess,sys;subprocess.run(sys.argv[1:],stdout=subprocess.DEVNULL,"
-            "stderr=subprocess.DEVNULL);print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)")
-    out = subprocess.run([sys.executable, "-c", code, *map(str, command)], capture_output=True, text=True)
-    return int(out.stdout) / 1024
+def wasi(steps: int) -> str:
+    """`create-exe` takes only letters in a file name."""
+    return {SHORT: "short", MEDIUM: "medium", LONG: "long"}[steps] + "wasi.wasm"
 
 
 def ways(folder: Path) -> list:
@@ -66,12 +62,12 @@ def ways(folder: Path) -> list:
                       "wasmu", lambda s: [wasmer, "run", made(s, "wasmu")]))
     if wasmer6 and library:
         found.append(("wasmer 6 create-exe", lambda s: [
-            wasmer6, "create-exe", "--cranelift", wasm(s), "-o", made(s, "exe"), "--library-path", library,
+            wasmer6, "create-exe", "--cranelift", folder / wasi(s), "-o", made(s, "exe"), "--library-path", library,
             "--use-system-linker"], "exe", lambda s: [made(s, "exe")]))
-    if wasmtime:
+    if runner:
         target = os.environ.get("STANDALONE_TARGET", HERE / "standalone/target")
         found.append(("own program with the compiled model inside (wasmtime)", lambda s: ["sh", "-ec", (
-            f"{wasmtime} compile {wasm(s)} -o {made(s, 'inside')}; MODEL={made(s, 'inside')} cargo build -q --release "
+            f"{runner} precompile {wasm(s)} {made(s, 'inside')}; MODEL={made(s, 'inside')} cargo build -q --release "
             f"--manifest-path {HERE}/standalone/Cargo.toml --target-dir {target}; "
             f"cp {target}/release/standalone {made(s, 'own')}")], "own", lambda s: [made(s, "own")]))
     if wasm2c:
@@ -92,11 +88,11 @@ def in_process(runner: str, module: Path) -> str:
     for engine in ("wasmi", "wasmi-fuel", "wasmtime", "wasmtime-fuel", "wasmer"):
         runs = [json.loads(subprocess.run([runner, engine, module, str(MEDIUM), DT], capture_output=True, text=True,
                                           check=True).stdout) for _ in range(REPEAT)]
-        mid = lambda key: statistics.median(r[key] for r in runs)
-        each = lambda key: f"{mid(key) / MEDIUM * 1e3:.2f} µs"
+        best = lambda key: min(r[key] for r in runs)
+        each = lambda key: f"{best(key) / MEDIUM * 1e3:.2f} µs"
         sums.update(r["checksum"] for r in runs)
-        load = f"{mid('load_ms'):.2f} ms" if mid("load_ms") else "-"
-        rows.append(f"| {engine} | {mid('compile_ms'):.1f} ms | {load} | {each('run_ms')} | {each('steps_only_ms')} | "
+        load = f"{best('load_ms'):.2f} ms" if best("load_ms") else "-"
+        rows.append(f"| {engine} | {best('compile_ms'):.1f} ms | {load} | {each('run_ms')} | {each('steps_only_ms')} | "
                     f"{each('from_host_ms')} |")
     if len(sums) != 1:
         sys.exit(f"the engines disagree: {sums}")
@@ -115,11 +111,12 @@ def main() -> None:
             # wasmtime tells the result; from there on every way has to reach the same.
             out = subprocess.run([runner, "wasmtime", plain, str(steps), DT], check=True, capture_output=True, text=True)
             total = json.loads(out.stdout)["checksum"]
-            subprocess.run([runner, "wrap", model, folder / f"x-{steps}.wasm", str(steps), DT, total], check=True)
+            for name in (f"x-{steps}.wasm", wasi(steps)):
+                subprocess.run([runner, "wrap", model, folder / name, str(steps), DT, total], check=True)
         print(f"{platform.machine()}, {os.cpu_count()} CPUs, {Path(model).stat().st_size / 1024:.0f} KB of WebAssembly, "
-              f"steps of {DT} s; medians of {REPEAT}\n")
-        print(f"| Whole process | Compile | File | {SHORT} step | {MEDIUM:,} steps | {LONG:,} steps | Memory |")
-        print("|---|---|---|---|---|---|---|")
+              f"steps of {DT} s; the best of {REPEAT}\n")
+        print(f"| Whole process | Compile | File | {SHORT} step | {MEDIUM:,} steps | {LONG:,} steps |")
+        print("|---|---|---|---|---|---|")
         for way, compiling, end, running in ways(folder):
             compile_time, size = "-", "-"
             if compiling:
@@ -127,9 +124,9 @@ def main() -> None:
                 compile_time = f"{seconds(compiling(LONG)) * 1e3:.0f} ms"
                 size = f"{(folder / f'x-{LONG}.{end}').stat().st_size / 1e6:.1f} MB"
                 seconds(compiling(MEDIUM), 1)
-            slow = 1 if "wasmi" in way else 3
+            slow = 2 if "wasmi" in way else REPEAT
             cells = [f"{seconds(running(SHORT)) * 1e3:.0f} ms", f"{seconds(running(MEDIUM)) * 1e3:.0f} ms",
-                     f"{seconds(running(LONG), slow):.2f} s", f"{memory_mb(running(MEDIUM)):.0f} MB"]
+                     f"{seconds(running(LONG), slow):.2f} s"]
             print(f"| {way} | {compile_time} | {size} | " + " | ".join(cells) + " |", flush=True)
         missing = [t for t in ("wasmtime", "wasmer", "wasmer6", "wasm2c", "node") if not tool(t)]
         print(f"\nNot found: {', '.join(missing)}\n" if missing else "")
