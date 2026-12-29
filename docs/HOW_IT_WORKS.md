@@ -69,7 +69,7 @@ into one like it, `rsysdsl-examples` ([`examples/showcase`](../examples/showcase
 
 ## What the tests prove
 
-`cargo test --workspace` runs everything. The parts to know when you judge the library:
+`cargo test --workspace` runs everything; `scripts/test-side-by-side.py` runs the same in about two thirds of the time. The parts to know when you judge the library:
 
 - **Wrong models do not compile:** `crates/sysml-dsl/tests/ui/` and `crates/sysml-net/tests/ui/` hold one
   file per mistake, with the exact message.

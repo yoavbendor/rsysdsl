@@ -134,7 +134,7 @@ jobs:
           cargo clippy --workspace --no-deps --all-targets -- -D warnings
 
       - name: Run full workspace test suite
-        run: cargo test --workspace
+        run: scripts/test-side-by-side.py --workspace
 
       # Our change to the bundled parser: the plans of the OMG library stay in its cache.
       - name: Test the library cache of the bundled parser
