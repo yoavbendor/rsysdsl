@@ -42,4 +42,3 @@ sysml-micro emit_msysml     # emits canonical `.msysml` from IR; verified by gol
 sysml-micro has_func        # checks WASM export presence in golden_models_parity
 sysml-micro call_i32_void   # invokes `inject_burst` in `asysdsl-net` and `asysdsl-cli`
 sysml-micro call_f64_n      # invokes exported `calc_*` functions in math/parity test suites
-sysml-micro compile_net_wasm # compiles `.net` specs to WASM for `asysdsl-net`, `asysdsl-paint`, and `asysdsl-cli`
