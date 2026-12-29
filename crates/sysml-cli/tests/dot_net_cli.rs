@@ -167,3 +167,71 @@ fn cli_dot_net_check_export_import_pcapng_and_feed() {
     );
     assert!(fs::read_to_string(&rust_out).unwrap().contains("pub fn "));
 }
+
+/// Two bursts into one port of a tenth of the speed: most of the video is lost.
+const OVERLOADED: &str = r#"
+net ADASNet {
+  duration 1.0 [s]
+  seed 7
+  gptp grandmaster ecu1 sync_interval 125 [ms] kp 0.7 ki 0.4
+  sensor cam1 [eth: 1 Gbps, vlan 10] {
+    drift_ppm 12.0
+    start_offset 20 [us]
+  }
+  sensor cam2 [eth: 1 Gbps, vlan 10] {
+    drift_ppm 12.0
+    start_offset 20 [us]
+  }
+  bridge sw1 [p1, p2, p3: 1 Gbps, vlan 10] {
+    shared_buffer 64000
+    queue_capacity 32000
+  }
+  ecu ecu1 [eth: 100 Mbps, vlan 10]
+  link c1: cam1.eth <-> sw1.p1 delay 50 [ns]
+  link c3: cam2.eth <-> sw1.p3 delay 50 [ns]
+  link c2: sw1.p2 <-> ecu1.eth delay 50 [ns]
+  stream video: cam1.eth -> ecu1.eth vlan 10 pcp 5 {
+    bytes 400000
+    period 33.333 [ms]
+    pattern burst
+    deadline 5 [ms]
+  }
+  stream video2: cam2.eth -> ecu1.eth vlan 10 pcp 5 {
+    bytes 400000
+    period 33.333 [ms]
+    pattern burst
+    deadline 5 [ms]
+  }
+  req sync_ok: sync_accuracy max_offset 1 [us] settle 500 [ms]
+  req vid_ok: stream_deadline video max_loss 0.0
+}
+"#;
+
+/// The page shows what `net-sim` finds, and not a picture of its own.
+#[test]
+fn the_page_of_an_overloaded_network_says_that_it_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.net");
+    let page = dir.path().join("a.html");
+    fs::write(&file, OVERLOADED).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(bin_path()).args(args).output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{error}");
+        (
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+            error,
+        )
+    };
+    let (file, out) = (file.to_str().unwrap(), page.to_str().unwrap());
+    let (_, said) = run(&["paint", file, "-o", out, "--title", "Too much"]);
+    assert!(said.contains("fail: vid_ok"), "{said}");
+    let html = fs::read_to_string(&page).unwrap();
+    assert!(html.contains("Too much"));
+
+    let (summary, _) = run(&["net-sim", file]);
+    let requirements = summary["requirements"].as_array().unwrap();
+    let video = requirements.iter().find(|r| r["id"] == "vid_ok").unwrap();
+    let measured = serde_json::to_string(&video["measured"]).unwrap();
+    assert!(html.contains(&measured), "{measured}");
+}

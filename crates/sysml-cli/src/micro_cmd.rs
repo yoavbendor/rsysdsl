@@ -109,23 +109,25 @@ fn is_rust_crate(files: &[PathBuf]) -> bool {
     files.len() == 1 && files[0].is_dir() && files[0].join("Cargo.toml").is_file()
 }
 
-fn paint_single_net(
-    files: &[PathBuf],
-    title: Option<&str>,
-    css: Option<&str>,
-) -> Result<Option<(String, String)>, String> {
+/// A network is drawn as the simulator of `net-sim` runs it.
+#[cfg(feature = "net")]
+fn paint_single_net(files: &[PathBuf], a: &PaintArgs) -> Result<Option<(String, String)>, String> {
     if files.len() != 1 || files[0].extension().is_none_or(|e| e != "net") {
         return Ok(None);
     }
-    let src = fs::read_to_string(&files[0])
-        .map_err(|e| format!("failed to read '{}': {e}", files[0].display()))?;
-    let spec = sysml_micro::net_dsl::parse_network(&src)?;
+    if a.css.is_some() {
+        return Err("`--css` is for the parts of a model: a network has no such page".into());
+    }
     let label = files[0].display().to_string();
-    let title = title
-        .map(str::to_string)
-        .unwrap_or_else(|| default_title(files, &label));
-    let html = sysml_paint::paint_net_html(&spec, &title, css)?;
+    let title = a.title.clone();
+    let title = title.unwrap_or_else(|| default_title(files, &label));
+    let html = crate::net::page_of_run(&files[0], &title)?;
     Ok(Some((title, html)))
+}
+
+#[cfg(not(feature = "net"))]
+fn paint_single_net(_: &[PathBuf], _: &PaintArgs) -> Result<Option<(String, String)>, String> {
+    Ok(None)
 }
 
 pub(crate) fn cmd_paint(a: PaintArgs, tool: &Tool) -> Outcome {
@@ -146,7 +148,7 @@ pub(crate) fn cmd_paint(a: PaintArgs, tool: &Tool) -> Outcome {
         let title = a.title.unwrap_or_else(|| default_title(&files, &label));
         let html = sysml_paint::paint_ir_html(&model, &title, css.as_deref())?;
         (title, html)
-    } else if let Some(pair) = paint_single_net(&files, a.title.as_deref(), css.as_deref())? {
+    } else if let Some(pair) = paint_single_net(&files, &a)? {
         pair
     } else if let Some((path, session)) = load_single_msysml(&a.source, !a.no_stdlib)? {
         let label = path.display().to_string();

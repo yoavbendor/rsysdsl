@@ -658,8 +658,7 @@ function paintAll() {
 
 function doStep() {
   if (!ex || !SCENE.step_export || !ex[SCENE.step_export]) return;
-  if (SCENE.kind === "network") ex[SCENE.step_export]();
-  else ex[SCENE.step_export](0.05);
+  ex[SCENE.step_export](0.05);
   stepCount++;
   paintAll();
 }
@@ -748,7 +747,7 @@ function parseClientCss(src) {
     running = !running;
     e.target.textContent = running ? "Pause" : "Run";
     e.target.classList.toggle("active", running);
-    if (running) timer = setInterval(doStep, SCENE.kind === "network" ? 350 : 80);
+    if (running) timer = setInterval(doStep, 80);
     else if (timer) { clearInterval(timer); timer = null; }
   });
   document.getElementById("btn-css").addEventListener("click", () => {
