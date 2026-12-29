@@ -1,0 +1,15 @@
+[package]
+name = "standalone"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+# No compiler inside: this program can only start what `wasmtime compile` of the same version made.
+wasmtime = { version = "=51.0.2", default-features = false, features = ["runtime", "std"] }
+
+[profile.release]
+debug = 0
+strip = true

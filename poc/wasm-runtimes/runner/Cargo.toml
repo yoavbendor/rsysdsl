@@ -1,0 +1,18 @@
+[package]
+name = "runner"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# A program of its own: the engines are large, and nothing else in the repository may depend on them.
+[workspace]
+
+[dependencies]
+wasmi = "=2.0.6"
+wasmtime = { version = "=51.0.2", default-features = false, features = ["runtime", "cranelift", "parallel-compilation", "std"] }
+wasmer = { version = "=7.5.0", default-features = false, features = ["sys", "cranelift", "wasmer-artifact-create", "wasmer-artifact-load"] }
+wasmprinter = "0.263"
+wat = "1"
+
+[profile.release]
+debug = 0

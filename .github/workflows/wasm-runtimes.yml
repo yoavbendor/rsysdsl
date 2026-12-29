@@ -1,0 +1,51 @@
+# The comparison of poc/wasm-runtimes on GitHub's computers. It runs only when something in that folder changes.
+name: wasm runtimes (POC)
+
+on:
+  push:
+    paths:
+      - "poc/wasm-runtimes/**"
+      - ".github/workflows/wasm-runtimes.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      WASMTIME_VERSION: "51.0.2"
+      WASMER_VERSION: "7.3.0"
+      # The last release with `create-exe`: 7.0 switched it off, and 7.4 removed it.
+      WASMER6_VERSION: "6.1.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+
+      - name: Get wasmtime, wasmer and wasm2c
+        run: |
+          get() { mkdir -p "tools/$1"; curl -sSfL --retry 3 "https://github.com/$2" | tar "x$3" -C "tools/$1" "${@:4}"; }
+          time get wasmtime "bytecodealliance/wasmtime/releases/download/v$WASMTIME_VERSION/wasmtime-v$WASMTIME_VERSION-x86_64-linux.tar.xz" J --strip-components=1
+          time get wasmer "wasmerio/wasmer/releases/download/v$WASMER_VERSION/wasmer-linux-amd64.tar.gz" z
+          time get wasmer6 "wasmerio/wasmer/releases/download/v$WASMER6_VERSION/wasmer-linux-amd64.tar.gz" z
+          sudo apt-get install -y -q wabt > /dev/null
+          ls -la tools/wasmtime tools/wasmer*/bin tools/wasmer6/lib
+          tools/wasmtime/wasmtime --version; tools/wasmer/bin/wasmer --version; tools/wasmer6/bin/wasmer --version; wasm2c --version
+
+      - name: Build the runner and asysdsl
+        run: |
+          time cargo build --release --manifest-path poc/wasm-runtimes/runner/Cargo.toml
+          time cargo build --release --manifest-path asysdsl/Cargo.toml -p asysdsl-cli
+
+      - name: Compare
+        run: |
+          python3 poc/wasm-runtimes/gen_model.py > pack.msysml
+          asysdsl/target/release/asysdsl emit-wasm pack.msysml -o pack.wasm --no-stdlib > /dev/null
+          export RUNNER=poc/wasm-runtimes/runner/target/release/runner
+          export WASMTIME=$PWD/tools/wasmtime/wasmtime WASMER=$PWD/tools/wasmer/bin/wasmer
+          export WASMER6=$PWD/tools/wasmer6/bin/wasmer LIBWASMER6=$PWD/tools/wasmer6/lib/libwasmer.a
+          lscpu | grep "Model name"
+          python3 poc/wasm-runtimes/bench.py pack.wasm --quick | tee -a "$GITHUB_STEP_SUMMARY"
