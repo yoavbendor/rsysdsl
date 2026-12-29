@@ -14,7 +14,6 @@ when it differs.
 ## Results
 
 In the sandbox (4 CPUs, Intel Xeon 2.1 GHz), the best of 5. Expect differences under 15 % to be noise.
-GitHub's numbers are in the summary of each run of the workflow `wasm runtimes (POC)`.
 
 | Whole process | Compile | File | 1 step | 6,000 steps | 200,000 steps |
 |---|---|---|---|---|---|
@@ -35,6 +34,34 @@ GitHub's numbers are in the summary of each run of the workflow `wasm runtimes (
 | wasmtime-fuel | 47.3 ms | 0.13 ms | 10.18 µs | 7.89 µs | 7.91 µs |
 | wasmer | 27.3 ms | 0.31 ms | 7.38 µs | 5.26 µs | 5.33 µs |
 
+On GitHub (`ubuntu-latest`, AMD EPYC 9V74, the best of 3):
+
+| Whole process | Compile | File | 1 step | 6,000 steps | 60,000 steps |
+|---|---|---|---|---|---|
+| wasmi (interpreter) | - | - | 4 ms | 541 ms | 5.39 s |
+| wasmtime run (compiles each time) | - | - | 52 ms | 118 ms | 0.62 s |
+| wasmtime compile | 51 ms | 0.3 MB | 6 ms | 65 ms | 0.57 s |
+| wasmer compile --cranelift | 47 ms | 0.4 MB | 14 ms | 72 ms | 0.53 s |
+| wasmer 6 create-exe | 3545 ms | 61.7 MB | 5 ms | 65 ms | 0.57 s |
+| own program with the compiled model inside (wasmtime) | 523 ms | 1.4 MB | 2 ms | 60 ms | 0.56 s |
+| wasm2c, then the C compiler | 2386 ms | 0.2 MB | 1 ms | 63 ms | 0.60 s |
+| node (V8, as in a browser) | - | - | 33 ms | 106 ms | 0.55 s |
+
+| Engine as a library | Compile | Load the compiled | per step | without limits | called for each step |
+|---|---|---|---|---|---|
+| wasmi | 0.7 ms | - | 93.51 µs | 41.21 µs | 41.85 µs |
+| wasmi-fuel | 0.7 ms | - | 99.01 µs | 45.06 µs | 45.56 µs |
+| wasmtime | 41.7 ms | 0.15 ms | 10.18 µs | 6.12 µs | 6.14 µs |
+| wasmtime-fuel | 54.2 ms | 0.15 ms | 19.64 µs | 16.16 µs | 16.23 µs |
+| wasmer | 29.7 ms | 0.26 ms | 9.20 µs | 5.60 µs | 5.74 µs |
+
+What an engine adds to a program that has it inside (sandbox, 4 jobs):
+
+| | Program | Libraries | Build from nothing |
+|---|---|---|---|
+| wasmi | 2.7 MB | 15 | 19 s |
+| wasmtime with its compiler | 11.7 MB | 90 | 166 s |
+
 ## What it says
 
 - All that make machine code are equally fast. The interpreter is about 9 times slower, but starts at once: for this
@@ -45,6 +72,15 @@ GitHub's numbers are in the summary of each run of the workflow `wasm runtimes (
   only, and for functions like ours it calls a name that its library lacks (`probestack.S` adds it).
 - Our own code decides more than the engine: with `x * x * x * x` in place of `pow(x, 4.0)` in the model, a step on
   wasmtime takes 3.9 µs in place of 7.6, with the same result to the last bit.
+
+## Which one for what
+
+| Use | Best |
+|---|---|
+| An agent's loop: change, compile, a short run | wasmi, as today |
+| Long runs, many variants | wasmtime as a library; compile once, run often |
+| A program to hand over | wasmtime's compiled model inside a small Rust program |
+| The smallest program, or a computer without Rust | wasm2c and a C compiler |
 
 ## Run it
 
