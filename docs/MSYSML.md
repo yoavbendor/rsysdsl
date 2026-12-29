@@ -1,13 +1,13 @@
 # Modelling a system in one `.msysml` file
 
-For people and coding agents that write models. You need the program `asysdsl` and no Rust:
+For people and coding agents that write models. You need the program `rsysdsl` and no Rust:
 
 | Command | What it does |
 | --- | --- |
-| `asysdsl check m.msysml` | reads and checks the model, in well under a second: do it after every step |
-| `asysdsl run m.msysml --steps 600 --dt 0.1` | compiles the model to WebAssembly and runs it here: values, modes and requirements |
-| `asysdsl emit-sysml m.msysml` | the SysML v2 text |
-| `asysdsl view m.msysml -o m.html` | diagrams; `paint` instead of `view`: parts that move, with the model running in the page |
+| `rsysdsl check m.msysml` | reads and checks the model, in well under a second: do it after every step |
+| `rsysdsl run m.msysml --steps 600 --dt 0.1` | compiles the model to WebAssembly and runs it here: values, modes and requirements |
+| `rsysdsl run m.msysml --steps 0 --emit-wasm m.wasm` | writes the compiled WebAssembly binary |
+| `rsysdsl view m.msysml -o m.html` | diagrams; `paint` instead of `view`: parts that move, with the model running in the page |
 
 `check` prints JSON. Each of the `diagnostics` has the `line`, the `problem` and a `fix`. The model is finished when it
 says `"ok": true` with no `diagnostics`, and `run` shows that it behaves as the source says.
@@ -100,7 +100,7 @@ pkg Cooler {
 }
 ```
 
-`asysdsl run cooler.msysml --steps 100 --dt 0.1 --event 1:Start` starts the fan after 1 s, and gives `On` at 1 s and
+`rsysdsl run cooler.msysml --steps 100 --dt 0.1 --event 1:Start` starts the fan after 1 s, and gives `On` at 1 s and
 `Off` at 6 s in `history`, and the plate at about 318 K in `attrs`.
 
 ## The parts of the language
@@ -136,7 +136,7 @@ by name, and the result is per second. A value has one law: add up all that chan
 ## Try it
 
 ```sh
-asysdsl run m.msysml --steps 600 --dt 0.1 --event 5:Start --event 20:Stop --set Plate::temp=280
+rsysdsl run m.msysml --steps 600 --dt 0.1 --event 5:Start --event 20:Stop --set Plate::temp=280
 ```
 
 - The run lasts `steps` times `dt` seconds. An event has to come before its end.
