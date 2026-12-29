@@ -67,7 +67,7 @@ fn after_a_run(model: &Model) -> (Values, BTreeMap<String, i32>, Values) {
 
 fn read(text: &str) -> Model {
     let mut session = MicroSession::new();
-    let report = session.apply_patch(text, true);
+    let report = session.apply_patch(text, false);
     assert!(report.ok, "{:#?}", report.diagnostics);
     session.sysml_model()
 }
