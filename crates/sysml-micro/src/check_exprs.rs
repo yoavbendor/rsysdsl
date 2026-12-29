@@ -10,6 +10,7 @@ use crate::check_types::SymIndex;
 use crate::diag::MicroDiagnostic;
 use crate::infer::{unit_named, CalcSigs, Env, Infer};
 use crate::lower::ProgramMeta;
+use crate::wasm_expr::names_in;
 
 pub(crate) fn check_expressions<'a>(
     idx: &SymIndex<'a>,
@@ -215,6 +216,36 @@ fn check_one_satisfy(
         }
     }
     check_bindings(idx, &elem, p, req, &sat.bindings, diags);
+    diags.extend(not_linked(idx, &elem, sat, req));
+}
+
+/// A condition on values that only the requirement has holds for every design, unless one of them is
+/// what was measured (`@evidence`).
+fn not_linked(
+    idx: &SymIndex<'_>,
+    elem: &str,
+    sat: &sysml_ir::SatisfyStmt,
+    req: &sysml_ir::RequirementDef,
+) -> Option<MicroDiagnostic> {
+    let trees = req.require_constraints.iter().filter_map(|c| c.tree().ok());
+    let mut names = Vec::new();
+    trees.for_each(|tree| names_in(tree, &mut names));
+    let own = names.iter().find(|path| path.len() == 1);
+    let is_told = !sat.bindings.is_empty() || names.iter().any(|path| path.len() > 1);
+    let is_measured = |a: &sysml_ir::AttributeUsage| {
+        a.is_evidence && names.iter().any(|path| a.known_as() == Some(&path[0]))
+    };
+    let is_told = is_told || req.attributes.iter().any(is_measured);
+    if is_told || idx.verified.contains(req.name.as_str()) {
+        return None;
+    }
+    let (name, attribute) = (&req.name, own.map(|path| path[0].as_str())?);
+    Some(MicroDiagnostic::warning(
+        "not_linked",
+        elem,
+        format!("no value of the design reaches `{name}`, so nothing is checked: a run says that it does not hold"),
+        format!("say which value it limits: `satisfy {name} ... (bind {attribute} = <value of the part>)`, or `budget(mass)` for a sum"),
+    ))
 }
 
 fn check_role_binding(

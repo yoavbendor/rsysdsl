@@ -14,7 +14,7 @@ use sysml_core::units::DimVal;
 use sysml_ir::expr::Expr;
 use sysml_ir::names::last;
 use sysml_ir::scope::{unique_names, Scoped};
-use sysml_ir::{ActionNode, CalcDef, Formula, Model, RequirementDef};
+use sysml_ir::{ActionNode, CalcDef, Formula, Model, RequirementDef, SatisfyStmt};
 
 use crate::check_types::SymIndex;
 use crate::infer::{unit_named, CalcSigs};
@@ -60,6 +60,15 @@ pub struct WasmLayout {
     /// Missing/TBD value keys actually read by each requirement (`req_name -> [keys]`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub req_missing: BTreeMap<String, Vec<String>>,
+    /// Requirements with a condition that reads no value of the design, so that nothing can break it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_linked: Vec<String>,
+    /// The same, but a verification case is said to check them. A run knows nothing about them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked_elsewhere: Vec<String>,
+    /// Values that are computed from one that the model does not give.
+    #[serde(skip)]
+    pub(crate) uncertain: BTreeSet<String>,
 }
 
 /// Compiled WebAssembly binary and its linear-memory layout metadata.
@@ -100,24 +109,18 @@ impl<'m, 'a> Compiler<'m, 'a> {
     fn new(idx: &'m SymIndex<'a>, objects: &'m Objects<'m, 'a>, calcs: &'a CalcSigs) -> Self {
         let mut machines = Vec::new();
         for (_, s) in &idx.user_states {
-            let insts: Vec<usize> = s
-                .subject_type
-                .as_deref()
-                .map(|sub| {
-                    objects
-                        .that_are(sub)
-                        .into_iter()
-                        .filter(|&o| objects.all[o].is_instance)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if insts.len() >= 2 {
-                for obj in insts {
-                    let label = objects.label(obj);
-                    machines.push(Machine::for_instance(s, &label, obj));
-                }
-            } else {
-                machines.push(Machine::new(s));
+            let parts = s.subject_type.as_deref().map(|part| objects.apart(part));
+            match parts.unwrap_or_default().as_slice() {
+                [] => machines.push(Machine::new(s)),
+                [only] => machines.push(Machine {
+                    object: Some(*only),
+                    ..Machine::new(s)
+                }),
+                several => machines.extend(
+                    several
+                        .iter()
+                        .map(|part| Machine::for_instance(s, &objects.label(*part), *part)),
+                ),
             }
         }
         let mut memory = Slot::offset(objects.slots.len());
@@ -157,12 +160,12 @@ impl<'m, 'a> Compiler<'m, 'a> {
             formulas.live.iter().for_each(|s| self.compute(*s, &mut b));
             self.add(&[], &[], None, b)
         });
-        let (checks, bound, req_missing) = self.requirements(refresh);
-        let check = emit_check_all_reqs(&mut self.module, &checks, &mut self.exports);
+        let reqs = self.requirements(refresh);
+        let check = emit_check_all_reqs(&mut self.module, &reqs.functions, &mut self.exports);
         let ticks = self.machines(refresh, init, &formulas);
         let step = self.rk4_step(refresh, &ticks);
         emit_run_steps(&mut self.module, step, check, &mut self.exports);
-        let layout = self.layout(scoped, bound, &formulas.cycles, req_missing);
+        let layout = self.layout(scoped, reqs, &formulas);
         CompiledWasm {
             bytes: self.module.finish(),
             layout,
@@ -219,13 +222,9 @@ impl<'m, 'a> Compiler<'m, 'a> {
         b.f64_store(Slot::offset(slot));
     }
 
-    /// `req_X() -> 0 | 1` for each requirement, bound attribute names, and missing slots read.
-    fn requirements(
-        &mut self,
-        refresh: Option<u32>,
-    ) -> (Vec<u32>, BTreeSet<String>, BTreeMap<String, Vec<usize>>) {
-        let (mut functions, mut bound) = (Vec::new(), BTreeSet::new());
-        let mut req_missing: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    /// `req_X() -> 0 | 1` for each requirement.
+    fn requirements(&mut self, refresh: Option<u32>) -> Requirements {
+        let mut out = Requirements::default();
         let idx = self.gen.idx;
         for (_, req) in &idx.user_reqs {
             let scopes = requirement_scopes(&self.gen, req);
@@ -240,14 +239,26 @@ impl<'m, 'a> Compiler<'m, 'a> {
                     self.gen.condition(scope, constraint, &mut b);
                     b.i32_and();
                 }
-                bound.extend(scope.bound.iter().filter_map(|(name, place)| match place {
-                    Place::Formula(_) => None,
-                    _ => Some(format!("{}::{name}", req.name)),
-                }));
+                let bound = scope.bound.iter();
+                out.bound
+                    .extend(bound.filter_map(|(name, place)| match place {
+                        Place::Formula(_) => None,
+                        _ => Some(format!("{}::{name}", req.name)),
+                    }));
             }
-            let req_reads = std::mem::replace(&mut *self.gen.read.borrow_mut(), saved_read);
-            self.gen.read.borrow_mut().extend(req_reads.iter().copied());
-            let missing: Vec<usize> = req_reads
+            let reads = std::mem::replace(&mut *self.gen.read.borrow_mut(), saved_read);
+            self.gen.read.borrow_mut().extend(reads.iter().copied());
+            if !self.is_linked(req, &scopes, &reads) {
+                match idx.verified.contains(req.name.as_str()) {
+                    true => out.checked_elsewhere.push(req.name.clone()),
+                    false => {
+                        out.not_linked.push(req.name.clone());
+                        b.i32_const(0);
+                        b.i32_and();
+                    }
+                }
+            }
+            let missing: Vec<usize> = reads
                 .into_iter()
                 .filter(|&slot| {
                     let it = &self.gen.objects.slots[slot];
@@ -256,12 +267,32 @@ impl<'m, 'a> Compiler<'m, 'a> {
                 })
                 .collect();
             if !missing.is_empty() {
-                req_missing.insert(req.name.clone(), missing);
+                out.missing.insert(req.name.clone(), missing);
             }
             let name = format!("req_{}", req.name);
-            functions.push(self.add(&[], &[ValType::I32], Some(&name), b));
+            let function = self.add(&[], &[ValType::I32], Some(&name), b);
+            out.functions.push(function);
         }
-        (functions, bound, req_missing)
+        out
+    }
+
+    /// Whether the design, or what was measured on it, can break `req`, whose conditions read `reads`.
+    fn is_linked(
+        &self,
+        req: &RequirementDef,
+        scopes: &[Scope<'_>],
+        reads: &BTreeSet<usize>,
+    ) -> bool {
+        let objects = self.gen.objects;
+        let is_of_part = |slot: &usize| objects.all[objects.slots[*slot].owner].kind == Kind::Part;
+        let is_told = |s: &Scope<'_>| s.bound.values().any(|p| matches!(p, Place::Nothing));
+        let of_req = req.attributes.iter().filter(|a| a.is_evidence);
+        let measured: Vec<_> = of_req.filter_map(|a| a.known_as()).collect();
+        let is_measured = |slot: &usize| measured.contains(&last(&objects.slots[*slot].key));
+        req.require_constraints.is_empty()
+            || reads.iter().any(is_measured)
+            || reads.iter().any(is_of_part)
+            || scopes.iter().any(is_told)
     }
 
     /// The functions for events, `init_defaults`, and those that are called in each step.
@@ -333,13 +364,7 @@ impl<'m, 'a> Compiler<'m, 'a> {
         self.add(&[ValType::F64], &[], Some("rk4_step"), b)
     }
 
-    fn layout(
-        &self,
-        scoped: &Scoped<'_>,
-        bound: BTreeSet<String>,
-        cycles: &BTreeSet<usize>,
-        req_missing: BTreeMap<String, Vec<usize>>,
-    ) -> WasmLayout {
+    fn layout(&self, scoped: &Scoped<'_>, reqs: Requirements, formulas: &Formulas) -> WasmLayout {
         let objects = self.gen.objects;
         let readable = |p: SimProblem| SimProblem {
             element: scoped.readable(&p.element),
@@ -348,7 +373,7 @@ impl<'m, 'a> Compiler<'m, 'a> {
         let mut out = WasmLayout {
             events: self.events.clone(),
             exports: self.exports.clone(),
-            bound: bound.iter().map(|b| scoped.readable(b)).collect(),
+            bound: reqs.bound.iter().map(|b| scoped.readable(b)).collect(),
             problems: self
                 .gen
                 .problems
@@ -357,14 +382,19 @@ impl<'m, 'a> Compiler<'m, 'a> {
                 .cloned()
                 .map(readable)
                 .collect(),
-            req_missing: self.readable_req_missing(scoped, req_missing),
+            req_missing: self.readable_req_missing(scoped, reqs.missing),
+            not_linked: reqs.not_linked,
+            checked_elsewhere: reqs.checked_elsewhere,
             ..WasmLayout::default()
         };
         debug_assert!(self.memory >= Slot::offset(objects.slots.len()));
         for (slot, it) in objects.slots.iter().enumerate() {
             let (key, owner) = (scoped.readable(&it.key), &objects.all[it.owner]);
             let is_read = self.gen.read.borrow().contains(&slot);
-            if cycles.contains(&slot) {
+            if formulas.uncertain.contains(&slot) {
+                out.uncertain.insert(key.clone());
+            }
+            if formulas.is_cyclic(slot) {
                 out.cycles.push(SimProblem {
                     element: key.clone(),
                     problem: format!("`{key}` is computed from itself"),
@@ -410,6 +440,18 @@ impl<'m, 'a> Compiler<'m, 'a> {
     }
 }
 
+/// The functions `req_X`, and what is to be known about the requirements.
+#[derive(Default)]
+struct Requirements {
+    functions: Vec<u32>,
+    /// `Limit::actual`: takes its value from the design.
+    bound: BTreeSet<String>,
+    /// The values without a number that each reads.
+    missing: BTreeMap<String, Vec<usize>>,
+    not_linked: Vec<String>,
+    checked_elsewhere: Vec<String>,
+}
+
 /// The values that are formulas.
 #[derive(Default)]
 struct Formulas {
@@ -419,6 +461,8 @@ struct Formulas {
     /// begins, or have only numbers in them.
     live: Vec<usize>,
     cycles: BTreeSet<usize>,
+    /// Those that need a value that the model does not give.
+    uncertain: BTreeSet<usize>,
 }
 
 impl Formulas {
@@ -444,6 +488,13 @@ impl Formulas {
         }
         for slot in reads.keys() {
             out.visit(*slot, &reads, &mut Vec::new());
+        }
+        for slot in &out.order {
+            let is_open =
+                |s: &usize| matches!(slots[*s].start, Start::Missing) || out.uncertain.contains(s);
+            if reads[slot].iter().any(is_open) {
+                out.uncertain.insert(*slot);
+            }
         }
         let changed = changed_by_behavior(gen);
         let is_live = |s: &&usize| !changed.contains(s) && !reads[s].is_empty();
@@ -574,6 +625,25 @@ fn calc_body<'a>(gen: &Gen<'_, 'a>, c: &'a CalcDef) -> Body {
     b
 }
 
+/// The parts that say that they satisfy `req`: those that the system has, or if none does all of them.
+fn satisfied_by<'a>(gen: &Gen<'_, 'a>, req: &RequirementDef) -> Vec<(usize, Vec<&'a SatisfyStmt>)> {
+    let objects = gen.objects;
+    let parts = (0..objects.all.len()).filter(|o| objects.all[*o].kind == Kind::Part);
+    let mut out: Vec<_> = parts
+        .filter_map(|object| {
+            let lineage = gen.idx.lineage(objects.all[object].def).into_iter();
+            let all = lineage.flat_map(|d| &d.satisfies);
+            let of_req: Vec<_> = all.filter(|s| last(&s.requirement) == req.name).collect();
+            (!of_req.is_empty()).then_some((object, of_req))
+        })
+        .collect();
+    let in_use = objects.in_use();
+    if out.iter().any(|(object, _)| in_use.contains(object)) {
+        out.retain(|(object, _)| in_use.contains(object));
+    }
+    out
+}
+
 /// What the names of `req` mean for each part that satisfies it, or without any the values that it
 /// has itself.
 fn requirement_scopes<'a>(gen: &Gen<'_, 'a>, req: &'a RequirementDef) -> Vec<Scope<'a>> {
@@ -593,16 +663,8 @@ fn requirement_scopes<'a>(gen: &Gen<'_, 'a>, req: &'a RequirementDef) -> Vec<Sco
         scope
     };
     let mut out: Vec<Scope<'a>> = Vec::new();
-    for (object, it) in gen.objects.all.iter().enumerate() {
-        if it.kind != Kind::Part {
-            continue;
-        }
-        let satisfies = gen
-            .idx
-            .lineage(it.def)
-            .into_iter()
-            .flat_map(|d| &d.satisfies);
-        for satisfy in satisfies.filter(|s| last(&s.requirement) == req.name) {
+    for (object, satisfies) in satisfied_by(gen, req) {
+        for satisfy in satisfies {
             let mut scope = new_scope();
             for binding in &satisfy.bindings {
                 let place = match (&binding.value, binding.total) {

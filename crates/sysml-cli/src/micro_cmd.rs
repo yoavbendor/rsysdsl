@@ -160,6 +160,12 @@ pub(crate) fn cmd_paint(a: PaintArgs, tool: &Tool) -> Outcome {
 }
 
 pub(crate) fn cmd_run(a: RunArgs, tool: &Tool) -> Outcome {
+    if !(a.dt.is_finite() && a.dt > 0.0) {
+        return Err(format!(
+            "`--dt {}` is no time step: give a number of seconds above 0",
+            a.dt
+        ));
+    }
     let set = parse_sets(&a.set)?;
     let events = parse_events(&a.events)?;
     let compiled = compile_source_wasm(&a.source, !a.no_stdlib, tool)?;
@@ -210,16 +216,19 @@ struct ScheduledEvent {
     payload: Vec<(String, f64)>,
 }
 
+/// `inf` and `nan` can be read as numbers, but are no value of a model.
+fn number(text: &str, of: &str) -> Result<f64, String> {
+    let value = text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    value.ok_or_else(|| format!("`{text}` in `{of}` is not a number"))
+}
+
 fn parse_sets(raw: &[String]) -> Result<Vec<(String, f64)>, String> {
     raw.iter()
         .map(|entry| {
             let (k, v) = entry
                 .split_once('=')
                 .ok_or_else(|| format!("`--set {entry}` has no `=`"))?;
-            let val = v
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| format!("`{v}` in `--set {entry}` is not a number"))?;
+            let val = number(v, &format!("--set {entry}"))?;
             Ok((k.trim().to_string(), val))
         })
         .collect()
@@ -238,10 +247,7 @@ fn parse_event_spec(spec: &str) -> Result<(String, Vec<(String, f64)>), String> 
         let (k, v) = item
             .split_once('=')
             .ok_or_else(|| format!("payload `{item}` in `{spec}` has no `=`"))?;
-        let val = v
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| format!("`{v}` in `{spec}` is not a number"))?;
+        let val = number(v, spec)?;
         payload.push((k.trim().to_string(), val));
     }
     Ok((name.trim().to_string(), payload))
@@ -254,10 +260,12 @@ fn parse_events(raw: &[String]) -> Result<Vec<ScheduledEvent>, String> {
             let (t, rest) = entry
                 .split_once(':')
                 .ok_or_else(|| format!("`--event {entry}` has no `:`"))?;
-            let time = t
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| format!("`{t}` in `--event {entry}` is not a number"))?;
+            let time = number(t, &format!("--event {entry}"))?;
+            if time < 0.0 {
+                return Err(format!(
+                    "`--event {entry}` is before the start: the run begins at 0 s"
+                ));
+            }
             let (name, payload) = parse_event_spec(rest)?;
             Ok(ScheduledEvent {
                 time,
@@ -367,10 +375,15 @@ fn build_run_report(
     for req in tbd_required.keys() {
         requirements.insert(req.clone(), false);
     }
-    let mut attrs = BTreeMap::new();
+    requirements.retain(|req, _| !layout.checked_elsewhere.contains(req));
+    let (mut attrs, mut not_a_number) = (BTreeMap::new(), Vec::new());
     for (key, off) in layout.attrs.iter().chain(&layout.instances) {
         if !layout.bound.contains(key) {
-            attrs.insert(key.clone(), json!(vm.read_f64(*off)?));
+            let value = vm.read_f64(*off)?;
+            if !value.is_finite() {
+                not_a_number.push(key.clone());
+            }
+            attrs.insert(key.clone(), json!(value));
         }
     }
     let is_ok = requirements.values().all(|holds| *holds)
@@ -391,12 +404,7 @@ fn build_run_report(
     if !limits.missed_at.is_empty() {
         result["missed_first_at_s"] = json!(limits.missed_at);
     }
-    if !layout.problems.is_empty() {
-        result["not_simulated"] = json!(layout.problems);
-    }
-    if !layout.no_value.is_empty() {
-        result["began_with_0_as_the_model_gives_no_value"] = json!(layout.no_value);
-    }
+    add_what_is_open(&mut result, layout, &not_a_number, overridden);
     if !tbd_required.is_empty() {
         result["tbd_required"] = json!(tbd_required);
         result["tbd_fix"] = json!(
@@ -404,6 +412,39 @@ fn build_run_report(
         );
     }
     Ok((is_ok, result))
+}
+
+/// What the run could not simulate, check or compute.
+fn add_what_is_open(
+    result: &mut Value,
+    layout: &WasmLayout,
+    not_a_number: &[String],
+    overridden: &std::collections::BTreeSet<String>,
+) {
+    if !layout.problems.is_empty() {
+        result["not_simulated"] = json!(layout.problems);
+    }
+    let no_value = layout
+        .no_value
+        .iter()
+        .filter(|key| !overridden.contains(*key));
+    let lists = [
+        ("not_linked", layout.not_linked.clone()),
+        ("checked_elsewhere", layout.checked_elsewhere.clone()),
+        ("not_a_number", not_a_number.to_vec()),
+        (
+            "began_with_0_as_the_model_gives_no_value",
+            no_value.cloned().collect(),
+        ),
+    ];
+    for (name, list) in lists.into_iter().filter(|(_, list)| !list.is_empty()) {
+        result[name] = json!(list);
+    }
+    if !layout.not_linked.is_empty() {
+        result["not_linked_fix"] = json!(
+            "nothing of the design reaches these requirements: `bind` an attribute of each to a value of the part that satisfies it"
+        );
+    }
 }
 
 struct Limits {
@@ -546,13 +587,19 @@ fn send_event(
             )
         })?;
     let (ev_name, id) = resolved;
+    let mut before = Vec::new();
     for (field, value) in &event.payload {
         let key = format!("{ev_name}::{field}");
         let (_, off) = attr_offset(layout, &key)?;
+        before.push((off, vm.read_f64(off)?));
         vm.write_f64(off, *value)?;
     }
     for machine in layout.states.keys() {
         vm.call_i32_i32(&format!("step_state_{machine}"), *id)?;
+    }
+    // The values belong to this event only, not to the next of its kind.
+    for (off, value) in before.into_iter().rev() {
+        vm.write_f64(off, value)?;
     }
     Ok(())
 }

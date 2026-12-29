@@ -34,6 +34,8 @@ pub enum MathFn {
     Tan,
     Atan,
     Atan2,
+    /// The number itself, or not a number if it is infinite: no limit holds for that.
+    Finite,
 }
 
 impl MathFn {
@@ -75,7 +77,8 @@ impl MathFn {
             | Self::Sin
             | Self::Cos
             | Self::Tan
-            | Self::Atan => 1,
+            | Self::Atan
+            | Self::Finite => 1,
             Self::Pow | Self::SinCosCore | Self::Atan2 => 2,
             Self::Clamp => 3,
         }
@@ -181,6 +184,7 @@ impl MathLib {
                 MathFn::Tan => body_tan(self.indices[&MathFn::SinCosCore]),
                 MathFn::Atan => body_atan(),
                 MathFn::Atan2 => body_atan2(self.indices[&MathFn::Atan]),
+                MathFn::Finite => body_finite(),
             };
             module.set_func_body(self.indices[&f], body);
         }
@@ -217,6 +221,15 @@ fn body_round() -> Body {
     b.f64_sub();
     b.f64_ceil();
     b.end();
+    b
+}
+
+/// `x + (x - x)`
+fn body_finite() -> Body {
+    let mut b = Body::default();
+    (0..3).for_each(|_| b.local_get(0));
+    b.f64_sub();
+    b.f64_add();
     b
 }
 
