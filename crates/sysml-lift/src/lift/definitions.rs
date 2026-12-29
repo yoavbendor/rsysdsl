@@ -537,6 +537,7 @@ impl LifterCtx {
                 multiplicity: multiplicity_of(u),
                 value: value_of(u),
                 is_default: is_default(u),
+                unit: None,
             });
         } else if let (Some(name), Some(expr)) = (name, value_of(u)) {
             out.locals.push(CalcLocal { name, expr });

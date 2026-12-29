@@ -30,6 +30,19 @@ pub(crate) fn check_program(model: &Model, meta: &ProgramMeta) -> Vec<MicroDiagn
     check_behavior(&idx, &meta.calc_sigs, &mut diags);
     check_pl_and_safety(&idx, meta, &mut diags);
     check_logic(&meta.logic, &mut diags);
+    for d in sysml_analyze::check_ir_behavior(&scoped.model) {
+        let already = diags
+            .iter()
+            .any(|e| e.code == d.code && e.element == d.element);
+        if !already {
+            diags.push(MicroDiagnostic::error(
+                d.code,
+                d.element,
+                d.message,
+                d.suggested_fix,
+            ));
+        }
+    }
     for d in &mut diags {
         d.element = scoped.readable(&d.element);
         d.problem = scoped.readable(&d.problem);

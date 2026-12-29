@@ -150,13 +150,6 @@ impl<'a> SymIndex<'a> {
             .copied()
     }
 
-    pub fn port(&self, name: &str) -> Option<&'a PortDef> {
-        self.ports
-            .get(name)
-            .or_else(|| self.ports.get(last(name)))
-            .copied()
-    }
-
     pub fn interface(&self, name: &str) -> Option<&'a InterfaceDef> {
         self.interfaces
             .get(name)

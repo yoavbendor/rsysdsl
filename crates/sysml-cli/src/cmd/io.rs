@@ -484,9 +484,13 @@ pub(crate) struct CheckArgs {
     #[arg(long)]
     patch: Vec<PathBuf>,
 
-    /// Freeze package name(s) so subsequent `--patch` overlays cannot modify them (`.msysml`).
+    /// Freeze package name(s) so subsequent `--patch` overlays or crate edits cannot modify them.
     #[arg(long)]
     freeze: Vec<String>,
+
+    /// Baseline `.sysml` or `.msysml` model file to compare `--freeze` packages against.
+    #[arg(long)]
+    baseline: Option<PathBuf>,
 
     /// Skip the OMG stdlib audit when checking `.msysml` inputs.
     #[arg(long)]
@@ -500,10 +504,12 @@ pub(crate) struct CheckArgs {
 pub(crate) fn cmd_check(a: CheckArgs, tool: &Tool) -> Outcome {
     let done = if crate::source::is_msysml(&a.dir) {
         check::run_check_msysml(&a.dir, &a.patch, &a.freeze, a.no_lint, a.no_stdlib)
-    } else if !a.patch.is_empty() || !a.freeze.is_empty() || a.no_stdlib {
-        Err("`--patch`, `--freeze`, and `--no-stdlib` currently require a `.msysml` file".into())
+    } else if !a.patch.is_empty() || a.no_stdlib {
+        Err("`--patch` and `--no-stdlib` currently require a `.msysml` file".into())
+    } else if !a.freeze.is_empty() && a.baseline.is_none() {
+        Err("`--freeze` on a Rust model crate requires `--baseline <FILE>`".into())
     } else {
-        check::run_check(&a.dir, a.no_lint)
+        check::run_check_with_baseline(&a.dir, a.no_lint, a.baseline.as_deref(), &a.freeze)
     };
     log_check(&a.dir, &done);
     let report = done?;

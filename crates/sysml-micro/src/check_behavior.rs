@@ -21,7 +21,6 @@ pub(crate) fn check_behavior<'a>(
     diags: &mut Vec<MicroDiagnostic>,
 ) {
     check_calls_end(idx, diags);
-    let mut laws = BTreeMap::new();
     for (pkg, c) in &idx.user_calcs {
         let Some(sig) = calcs.get(&c.name) else {
             continue;
@@ -30,14 +29,6 @@ pub(crate) fn check_behavior<'a>(
         check_calc(idx, calcs, &elem, c, sig, diags);
         if let Some(field) = &c.rate_of {
             check_law(idx, &elem, field, sig, diags);
-            if let Some(other) = laws.insert(field, &c.name) {
-                diags.push(MicroDiagnostic::error(
-                    "duplicate_rate",
-                    elem,
-                    format!("`{field}` already has a law: `{other}`"),
-                    "add the two rates in one `calc`",
-                ));
-            }
         }
     }
     for (pkg, a) in &idx.user_actions {

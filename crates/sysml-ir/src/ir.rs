@@ -1113,6 +1113,9 @@ pub struct CalcParam {
     /// `in a : Real default 1.0;`: a usage may give it another value.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_default: bool,
+    /// Optional SI unit symbol for this parameter (e.g. `"W"`, `"K"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1138,6 +1141,9 @@ pub struct CalcDef {
     pub return_subsets: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_multiplicity: Option<Multiplicity>,
+    /// Optional SI unit symbol for the return value (e.g. `"K/s"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_unit: Option<String>,
     pub result_expr: Formula,
     /// The feature (`Part::feature`) whose change per second this calc gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
