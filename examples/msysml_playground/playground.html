@@ -143,14 +143,18 @@
     pointer-events: none;
   }
   .right-body.stale iframe, .right-body.stale #sysml-wrap { opacity: 0.62; transition: opacity 0.15s; }
-  iframe.preview { width: 100%; height: 100%; border: 0; background: #fff; display: none; }
-  iframe.preview.active { display: block; }
+  iframe.preview {
+    position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
+    visibility: hidden; pointer-events: none; z-index: 0;
+  }
+  iframe.preview.active { visibility: visible; pointer-events: auto; z-index: 1; }
   #sysml-wrap {
-    display: none; width: 100%; height: 100%; overflow: auto;
+    position: absolute; inset: 0; width: 100%; height: 100%; overflow: auto;
     padding: 12px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
     background: #f8fafc;
+    visibility: hidden; pointer-events: none; z-index: 0;
   }
-  #sysml-wrap.active { display: block; }
+  #sysml-wrap.active { visibility: visible; pointer-events: auto; z-index: 1; }
   #sysml-code { margin: 0; white-space: pre; }
   .tok-kw { color: #0369a1; font-weight: 600; }
   .tok-str { color: #15803d; }
