@@ -17,7 +17,7 @@ fn docs_msysml_guide_example_audits_and_runs() {
     let mut vm = WasmRunner::new(&compiled.bytes, 50_000_000).expect("load wasm");
     vm.call_void("init_defaults").unwrap();
     let start_id = compiled.layout.events["Start"];
-    let state_off = compiled.layout.states["M"];
+    let state_off = compiled.layout.states["FanMode"];
     for step in 0..100 {
         if step == 10 {
             for s in compiled.layout.states.keys() {
