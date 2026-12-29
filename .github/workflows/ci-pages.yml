@@ -74,9 +74,15 @@ jobs:
         run: cargo check -p embedded-flight-controller --no-default-features
 
       # The snapshots of refused models hold the pinned compiler's text; here the refusal itself and
-      # our own message are compared.
-      - name: Run full workspace test suite
-        run: scripts/check-refusals.sh --workspace
+      # our own message are compared. PRs check only the two crates with trybuild snapshots; main and
+      # nightly rerun the full workspace.
+      - name: Run refusal snapshots (PR) / full workspace test suite (main, nightly)
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            scripts/check-refusals.sh -p sysml-dsl -p sysml-net
+          else
+            scripts/check-refusals.sh --workspace
+          fi
 
   rust-tests:
     runs-on: ubuntu-latest
@@ -111,8 +117,9 @@ jobs:
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      # Unused private code is a warning of the compiler; unused public code only the script finds.
-      - name: Check workspace and test targets, without warnings or unused code
+      # Unused private code is a warning of the compiler (checked by clippy --all-targets -D warnings
+      # below); unused public code only the script finds.
+      - name: Source guards and Cargo.lock freshness
         run: |
           # Fails if `Cargo.lock` lacks a dependency of a `Cargo.toml`: commit it with that change.
           cargo metadata --locked --format-version 1 > /dev/null
@@ -123,8 +130,6 @@ jobs:
           python3 scripts/model-checks-line.py
           python3 scripts/readme-counts.py
           python3 scripts/reviewed.py
-          cargo check --workspace --tests --message-format short 2>&1 | tee /tmp/check.log
-          if grep -q "warning" /tmp/check.log; then exit 1; fi
 
       - name: Check #![no_std] Ferrocene embedded flight controller
         run: cargo check -p embedded-flight-controller --no-default-features
@@ -142,20 +147,26 @@ jobs:
       - name: Test the library cache of the bundled parser
         run: cargo test -p sysmlv2-model --lib library_plans
 
-      # A minute of damaged .sysml files. At night with another seed, and other expressions to compare
-      # Rust with SysML on: what they find is printed with its seed.
+      # `agreement` already ran in `test-side-by-side.py --workspace` with the default seed and count.
+      # PRs run 15 s of damaged .sysml files only; main and nightly run 60 s and rerun `agreement`
+      # (with a fresh seed and 1500 expressions on the nightly schedule).
       - name: Damaged files, random expressions
         env:
-          DAMAGE_SECONDS: "60"
+          DAMAGE_SECONDS: ${{ github.event_name == 'pull_request' && '15' || '60' }}
           NIGHTLY_SEED: ${{ github.event_name == 'schedule' && github.run_id || '' }}
         run: |
-          if [ -n "$NIGHTLY_SEED" ]; then
-            export DAMAGE_SEED=$NIGHTLY_SEED AGREEMENT_SEED=$NIGHTLY_SEED AGREEMENT_COUNT=1500
-            echo "seed $NIGHTLY_SEED"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            cargo test -p sysml-lift --test damaged_input -- --nocapture
+          else
+            if [ -n "$NIGHTLY_SEED" ]; then
+              export DAMAGE_SEED=$NIGHTLY_SEED AGREEMENT_SEED=$NIGHTLY_SEED AGREEMENT_COUNT=1500
+              echo "seed $NIGHTLY_SEED"
+            fi
+            cargo test -p sysml-lift --test damaged_input --test agreement -- --nocapture
           fi
-          cargo test -p sysml-lift --test damaged_input --test agreement -- --nocapture
 
       - name: Measure sysml-net test coverage (ratchet >= 88% lines)
+        if: github.event_name != 'pull_request'
         run: python3 scripts/sysml-net-coverage.py --min-line-coverage 88
 
       # The modeling lifecycle end to end with the real tools (next.py, ratchet.py with cargo and
@@ -234,11 +245,16 @@ jobs:
       - name: Build static GitHub Pages showcase
         run: ./scripts/build-pages-site.sh _site
 
-      # What the tool prints for every example, byte for byte, and the instructions of three typical runs.
+      # What the tool prints for every example, byte for byte. PRs skip valgrind instruction counts;
+      # main and nightly install valgrind and check instruction counts too.
       - name: Compare with the golden record
         run: |
-          sudo apt-get update -qq && sudo apt-get install -qq -y valgrind > /dev/null
-          python3 scripts/golden.py --instructions
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 scripts/golden.py
+          else
+            sudo apt-get update -qq && sudo apt-get install -qq -y valgrind > /dev/null
+            python3 scripts/golden.py --instructions
+          fi
 
       # 29 MB when the limit was set. It grows by accident when a crate that calls the generic
       # `serde_json::from_str::<T>` compiles the whole reader of a large type once more.

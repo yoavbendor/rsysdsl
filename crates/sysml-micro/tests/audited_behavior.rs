@@ -30,22 +30,22 @@ const STATES: &str = "pkg P {
 
 #[test]
 fn a_guard_can_name_the_values_of_the_part_and_of_the_event() {
-    for guard in [
-        "p > 3.0 and event.lv > q",
-        "subject.p > 3.0 or event.lv > subject.q",
-    ] {
-        audited(&STATES.replace("GUARD", guard));
-    }
+    audited(&STATES.replace(
+        "on Ev from A -> B when GUARD",
+        "on Ev from A -> B when p > 3.0 and event.lv > q\n    on Ev from A -> B when subject.p > 3.0 or event.lv > subject.q",
+    ));
 }
 
 #[test]
 fn a_time_can_be_a_value_of_the_part() {
-    for time in ["hold", "subject.hold", "hold * 2.0", "2.0 * hold + 1.0 [s]"] {
-        audited(&format!(
-            "pkg P {{ part S {{ attr hold = 5.0 [s] }} part T :> S {{ attr :>> hold = 3.0 [s] }}
-              state M on T {{ initial A; mode A; mode B; after {time} from A -> B }} }}"
-        ));
-    }
+    audited(
+        "pkg P { part S { attr hold = 5.0 [s] } part T :> S { attr :>> hold = 3.0 [s] }
+          state M on T { initial A; mode A; mode B; mode C; mode D; mode E
+            after hold from A -> B
+            after subject.hold from B -> C
+            after hold * 2.0 from C -> D
+            after 2.0 * hold + 1.0 [s] from D -> E } }",
+    );
 }
 
 #[test]
