@@ -78,6 +78,9 @@ fn emit_node(out: &mut String, n: &NodeSpec) {
         if let Some(sb) = b.shared_buffer_b {
             out.push_str(&format!("      :>> sharedBuffer = {sb:.0} [B];\n"));
         }
+        if b.management_capacity_mps.is_some() || b.management.is_some() {
+            out.push_str("      part management : SwitchManagement {}\n");
+        }
     }
     let is_bridge = n.bridge.is_some();
     for p in &n.ports {

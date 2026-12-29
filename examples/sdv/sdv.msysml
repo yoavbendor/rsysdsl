@@ -1,0 +1,403 @@
+// Software-Defined Vehicle (SDV) adapted from voidaliot/sysml-v2-samples/sdv.sysml
+// Combined SysML v2 architecture (pkg) + live zonal Ethernet/TSN/gPTP network (net).
+pkg SoftwareDefinedVehicle {
+  /// Source: sdv.sysml — exchanged payloads and lifecycle events
+  item SensorFrame {}
+  item ObjectList {}
+  item TrajectoryPlan {}
+  item MotionCommand {}
+  item ActuatorStatus {}
+  item VehicleTelemetry {}
+  item V2XMessage {}
+  item UpdateBundle {}
+  item UserConsent {}
+  item InstallVerdict {}
+  item HealthEvent {}
+  item WakeRequest {}
+  item SleepRequest {}
+  item ChargeCommand {}
+  item ChargeStatus {}
+  item ResetRequest {}
+
+  port SensorDataPort { out frames : SensorFrame }
+  port ScenePort { out objects : ObjectList }
+  port TrajectoryPort { out plan : TrajectoryPlan }
+  port MotionPort { out command : MotionCommand }
+  port V2XPort { out hazard : V2XMessage }
+  port UpdatePort { out bundle : UpdateBundle }
+  port TelemetryPort { out telemetry : VehicleTelemetry }
+  port NoticePort { out notice : HealthEvent }
+  port PowerPort { out charge : ChargeCommand }
+
+  abstract interface SdvChannel {}
+  interface SensorToPerception :> SdvChannel { end src : SensorDataPort; end dst : ~SensorDataPort }
+  interface PerceptionToPlanner :> SdvChannel { end src : ScenePort; end dst : ~ScenePort }
+  interface PlannerToSafety :> SdvChannel { end src : TrajectoryPort; end dst : ~TrajectoryPort }
+  interface SafetyToMotion :> SdvChannel { end src : MotionPort; end dst : ~MotionPort }
+  interface V2XLink :> SdvChannel { end src : V2XPort; end dst : ~V2XPort }
+  interface UpdateLink :> SdvChannel { end src : UpdatePort; end dst : ~UpdatePort }
+  interface TelemetryLink :> SdvChannel { end src : TelemetryPort; end dst : ~TelemetryPort }
+  interface NoticeLink :> SdvChannel { end src : NoticePort; end dst : ~NoticePort }
+  interface PowerLink :> SdvChannel { end src : PowerPort; end dst : ~PowerPort }
+
+  /// Source: sdv.sysml section 4.2 — 4 cameras, 2 radars, roof lidar
+  part SensorSuite {
+    attr frameRate = 30.0 [Hz]
+    attr detectionRange = 180.0 [m]
+    attr power = 45.0 [W] @role(power)
+    port frames : SensorDataPort
+  }
+
+  /// Source: sdv.sysml section 4.3 — perception, planning, diagnostics
+  part CentralCompute {
+    attr inferenceTops = 512.0 [1]
+    attr power = 180.0 [W] @role(power)
+    port sensorIn : ~SensorDataPort
+    port hazards : ~V2XPort
+    port planOut : TrajectoryPort
+    port updatesIn : ~UpdatePort
+    port telemetryOut : TelemetryPort
+  }
+
+  /// Source: sdv.sysml section 4.4 — ASIL-D safety supervisor
+  part SafetyController {
+    attr maxBrakeDelay = 0.01 [s]
+    attr power = 35.0 [W] @role(power)
+    port planIn : ~TrajectoryPort
+    port motionOut : MotionPort
+    port noticeOut : NoticePort
+  }
+
+  /// Source: sdv.sysml section 4.5 — chassis, braking, steering arbitration
+  part MotionEcu {
+    attr brakingDecel = 8.5 [m/s^2]
+    attr power = 28.0 [W] @role(power)
+    port motionIn : ~MotionPort
+  }
+
+  /// Source: sdv.sysml section 4.6 — telematics, V2X, cybersecurity, OTA
+  part ConnectivityCompute {
+    attr signatureBits = 384.0 [1]
+    attr power = 42.0 [W] @role(power)
+    port v2xOut : V2XPort
+    port updatesOut : UpdatePort
+    port telemetryIn : ~TelemetryPort
+    exhibit OtaLifecycle
+  }
+
+  /// Source: sdv.sysml section 4.6 — body, doors, cockpit HMI notices
+  part BodyCompute {
+    attr power = 22.0 [W] @role(power)
+    port noticeIn : ~NoticePort
+  }
+
+  /// Source: sdv.sysml section 4.7 — charging session controller
+  part ChargingEcu {
+    attr packTemp = 293.0 [K]
+    attr maxPackTemp = 318.0 [K]
+    attr coolTemp = 313.0 [K]
+    attr power = 10.0 [W] @role(power)
+    port powerOut : PowerPort
+    exhibit ChargeSession
+  }
+
+  /// Source: sdv.sysml section 4.7 — 72 kWh high-voltage traction pack
+  part BatteryPack {
+    attr energy = 259200000.0 [J]
+    attr reserve = 28800000.0 [J]
+    attr mass = 420.0 [kg] @role(mass)
+    port chargeIn : ~PowerPort
+  }
+
+  /// Source: sdv.sysml section 4 — complete electric vehicle assembly
+  part SdvVehicle {
+    part sensors : SensorSuite
+    part centralCompute : CentralCompute
+    part safetyController : SafetyController
+    part motionEcu : MotionEcu
+    part connectivityCompute : ConnectivityCompute
+    part bodyCompute : BodyCompute
+    part chargingEcu : ChargingEcu
+    part batteryPack : BatteryPack
+    connect sensors.frames -> centralCompute.sensorIn via SensorToPerception
+    connect connectivityCompute.v2xOut -> centralCompute.hazards via V2XLink
+    connect connectivityCompute.updatesOut -> centralCompute.updatesIn via UpdateLink
+    connect centralCompute.telemetryOut -> connectivityCompute.telemetryIn via TelemetryLink
+    connect centralCompute.planOut -> safetyController.planIn via PlannerToSafety
+    connect safetyController.motionOut -> motionEcu.motionIn via SafetyToMotion
+    connect safetyController.noticeOut -> bodyCompute.noticeIn via NoticeLink
+    connect chargingEcu.powerOut -> batteryPack.chargeIn via PowerLink
+    exhibit Operation
+    satisfy R1_SecureUpdates id: "R-1" by connectivityCompute (bind actual = connectivityCompute.signatureBits)
+    satisfy PR02_PerceptionRate id: "PR-02" by sensors (bind actual = sensors.frameRate)
+    satisfy PR06_DetectionRange id: "PR-06" by sensors (bind actual = sensors.detectionRange)
+    satisfy SAF04_EmergencyDecel id: "SAF-04" by motionEcu (bind actual = motionEcu.brakingDecel)
+    satisfy REG10_BatteryReserve id: "REG-10" by batteryPack (bind actual = batteryPack.energy)
+    satisfy PWR_Budget id: "PWR-01" (bind total = budget(power))
+  }
+
+  state Operation on SdvVehicle {
+    initial Parked
+    mode Parked
+    mode Manual
+    mode Automated
+    mode MinimalRisk
+    mode Stopped
+    on WakeRequest from Parked -> Manual
+    on WakeRequest from Manual -> Automated
+    on HealthEvent from Automated -> MinimalRisk
+    after 30.0 [s] from MinimalRisk -> Stopped
+    on ResetRequest from Stopped -> Parked
+    on SleepRequest from Manual -> Parked
+    on SleepRequest from Automated -> Parked
+  }
+
+  state OtaLifecycle on ConnectivityCompute {
+    initial Idle
+    mode Idle
+    mode Staged
+    mode Applying
+    mode Active
+    mode RolledBack
+    on UpdateBundle from Idle -> Staged
+    on UserConsent from Staged -> Applying
+    on InstallVerdict from Applying -> Active
+    on HealthEvent from Applying -> RolledBack
+    on UpdateBundle from RolledBack -> Staged
+    on ResetRequest from Active -> Idle
+  }
+
+  state ChargeSession on ChargingEcu {
+    initial Idle
+    mode Idle
+    mode Charging
+    mode Derating
+    on ChargeCommand from Idle -> Charging
+    when packTemp > maxPackTemp from Charging -> Derating
+    when packTemp <= coolTemp from Derating -> Charging
+    on ChargeStatus from Charging -> Idle
+  }
+
+  /// Source: sdv.sysml — requirements with quantitative margins
+  req R1_SecureUpdates "R-1" @rationale("UNECE R155/R156: signed OTA bundles >= 256-bit") {
+    attr actual = 0.0 [1]
+    attr limit = 256.0 [1]
+    require actual >= limit
+  }
+  req PR02_PerceptionRate "PR-02" @rationale("Perception camera suite >= 25 Hz") {
+    attr actual = 0.0 [Hz]
+    attr limit = 25.0 [Hz]
+    require actual >= limit
+  }
+  req PR06_DetectionRange "PR-06" @rationale("Object detection range >= 150 m") {
+    attr actual = 0.0 [m]
+    attr limit = 150.0 [m]
+    require actual >= limit
+  }
+  req SAF04_EmergencyDecel "SAF-04" @rationale("Emergency braking deceleration >= 8.0 m/s^2") {
+    attr actual = 0.0 [m/s^2]
+    attr limit = 8.0 [m/s^2]
+    require actual >= limit
+  }
+  req REG10_BatteryReserve "REG-10" @rationale("HV battery pack energy >= 8 kWh (28.8 MJ) reserve") {
+    attr actual = 0.0 [J]
+    attr limit = 28800000.0 [J]
+    require actual >= limit
+  }
+  req PWR_Budget "PWR-01" @rationale("Total E/E compute power <= 400 W") {
+    attr total = 0.0 [W]
+    attr limit = 400.0 [W]
+    require total <= limit
+  }
+}
+
+// Zonal TSN Ethernet + gPTP network backing the SoftwareDefinedVehicle above.
+net SdvNetwork {
+  duration 10 s
+  warmup 0 s
+  seed 42
+  gptp grandmaster centralCompute sync_interval 125 ms
+
+  // 7 perception sensors (VLAN 100, 1 Gbps)
+  sensor frontCamL [eth : 1 Gbps vlan 100] {
+    drift_ppm 8
+    start_offset 4 us
+  }
+  sensor frontCamR [eth : 1 Gbps vlan 100] {
+    drift_ppm -6
+    start_offset -3 us
+  }
+  sensor mirrorCamL [eth : 1 Gbps vlan 100] {
+    drift_ppm 10
+    start_offset 5 us
+  }
+  sensor mirrorCamR [eth : 1 Gbps vlan 100] {
+    drift_ppm -9
+    start_offset -4 us
+  }
+  sensor frontRadar [eth : 1 Gbps vlan 100] {
+    drift_ppm 5
+    start_offset 2 us
+  }
+  sensor rearRadar [eth : 1 Gbps vlan 100] {
+    drift_ppm -7
+    start_offset 3 us
+  }
+  sensor roofLidar [eth : 1 Gbps vlan 100] {
+    drift_ppm 12
+    start_offset -6 us
+  }
+
+  // 3 zonal TSN switches with management MCUs
+  switch swFront [p1 p2 p3 p4 p5 p6 p7 : 1 Gbps vlan 100 vlan 200 vlan 300 vlan 400] {
+    kind time_aware
+    shared_buffer 262144
+    management 2000
+  }
+  switch swRear [p1 p2 p3 p4 p5 : 1 Gbps vlan 100 vlan 200 vlan 300 vlan 400] {
+    kind time_aware
+    shared_buffer 262144
+    management 2000
+  }
+  switch swCore [p1 p2 p3 p4 p5 : 1 Gbps vlan 100 vlan 200 vlan 300 vlan 400] {
+    kind time_aware
+    shared_buffer 262144
+    management 2500
+  }
+
+  // 6 compute ECUs and MCUs
+  ecu centralCompute [eth : 1 Gbps vlan 100 vlan 200 vlan 300 vlan 400] {
+    drift_ppm 0
+  }
+  mcu safetyController [eth : 1 Gbps vlan 200 vlan 300] {
+    drift_ppm 6
+    start_offset 3 us
+  }
+  mcu motionEcu [eth : 1 Gbps vlan 200] {
+    drift_ppm -8
+    start_offset -4 us
+  }
+  ecu connectivityCompute [eth : 1 Gbps vlan 300 vlan 400] {
+    drift_ppm 10
+    start_offset 5 us
+  }
+  mcu bodyCompute [eth : 1 Gbps vlan 300] {
+    drift_ppm -5
+    start_offset -2 us
+  }
+  mcu chargingEcu [eth : 1 Gbps vlan 300] {
+    drift_ppm 12
+    start_offset 6 us
+  }
+
+  // 15 Ethernet harness links with propagation delays
+  link l_frontCamL frontCamL.eth <-> swFront.p1 delay 20 ns
+  link l_frontCamR frontCamR.eth <-> swFront.p2 delay 20 ns
+  link l_mirrorCamL mirrorCamL.eth <-> swFront.p3 delay 25 ns
+  link l_mirrorCamR mirrorCamR.eth <-> swFront.p4 delay 25 ns
+  link l_frontRadar frontRadar.eth <-> swFront.p5 delay 22 ns
+  link l_motionEcu motionEcu.eth <-> swFront.p6 delay 18 ns
+  link l_trunkFront swFront.p7 <-> swCore.p1 delay 30 ns
+
+  link l_rearRadar rearRadar.eth <-> swRear.p1 delay 25 ns
+  link l_roofLidar roofLidar.eth <-> swRear.p2 delay 20 ns
+  link l_bodyCompute bodyCompute.eth <-> swRear.p3 delay 18 ns
+  link l_chargingEcu chargingEcu.eth <-> swRear.p4 delay 22 ns
+  link l_trunkRear swRear.p5 <-> swCore.p2 delay 30 ns
+
+  link l_central centralCompute.eth <-> swCore.p3 delay 15 ns
+  link l_safety safetyController.eth <-> swCore.p4 delay 15 ns
+  link l_connectivity connectivityCompute.eth <-> swCore.p5 delay 15 ns
+
+  // VLAN 100 / PCP 6 — sensor streams to centralCompute
+  stream frontCamLStream frontCamL.eth -> centralCompute.eth vlan 100 pcp 6 {
+    bytes 40000
+    period 33.3 ms
+    phase 0 ms
+    deadline 15 ms
+  }
+  stream frontCamRStream frontCamR.eth -> centralCompute.eth vlan 100 pcp 6 {
+    bytes 40000
+    period 33.3 ms
+    phase 4 ms
+    deadline 15 ms
+  }
+  stream mirrorCamLStream mirrorCamL.eth -> centralCompute.eth vlan 100 pcp 6 {
+    bytes 24000
+    period 50 ms
+    phase 8 ms
+    deadline 20 ms
+  }
+  stream mirrorCamRStream mirrorCamR.eth -> centralCompute.eth vlan 100 pcp 6 {
+    bytes 24000
+    period 50 ms
+    phase 12 ms
+    deadline 20 ms
+  }
+  stream frontRadarStream frontRadar.eth -> centralCompute.eth vlan 100 pcp 6 {
+    bytes 4000
+    period 50 ms
+    phase 2 ms
+    deadline 10 ms
+  }
+  stream rearRadarStream rearRadar.eth -> centralCompute.eth vlan 100 pcp 6 {
+    bytes 4000
+    period 50 ms
+    phase 6 ms
+    deadline 10 ms
+  }
+  stream roofLidarStream roofLidar.eth -> centralCompute.eth vlan 100 pcp 6 {
+    bytes 48000
+    period 50 ms
+    phase 10 ms
+    deadline 20 ms
+  }
+
+  // VLAN 200 / PCP 7 — safety & motion control
+  stream planToSafety centralCompute.eth -> safetyController.eth vlan 200 pcp 7 {
+    bytes 2000
+    period 20 ms
+    phase 1 ms
+    deadline 2 ms
+  }
+  stream motionCmd safetyController.eth -> motionEcu.eth vlan 200 pcp 7 {
+    bytes 1000
+    period 10 ms
+    phase 2 ms
+    deadline 1 ms
+  }
+
+  // VLAN 300 / PCP 4 — V2X, cockpit HMI notices, charging telemetry
+  stream v2xHazard connectivityCompute.eth -> centralCompute.eth vlan 300 pcp 4 {
+    bytes 1200
+    period 100 ms
+    phase 5 ms
+    deadline 10 ms
+  }
+  stream hmiNotice safetyController.eth -> bodyCompute.eth vlan 300 pcp 4 {
+    bytes 1000
+    period 100 ms
+    phase 15 ms
+    deadline 10 ms
+  }
+  stream chargeTelemetry chargingEcu.eth -> connectivityCompute.eth vlan 300 pcp 4 {
+    bytes 1000
+    period 200 ms
+    phase 20 ms
+    deadline 20 ms
+  }
+
+  // VLAN 400 / PCP 1 — best-effort OTA update stream
+  stream otaBundle connectivityCompute.eth -> centralCompute.eth vlan 400 pcp 1 {
+    bytes 16000
+    period 50 ms
+    phase 3 ms
+    deadline 50 ms
+  }
+
+  // Network requirements
+  req NET_SYNC: sync_accuracy max_offset 2 us settle 1 s
+  req PR04_MOTION_LAT: stream_deadline motionCmd max_loss 0.0
+  req PR02_PLAN_LAT: stream_deadline planToSafety max_loss 0.0
+  req PR06_LIDAR_LAT: stream_deadline roofLidarStream max_loss 0.0
+}

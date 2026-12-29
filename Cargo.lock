@@ -420,6 +420,7 @@ dependencies = [
  "serde_json",
  "sysml-ir",
  "sysml-micro",
+ "sysml-net",
  "sysml-paint",
  "sysml-sim",
  "sysml-view",
