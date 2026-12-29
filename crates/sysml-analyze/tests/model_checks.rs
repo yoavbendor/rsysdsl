@@ -47,9 +47,11 @@ mod a_good_product_line {
 
 const PUMP_LINE: &str = include_str!("../../../tests/fixtures/product-line/pump_line.sysml");
 
-fn checks(build: fn() -> Model) -> ModelChecks {
+/// `module` is one of its own for each test: the report file is named after it, and tests run at the
+/// same time.
+fn checks(module: &'static str, build: fn() -> Model) -> ModelChecks {
     ModelChecks {
-        module: "pumps::sysml_checks",
+        module,
         build,
         library: &[],
         allowed: &[],
@@ -78,7 +80,7 @@ fn assert_helps(message: &str, problem: &str) {
 #[test]
 fn a_requirement_that_no_part_meets_fails() {
     let model = || lifted(&PUMP.replace("satisfy requirement quiet : Quiet;", ""));
-    let message = failure(|| checks(model).audit());
+    let message = failure(|| checks("a_requirement_that_no_part_meets_fails", model).audit());
     assert_helps(&message, "[orphan-requirement] REQ-1");
     assert!(message.contains("#[sysml::satisfy(req = Quiet, id = \"REQ-1\")]"));
 }
@@ -86,7 +88,10 @@ fn a_requirement_that_no_part_meets_fails() {
 #[test]
 fn a_name_that_does_not_exist_fails() {
     let model = || lifted(&PUMP.replace("part pump : Pump;", "part pump : Pumpe;"));
-    assert_helps(&failure(|| checks(model).audit()), "`Pumpe`");
+    assert_helps(
+        &failure(|| checks("a_name_that_does_not_exist_fails", model).audit()),
+        "`Pumpe`",
+    );
 }
 
 /// A state machine with a state that nothing leads to.
@@ -103,7 +108,7 @@ fn with_an_unreachable_state() -> Model {
 
 #[test]
 fn a_lint_warning_fails() {
-    let message = failure(|| checks(with_an_unreachable_state).lint());
+    let message = failure(|| checks("a_lint_warning_fails", with_an_unreachable_state).lint());
     assert_helps(&message, "[unreachable_state]");
 }
 
@@ -118,7 +123,7 @@ fn a_gap_without_a_reason_fails() {
         }
         model
     }
-    let message = failure(|| checks(model).gaps());
+    let message = failure(|| checks("a_gap_without_a_reason_fails", model).gaps());
     assert_helps(&message, "is open (TBD) without a reason");
 }
 
@@ -128,7 +133,8 @@ fn a_mistake_in_one_product_names_that_product() {
         let right = "approvalSticker : ApprovalSticker;";
         lifted(&PUMP_LINE.replace(right, "approvalSticker : Sticker;"))
     };
-    let message = failure(|| checks(model).products());
+    let message =
+        failure(|| checks("a_mistake_in_one_product_names_that_product", model).products());
     assert_helps(&message, "product `ProductA`: ");
     assert!(!message.contains("ProductB"), "{message}");
 }
@@ -141,7 +147,13 @@ fn many_problems_are_cut_short_in_the_message_and_not_in_the_file() {
             .collect();
         lifted(&PUMP.replace("part def Pump {", &format!("{many}part def Pump {{")))
     }
-    let message = failure(|| checks(model).audit());
+    let message = failure(|| {
+        checks(
+            "many_problems_are_cut_short_in_the_message_and_not_in_the_file",
+            model,
+        )
+        .audit()
+    });
     assert_helps(&message, "[orphan-requirement] R-1 ");
     assert!(message.contains("40 problem(s)"), "{message}");
     assert!(message.contains("... and 28 more"), "{message}");
