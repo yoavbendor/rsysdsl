@@ -160,6 +160,8 @@ pub(crate) fn load_msysml_session(
                     problem: format!("failed to read '{}': {e}", path.display()),
                     fix: "pass an existing readable .msysml file path".into(),
                     line: None,
+                    col_start: None,
+                    col_end: None,
                 }];
                 return Err(rep);
             }
