@@ -12,8 +12,8 @@ mod net_cmd;
 mod paint_cmd;
 mod run_cmd;
 
-use sysml_ir::Model;
-use sysml_micro::{validate_wasm_bytes, MicroReport, MicroSession};
+use sysml_ir::{Model, Severity};
+use sysml_micro::{validate_wasm_bytes, MicroDiagnostic, MicroReport, MicroSession};
 use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView};
 
 fn usage() -> &'static str {
@@ -80,7 +80,7 @@ fn print_report(report: &MicroReport, extra: Option<serde_json::Value>) {
 }
 
 fn load_session(file: &str, audit: bool) -> Result<(MicroSession, MicroReport), Box<MicroReport>> {
-    let src = read_text(file).map_err(|_| Box::new(empty_err_report()))?;
+    let src = read_text(file).map_err(|e| Box::new(unread_report(e)))?;
     let mut session = MicroSession::new();
     let report = session.apply_patch(&src, audit);
     if !report.ok {
@@ -89,9 +89,20 @@ fn load_session(file: &str, audit: bool) -> Result<(MicroSession, MicroReport), 
     Ok((session, report))
 }
 
-fn empty_err_report() -> MicroReport {
-    let mut s = MicroSession::new();
-    s.apply_patch("", false)
+/// The report on a file that cannot be read.
+fn unread_report(problem: String) -> MicroReport {
+    let mut report = MicroSession::new().apply_patch("", false);
+    report.ok = false;
+    report.error_count = 1;
+    report.diagnostics = vec![MicroDiagnostic {
+        code: "file_not_read".into(),
+        severity: Severity::Error,
+        element: String::new(),
+        problem,
+        fix: "give the path of the model as the first argument".into(),
+        line: None,
+    }];
+    report
 }
 
 fn cmd_check(args: &[String]) -> ExitCode {
@@ -286,6 +297,10 @@ fn main() -> ExitCode {
         eprintln!("{}", usage());
         return ExitCode::from(2);
     };
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
     match cmd.as_str() {
         "check" => cmd_check(&args[1..]),
         "emit-wasm" => cmd_emit_wasm(&args[1..]),

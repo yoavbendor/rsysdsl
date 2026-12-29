@@ -335,3 +335,51 @@ fn a_patched_action_is_the_one_that_runs() {
     vm.call_i32_i32("step_state_M", 1).unwrap();
     assert_eq!(vm.read_f64(compiled.layout.attrs["S::n"]).unwrap(), 2.0);
 }
+
+/// A `when` on the next line begins the next transition; it is no condition of the one before.
+#[test]
+fn transitions_can_stand_in_any_order() {
+    let model = "pkg P { item Go {}
+        part Box { attr level = 0.0 [1]; attr full = 1.0 [1] }
+        state M on Box { initial A; mode A; mode B; mode C
+            on Go from A -> B
+                when level <= full
+            on Go from B -> A
+            when level >= full from B -> C
+        } }";
+    let mut sim = Sim::new(model);
+    sim.set("Box::level", 2.0);
+    sim.event("M", "Go");
+    assert_eq!(
+        sim.state("M"),
+        "A",
+        "the condition on the line below holds back `Go`"
+    );
+    sim.set("Box::level", 0.5);
+    sim.event("M", "Go");
+    assert_eq!(sim.state("M"), "B");
+    sim.set("Box::level", 1.0);
+    sim.steps(1, 0.1);
+    assert_eq!(sim.state("M"), "C");
+}
+
+/// SysML text has the effect of a transition as an action of its own; it runs as well.
+#[test]
+fn an_effect_declared_in_the_transition_runs() {
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(
+        "pkg P { item Go {}
+        part Box { attr count = 0.0 [1] }
+        action Count(b: &mut Box) { b.count = b.count + 1.0 }
+        state M on Box { initial A; mode A; on Go from A -> A effect: Count } }",
+        false,
+    );
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    let as_text = session.sysml_model();
+    let compiled = sysml_micro::compile_ir_to_wasm(&as_text);
+    let vm = WasmRunner::new(&compiled.bytes, 1_000_000).unwrap();
+    let mut sim = Sim { vm, compiled };
+    sim.vm.call_void("init_defaults").unwrap();
+    sim.event("M", "Go");
+    sim.is_near("Box::count", 1.0);
+}

@@ -217,7 +217,8 @@ impl<'a> Machines<'_, '_, 'a> {
         b.i32_const(m.modes[&tr.target]);
         b.i32_store(m.mode_at);
         reset_clock(m, b);
-        if let Some(effect) = &tr.effect {
+        let declared = tr.effect_action.as_ref().map(action_name);
+        if let Some(effect) = tr.effect.as_deref().or(declared) {
             self.perform(m, effect, b);
         }
         if let Some(entry) = entry {
