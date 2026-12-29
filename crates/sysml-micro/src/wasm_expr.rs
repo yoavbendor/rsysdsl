@@ -333,7 +333,13 @@ impl<'a> Gen<'_, 'a> {
             return;
         }
         let units: Vec<_> = args.iter().map(|a| self.unit(scope, a)).collect();
-        for (arg, unit) in args.iter().zip(argument_units(short, args, &units)) {
+        let helper = MathFn::for_call(short, args);
+        let taken = helper.map_or(args.len(), |(_, count)| count);
+        for (arg, unit) in args
+            .iter()
+            .zip(argument_units(short, args, &units))
+            .take(taken)
+        {
             self.number_in(scope, arg, unit, b);
         }
         match (short, args.len()) {
@@ -346,16 +352,13 @@ impl<'a> Gen<'_, 'a> {
             ("min", 2) => b.f64_min(),
             ("max", 2) => b.f64_max(),
             ("copysign", 2) => b.f64_copysign(),
-            (_, count) => {
-                let helper = MathFn::from_name(short).filter(|f| f.arity() == count);
-                match helper.and_then(|f| self.math.index(f)) {
-                    Some(function) => b.call(function),
-                    None => {
-                        args.iter().for_each(|_| b.drop_op());
-                        self.nothing(scope, format!("`{name}` is not in the model"), b);
-                    }
+            _ => match helper.and_then(|(f, _)| self.math.index(f)) {
+                Some(function) => b.call(function),
+                None => {
+                    (0..taken).for_each(|_| b.drop_op());
+                    self.nothing(scope, format!("`{name}` is not in the model"), b);
                 }
-            }
+            },
         }
     }
 }
@@ -395,7 +398,7 @@ pub(crate) fn require_math(expr: &Expr, math: &mut MathLib) {
         }
         Expr::If(c, t, e) => [c, t, e].into_iter().for_each(|e| require_math(e, math)),
         Expr::Call(name, args) => {
-            if let Some(function) = MathFn::from_name(last(name)) {
+            if let Some((function, _)) = MathFn::for_call(last(name), args) {
                 math.require(function);
             }
             args.iter().for_each(|a| require_math(a, math));

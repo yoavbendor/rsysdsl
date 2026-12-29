@@ -289,3 +289,60 @@ fn pure_wasm_math_matches_libm_over_500_points() {
         c1.bytes.len()
     );
 }
+
+/// A power that the model writes as a whole number is done with multiplications alone. It has to give the
+/// very number that `pow` gives for an exponent known only at the run, and to cost far less.
+#[test]
+fn a_written_whole_power_is_the_same_number_for_less_work() {
+    let exponents = -20..=20;
+    let calcs: String = exponents
+        .clone()
+        .map(|n: i32| {
+            let name = format!("{}{}", if n < 0 { "m" } else { "p" }, n.abs());
+            format!("calc {name}(x: 1) -> 1 {{ pow(x, {n}.0) }}\n")
+        })
+        .collect();
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(
+        &format!("pkg Powers {{ calc any(x: 1, n: 1) -> 1 {{ pow(x, n) }}\n{calcs} }}"),
+        false,
+    );
+    assert!(report.ok, "{:?}", report.diagnostics);
+    let compiled = session.emit_wasm();
+    validate_wasm_bytes(&compiled.bytes).expect("a valid module");
+    let mut vm = WasmRunner::new(&compiled.bytes, 100_000_000).expect("a module that loads");
+    let bases = [
+        -7.3,
+        -1.0,
+        -0.0,
+        0.0,
+        1e-9,
+        0.977,
+        1.0,
+        1.31,
+        300.0,
+        1e40,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+    for n in exponents {
+        let name = format!("calc_{}{}", if n < 0 { "m" } else { "p" }, n.abs());
+        for x in bases {
+            let written = vm.call_f64_n(&name, &[x]).unwrap();
+            let general = vm.call_f64_n("calc_any", &[x, f64::from(n)]).unwrap();
+            let is_same =
+                written.to_bits() == general.to_bits() || (written.is_nan() && general.is_nan());
+            assert!(is_same, "pow({x}, {n}): {written} and {general}");
+        }
+    }
+    let mut fuel = |name: &str, args: &[f64]| {
+        let before = vm.fuel_consumed();
+        vm.call_f64_n(name, args).unwrap();
+        vm.fuel_consumed() - before
+    };
+    let (written, general) = (fuel("calc_p4", &[1.1]), fuel("calc_any", &[1.1, 4.0]));
+    assert!(
+        written * 3 < general,
+        "{written} and {general} units of work"
+    );
+}
