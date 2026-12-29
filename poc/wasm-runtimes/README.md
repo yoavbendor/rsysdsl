@@ -13,6 +13,8 @@ when it differs.
 
 ## Results
 
+Measured before whole-number powers became multiplications (see below); that changes no ranking.
+
 In the sandbox (4 CPUs, Intel Xeon 2.1 GHz), the best of 5. Expect differences under 15 % to be noise.
 
 | Whole process | Compile | File | 1 step | 6,000 steps | 200,000 steps |
@@ -70,8 +72,14 @@ What an engine adds to a program that has it inside (sandbox, 4 jobs):
 - **`wasmer create-exe` is a dead end.** 6.1.0 is the last release with it: 7.0 switched it off, 7.4 removed it. In 6.1.0
   its programs start only a module that imports something of WASI (ours import nothing), its file names may have letters
   only, and for functions like ours it calls a name that its library lacks (`probestack.S` adds it).
-- Our own code decides more than the engine: with `x * x * x * x` in place of `pow(x, 4.0)` in the model, a step on
-  wasmtime takes 3.9 µs in place of 7.6, with the same result to the last bit.
+- Our own code decides as much as the engine. A third of the run was `pow(x, 4.0)`. Since these measurements the compiler
+  writes whole-number powers as multiplications, with the same results to the last bit:
+
+  | µs per step (sandbox) | before | after |
+  |---|---|---|
+  | wasmtime | 7.5 | 4.6 |
+  | wasmtime, without limits | 5.5 | 2.6 |
+  | wasmi with fuel, as `asysdsl run` | 74.7 | 54.0 |
 
 ## Which one for what
 
