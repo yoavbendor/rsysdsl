@@ -184,12 +184,18 @@ impl<'m, 'a> Compiler<'m, 'a> {
     fn calcs(&mut self) {
         let idx = self.gen.idx;
         for (_, c) in &idx.user_calcs {
+            if is_part_param_calc(idx, c) {
+                continue;
+            }
             let params = vec![ValType::F64; c.params.len()];
             let name = format!("calc_{}", c.name);
             let function = self.reserve(&params, &[ValType::F64], Some(&name));
             self.gen.calc_fns.insert(&c.name, function);
         }
         for (_, c) in &idx.user_calcs {
+            if is_part_param_calc(idx, c) {
+                continue;
+            }
             let b = calc_body(&self.gen, c);
             self.module
                 .set_func_body(self.gen.calc_fns[c.name.as_str()], b);
@@ -283,7 +289,13 @@ impl<'m, 'a> Compiler<'m, 'a> {
 
     /// `rk4_step(dt)`: the laws, then the machines.
     fn rk4_step(&mut self, refresh: Option<u32>, ticks: &[u32]) -> u32 {
-        let laws = Law::all(&self.gen);
+        let mut laws = Law::all(&self.gen);
+        for law in &mut laws {
+            if let Some((object, def)) = law.part_target {
+                let body = part_law_body(&self.gen, law.calc, object, def, law.slot);
+                law.part_fn = Some(self.add(&[], &[ValType::F64], None, body));
+            }
+        }
         let mut b = Body::default();
         if !laws.is_empty() {
             b.add_local((laws.len() * 5) as u32, ValType::F64);
@@ -579,12 +591,52 @@ fn requirement_scopes<'a>(gen: &Gen<'_, 'a>, req: &'a RequirementDef) -> Vec<Sco
     out
 }
 
+fn is_part_param_calc(idx: &SymIndex<'_>, c: &CalcDef) -> bool {
+    c.params
+        .iter()
+        .any(|p| idx.parts.contains_key(last(&p.type_name)))
+}
+
+fn part_law_body<'a>(
+    gen: &Gen<'_, 'a>,
+    c: &'a CalcDef,
+    object: usize,
+    def: &'a str,
+    slot: usize,
+) -> Body {
+    let mut b = Body::default();
+    let mut scope = gen.scope_of(object);
+    scope.elem.clone_from(&c.name);
+    scope.env.parts.push((&c.params[0].name, def));
+    if !c.locals.is_empty() {
+        b.add_local(c.locals.len() as u32, ValType::F64);
+    }
+    for (i, local) in c.locals.iter().enumerate() {
+        let unit = local
+            .expr
+            .tree()
+            .map_or(DimVal::UNKNOWN, |e| gen.unit(&scope, e));
+        gen.formula(&scope, &local.expr, unit, &mut b);
+        let index = i as u32;
+        b.local_set(index);
+        scope.env.values.insert(local.name.clone(), unit);
+        scope.bound.insert(local.name.clone(), Place::Local(index));
+    }
+    let per_second = unit_named(Some(gen.objects.slots[slot].unit)).div(DimVal::from_unit("s"));
+    gen.formula(&scope, &c.result_expr, per_second, &mut b);
+    b
+}
+
 /// A value that changes in time, with the function that tells how fast.
 struct Law<'a> {
     calc: &'a CalcDef,
     slot: usize,
-    /// The value for each parameter.
+    /// The value for each parameter (scalar `rate_of` laws).
     args: Vec<Option<usize>>,
+    /// `(object, def)` when the law takes a single `&Part` receiver parameter.
+    part_target: Option<(usize, &'a str)>,
+    /// Compiled zero-arg WASM function for `part_target`.
+    part_fn: Option<u32>,
 }
 
 impl<'a> Law<'a> {
@@ -609,9 +661,27 @@ impl<'a> Law<'a> {
                 {
                     continue;
                 }
+                if is_part_param_calc(gen.idx, calc) {
+                    if calc.params.len() == 1 && last(&calc.params[0].type_name) == def {
+                        out.push(Self {
+                            calc,
+                            slot,
+                            args: Vec::new(),
+                            part_target: Some((object, def)),
+                            part_fn: None,
+                        });
+                    }
+                    continue;
+                }
                 let arg = |p: &sysml_ir::CalcParam| gen.objects.slot(object, &[&p.name]);
                 let args = calc.params.iter().map(arg).collect();
-                out.push(Self { calc, slot, args });
+                out.push(Self {
+                    calc,
+                    slot,
+                    args,
+                    part_target: None,
+                    part_fn: None,
+                });
             }
         }
         out
@@ -619,6 +689,10 @@ impl<'a> Law<'a> {
 
     /// The change in a second, in the unit of the value.
     fn rate(&self, gen: &Gen<'_, 'a>, b: &mut Body) {
+        if let Some(f) = self.part_fn {
+            b.call(f);
+            return;
+        }
         let sig = gen.calcs.get(&self.calc.name);
         let unit_of = |slot: usize| unit_named(Some(gen.objects.slots[slot].unit));
         for (i, (param, arg)) in self.calc.params.iter().zip(&self.args).enumerate() {
