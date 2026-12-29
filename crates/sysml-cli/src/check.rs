@@ -367,7 +367,9 @@ fn unreachable_states(
         let fix = format!(
             "fix: add a `#[sysml::transition(..., to = {state})]` reaching `{state}` from `{start}` in `{name}`, or remove the unused state variant."
         );
-        CheckDiagnostic::new("model-check", Severity::Error, message, fix)
+        let mut d = CheckDiagnostic::new("model-check", Severity::Error, message, fix);
+        d.code = Some("FSM-UNREACHABLE".into());
+        d
     })
 }
 
