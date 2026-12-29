@@ -7,7 +7,7 @@
 # the snapshots anew (a model that compiles still fails the test), then compares the error lines.
 # It also fails if our macros make the compiler warn in the user's crate.
 #
-# Usage: scripts/check-refusals.sh [cargo test arguments, default: --workspace]
+# Usage: scripts/check-refusals.sh [packages as for cargo test, default: --workspace]
 #        The working tree's snapshots must be committed; they are restored at the end.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ if ! git diff --quiet HEAD -- "${snapshots[@]}"; then
 fi
 trap 'git checkout --quiet HEAD -- "${snapshots[@]}"' EXIT
 
-TRYBUILD=overwrite cargo test "${@:---workspace}"
+TRYBUILD=overwrite scripts/test-side-by-side.py "${@:---workspace}"
 
 failed=0
 for file in "${snapshots[@]}"; do
