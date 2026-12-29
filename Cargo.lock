@@ -984,6 +984,7 @@ dependencies = [
  "serde_json",
  "sysml-analyze",
  "sysml-ir",
+ "sysml-micro",
 ]
 
 [[package]]

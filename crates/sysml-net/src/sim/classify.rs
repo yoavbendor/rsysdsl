@@ -277,9 +277,7 @@ impl NetSim {
                 }
             }
         }
-        if !matches!(frame.payload, Payload::Ptp { .. })
-            && (b.tcam_only || (b.l2.is_none() && frame.switch_hops.is_some() && frame.mcast == 0))
-        {
+        if drops_unmatched(b, frame) {
             return self.switch_discard(now, port, frame, Note::TcamForwardingDrop);
         }
         Ingress::Continue
@@ -299,4 +297,17 @@ impl NetSim {
         }
         Ingress::Drop
     }
+}
+
+/// Drop unmatched non-gPTP frames on `tcam_only` bridges, and on L2-less bridges after hop 1
+/// except `Payload::External` (which `forward_external_without_l2` routes across multiple hops).
+fn drops_unmatched(b: &Bridge, frame: &Frame) -> bool {
+    if matches!(frame.payload, Payload::Ptp { .. }) {
+        return false;
+    }
+    b.tcam_only
+        || (b.l2.is_none()
+            && frame.switch_hops.is_some()
+            && frame.mcast == 0
+            && !matches!(frame.payload, Payload::External { .. }))
 }
