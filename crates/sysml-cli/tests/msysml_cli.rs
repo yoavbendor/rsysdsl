@@ -264,3 +264,135 @@ fn cli_run_supports_parameterized_events_and_multi_instance_states() {
     assert_eq!(json["attrs"]["Station::left::power"], 100.0);
     assert_eq!(json["attrs"]["Station::right::power"], 200.0);
 }
+
+#[test]
+fn cli_paint_and_view_support_rust_crate_and_match_msysml_and_bfs() {
+    let dir = tempfile::tempdir().unwrap();
+    let starter =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/starter_model");
+    let crate_paint = dir.path().join("starter.paint.html");
+    let out = Command::new(bin_path())
+        .args([
+            "paint",
+            starter.to_str().unwrap(),
+            "-o",
+            crate_paint.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run rsysdsl paint on Rust crate");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let paint_html = std::fs::read_to_string(&crate_paint).expect("read starter paint html");
+    assert!(paint_html.contains("const PAYLOAD ="));
+
+    let msysml_src = r#"
+pkg TwinViewPkg {
+  item CmdStart { attr flow_ratio = 1.0 [1] }
+  item CmdStop {}
+  part Controller { attr active = 1.0 [1] }
+  part Pump { attr power = 0.0 [W]; exhibit PumpMode }
+  part Tank { attr temp = 310.0 [K] }
+  part ThermalLoop {
+    part controller : Controller
+    part left : Pump
+    part right : Pump
+    part tank : Tank
+    satisfy PowerBudget id: "PWR-001" by left (bind total = left.power)
+    satisfy TempSafety id: "TMP-001" by tank (bind actual = tank.temp)
+  }
+  state PumpMode on Pump {
+    initial Idle
+    mode Idle
+    mode Running
+    on CmdStart from Idle -> Running when event.flow_ratio > 0.2
+    on CmdStop from Running -> Idle
+  }
+  req PowerBudget "PWR-001" @rationale("limit") { attr total = 0.0 [W]; attr limit = 300.0 [W]; require total <= limit }
+  req TempSafety "TMP-001" @rationale("limit") { attr actual = 0.0 [K]; attr limit = 350.0 [K]; require actual <= limit }
+}
+"#;
+    let sysml_src = r#"
+package TwinViewPkg {
+  private import ScalarValues::*;
+  private import SI::*;
+  item def CmdStart { attribute flowRatio : Real default 1.0; }
+  item def CmdStop {}
+  part def Controller { attribute active : Real default 1.0; }
+  part def Pump { attribute power : Real default 0.0 [W]; exhibit state mode : PumpMode; }
+  part def Tank { attribute temp : Real default 310.0 [K]; }
+  state def PumpMode {
+    ref part target : Pump;
+    entry; then idle;
+    state idle {}
+    state running {}
+    transition first idle accept payload : CmdStart if payload.flowRatio > 0.2 then running;
+    transition first running accept CmdStop then idle;
+  }
+  requirement def <'PWR-001'> PowerBudget { attribute total : Real; attribute limit : Real default 300.0 [W]; require constraint { total <= limit } }
+  requirement def <'TMP-001'> TempSafety { attribute actual : Real; attribute limit : Real default 350.0 [K]; require constraint { actual <= limit } }
+  part def ThermalLoop {
+    part controller : Controller;
+    part left : Pump;
+    part right : Pump;
+    part tank : Tank;
+    satisfy requirement : PowerBudget { attribute :>> total = left.power; }
+    satisfy requirement : TempSafety { attribute :>> actual = tank.temp; }
+  }
+}
+"#;
+    let mp = dir.path().join("twin.msysml");
+    let sp = dir.path().join("twin.sysml");
+    let mv = dir.path().join("twin_msysml.html");
+    let sv = dir.path().join("twin_sysml.html");
+    std::fs::write(&mp, msysml_src).unwrap();
+    std::fs::write(&sp, sysml_src).unwrap();
+
+    for (src, dst) in [(&mp, &mv), (&sp, &sv)] {
+        let vo = Command::new(bin_path())
+            .args(["view", src.to_str().unwrap(), "-o", dst.to_str().unwrap()])
+            .output()
+            .expect("run rsysdsl view");
+        assert_eq!(
+            vo.status.code(),
+            Some(0),
+            "view failed on {}: {}",
+            src.display(),
+            String::from_utf8_lossy(&vo.stderr)
+        );
+        let html = std::fs::read_to_string(dst).unwrap();
+        for needle in [
+            "ThermalLoop",
+            "Controller",
+            "Pump",
+            "Tank",
+            "PWR-001",
+            "TMP-001",
+        ] {
+            assert!(
+                html.contains(needle),
+                "{} missing `{needle}`",
+                dst.display()
+            );
+        }
+    }
+
+    let mut session = sysml_micro::MicroSession::new();
+    assert!(session.apply_patch(msysml_src, false).ok);
+    let lifted = sysml_lift::lift_sysml_units(&[("twin.sysml".into(), sysml_src.into())]);
+    assert!(lifted.parse_errors.is_empty());
+    let mb = sysml_sim::bfs::check_ir_state_machines(&session.model());
+    let sb = sysml_sim::bfs::check_ir_state_machines(&lifted.model);
+    assert_eq!(mb.len(), 1);
+    assert_eq!(sb.len(), 1);
+    assert_eq!(mb[0].declared_states, sb[0].declared_states);
+    assert_eq!(mb[0].reachable_states, sb[0].reachable_states);
+    assert!(mb[0].unreachable_states.is_empty());
+    assert!(sb[0].unreachable_states.is_empty());
+    assert!(mb[0].non_safe_sink_states.is_empty());
+    assert!(sb[0].non_safe_sink_states.is_empty());
+}
