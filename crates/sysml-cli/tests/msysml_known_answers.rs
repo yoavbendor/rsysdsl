@@ -156,6 +156,20 @@ fn two_of_the_subtype_and_one_of_the_base_all_run() {
     assert!(states.values().all(|mode| mode == "Run"), "{states:?}");
 }
 
+/// `Unit::b` is the only `Strong`, so its values are `Strong::...`. Both names set them.
+#[test]
+fn the_only_one_of_its_kind_can_be_named_by_its_place() {
+    let model = HEATERS.replace("UNIT", "part a : Heater\n part b : Strong");
+    for name in ["Strong::rated", "Unit::b::rated"] {
+        let mut args = FOUR_SECONDS.to_vec();
+        let set = format!("{name}=300");
+        args.extend(["--set", &set]);
+        let (_, run) = run(&model, &args);
+        near(&run["attrs"]["Strong::temp"], 312.0);
+        near(&run["attrs"]["Heater::temp"], 304.0);
+    }
+}
+
 /// Its values are those of the base, so its states are too: once, not twice in each step.
 #[test]
 fn a_subtype_that_changes_nothing_counts_once() {

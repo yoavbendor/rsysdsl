@@ -273,6 +273,27 @@ impl<'m, 'a> Objects<'m, 'a> {
         }
     }
 
+    /// Each value of a part that is the only one of its kind where it is, as `Unit::motor::power`.
+    pub fn only_ones(&self) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        for (_, part) in &self.idx.user_parts {
+            for child in part.parts.iter().filter(|c| !c.is_ref) {
+                let Some(name) = usage_name(child) else {
+                    continue;
+                };
+                let known = self.instances.contains_key(&(part.name.as_str(), name));
+                let def = child.type_names.first().and_then(|t| self.of_def(t));
+                let Some(object) = def.filter(|_| !known) else {
+                    continue;
+                };
+                for (value, slot) in &self.all[object].values {
+                    out.push((format!("{}::{name}::{value}", part.name), *slot));
+                }
+            }
+        }
+        out
+    }
+
     /// One value for each name in `attrs`, which have the nearest declaration first.
     fn add_values(&mut self, object: usize, owner: &str, attrs: &[&'a AttributeUsage]) {
         for name in attrs.iter().filter_map(|a| a.known_as()) {

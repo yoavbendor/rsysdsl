@@ -303,3 +303,19 @@ fn degrees_and_kelvin_do_not_mix() {
         "{report:#?}"
     );
 }
+
+/// Two mistakes of modellers, whose message has to say where the thing belongs.
+#[test]
+fn what_stands_in_the_wrong_place_is_told_the_right_one() {
+    let told = |src: &str| {
+        let report = MicroSession::new().apply_patch(src, false);
+        assert_eq!(report.diagnostics.len(), 1, "{report:#?}");
+        let found = &report.diagnostics[0];
+        format!("{} {}", found.problem, found.fix)
+    };
+    let sum =
+        told("pkg P { part A { attr r = 1.0 [W] @role(power); attr c = budget(power) [W] } }");
+    assert!(sum.contains("(bind total = budget(power))"), "{sum}");
+    let place = told("pkg P { part A {} satisfy R id: \"R-1\" }");
+    assert!(place.contains("inside a part"), "{place}");
+}

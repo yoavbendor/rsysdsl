@@ -231,6 +231,14 @@ impl<'a> Infer<'_, 'a> {
     }
 
     fn call(&mut self, name: &str, args: &'a [Expr]) -> DimVal<'a> {
+        if name == "budget" {
+            self.error(
+                "budget_outside_bind",
+                "`budget(...)` stands only in the `bind` of a `satisfy`".into(),
+                "put the sum in a requirement: `satisfy PowerLimit id: \"R-1\" (bind total = budget(power))`",
+            );
+            return DimVal::UNKNOWN;
+        }
         let units: Vec<DimVal> = args.iter().map(|a| self.unit(a)).collect();
         let short = last(name);
         if let Some(sig) = self.calcs.get(name).or_else(|| self.calcs.get(short)) {

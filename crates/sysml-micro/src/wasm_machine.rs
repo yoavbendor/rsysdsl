@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use sysml_core::units::DimVal;
 use sysml_ir::names::last;
-use sysml_ir::{ActionDef, ActionNode, ActionUsage, StateDef, StateUsage, Transition, TriggerKind};
+use sysml_ir::{
+    ActionDef, ActionNode, ActionUsage, BodyStep, Formula, StateDef, StateUsage, Transition,
+    TriggerKind,
+};
 
 use crate::check_types::SymIndex;
 use crate::infer::unit_named;
@@ -254,24 +257,73 @@ impl<'a> Machines<'_, '_, 'a> {
             scope.object = subject(self.gen.idx, self.gen.objects, scope.object, def);
             scope.env.parts = vec![(name, def), ("self", def), ("target", def)];
         }
-        for step in &action.body {
-            let ActionNode::Assign { target, value } = &step.node else {
-                let problem = "a step that is no assignment is not simulated";
-                self.gen.problem(&scope, problem.into());
-                continue;
-            };
-            let path: Vec<String> = target.split('.').map(|s| s.trim().into()).collect();
-            let Some(Place::Slot(slot)) = self.gen.place(&scope, &path) else {
-                let problem = format!("`{}` is no value of the part", target.as_str());
-                self.gen.problem(&scope, problem);
-                continue;
-            };
-            let unit = unit_named(Some(self.gen.objects.slots[slot].unit));
-            b.i32_const(0);
-            self.gen.formula(&scope, value, unit, b);
-            b.f64_store(Slot::offset(slot));
-            self.refresh(b);
+        self.steps(&scope, &action.body, true, b);
+    }
+
+    /// Values that a step sets become "not a number" where `is_known` is false: after a step that is
+    /// not simulated, nothing may look like a result.
+    fn steps(&self, scope: &Scope<'a>, steps: &'a [BodyStep], is_known: bool, b: &mut Body) {
+        let mut is_known = is_known;
+        for step in steps {
+            match &step.node {
+                ActionNode::Assign { target, value } => {
+                    self.assign(scope, target, is_known.then_some(value), b);
+                }
+                ActionNode::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    let other = else_body.as_deref().unwrap_or_default();
+                    if is_known {
+                        self.gen.condition(scope, condition, b);
+                        b.if_void();
+                        self.steps(scope, then_body, true, b);
+                        b.else_op();
+                        self.steps(scope, other, true, b);
+                        b.end();
+                    } else {
+                        self.steps(scope, then_body, false, b);
+                        self.steps(scope, other, false, b);
+                    }
+                }
+                node => {
+                    let problem =
+                        "a step that is neither an assignment nor an `if` is not simulated, \
+                                   nor is what comes after it";
+                    self.gen.problem(scope, problem.into());
+                    is_known = false;
+                    if let ActionNode::While { body, .. } | ActionNode::For { body, .. } = node {
+                        self.steps(scope, body, false, b);
+                    }
+                }
+            }
         }
+    }
+
+    /// `target := value`, or not a number without a `value`.
+    fn assign(
+        &self,
+        scope: &Scope<'a>,
+        target: &'a Formula,
+        value: Option<&'a Formula>,
+        b: &mut Body,
+    ) {
+        let path: Vec<String> = target.split('.').map(|s| s.trim().into()).collect();
+        let Some(Place::Slot(slot)) = self.gen.place(scope, &path) else {
+            let problem = format!("`{}` is no value of the part", target.as_str());
+            return self.gen.problem(scope, problem);
+        };
+        b.i32_const(0);
+        match value {
+            Some(value) => {
+                let unit = unit_named(Some(self.gen.objects.slots[slot].unit));
+                self.gen.formula(scope, value, unit, b);
+            }
+            None => b.f64_const(f64::NAN),
+        }
+        b.f64_store(Slot::offset(slot));
+        self.refresh(b);
     }
 }
 

@@ -12,7 +12,15 @@ impl Sim {
         let mut session = MicroSession::new();
         let report = session.apply_patch(src, false);
         assert!(report.ok, "{:#?}", report.diagnostics);
-        let compiled = session.emit_wasm();
+        Self::of(session.emit_wasm())
+    }
+
+    fn of_sysml(text: &str) -> Self {
+        let model = sysml_lift::lift_sysml_source("m.sysml", text).model;
+        Self::of(sysml_micro::compile_ir_to_wasm(&model))
+    }
+
+    fn of(compiled: CompiledWasm) -> Self {
         sysml_micro::validate_wasm_bytes(&compiled.bytes).expect("valid");
         let mut vm = WasmRunner::new(&compiled.bytes, 100_000_000).expect("starts");
         vm.call_void("init_defaults").unwrap();
@@ -382,4 +390,47 @@ fn an_effect_declared_in_the_transition_runs() {
     sim.vm.call_void("init_defaults").unwrap();
     sim.event("M", "Go");
     sim.is_near("Box::count", 1.0);
+}
+
+/// A heater of 1 K/s with an action, in SysML, that takes `steps` while it warms.
+fn with_steps(steps: &str) -> Sim {
+    Sim::of_sysml(&format!(
+        "package P {{
+    part def H {{ attribute temp : Real = 300.0; attribute peak : Real = 0.0; attribute low : Real = 0.0;
+        exhibit state mode : M; }}
+    calc def warm {{ @RateOf {{ feature = \"H::temp\"; }} in h : H; return result : Real = 1.0; }}
+    metadata def RateOf {{ attribute feature : String; }}
+    action def Watch {{ inout h : H; {steps} }}
+    state def M {{ ref part target : H; entry; then on;
+        state on {{ do action watch : Watch {{ inout h = target; }} }} }}
+}}"
+    ))
+}
+
+#[test]
+fn an_if_in_an_action_runs() {
+    let mut sim = with_steps(
+        "if h.temp > 305.0 { assign h.peak := h.temp; } else { assign h.low := h.temp; }",
+    );
+    assert!(
+        sim.compiled.layout.problems.is_empty(),
+        "{:?}",
+        sim.compiled.layout.problems
+    );
+    sim.steps(5, 1.0);
+    assert_eq!((sim.get("H::low"), sim.get("H::peak")), (305.0, 0.0));
+    sim.steps(5, 1.0);
+    assert_eq!((sim.get("H::low"), sim.get("H::peak")), (305.0, 310.0));
+}
+
+/// A limit on such a value must not hold only because nothing ever changed the value.
+#[test]
+fn what_a_step_that_is_not_simulated_can_change_is_no_number() {
+    let mut sim = with_steps(
+        "assign h.low := 1.0; attribute x : Real = 2.0; if h.temp > 0.0 { assign h.peak := x; }",
+    );
+    assert_eq!(sim.compiled.layout.problems.len(), 1);
+    sim.steps(1, 1.0);
+    assert_eq!(sim.get("H::low"), 1.0);
+    assert!(sim.get("H::peak").is_nan());
 }

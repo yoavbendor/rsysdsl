@@ -535,6 +535,7 @@ fn attr_offset(layout: &WasmLayout, key: &str) -> Result<(String, u32), String> 
             .or_else(|| layout.instances.get(k))
             .copied()
     };
+    let key = layout.by_place.get(key).map_or(key, String::as_str);
     if let Some(off) = lookup(key) {
         return Ok((key.to_string(), off));
     }

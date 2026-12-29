@@ -14,7 +14,7 @@ use sysml_core::units::DimVal;
 use sysml_ir::expr::Expr;
 use sysml_ir::names::last;
 use sysml_ir::scope::{unique_names, Scoped};
-use sysml_ir::{ActionNode, CalcDef, Formula, Model, RequirementDef, SatisfyStmt};
+use sysml_ir::{ActionNode, BodyStep, CalcDef, Formula, Model, RequirementDef, SatisfyStmt};
 
 use crate::check_types::SymIndex;
 use crate::infer::{unit_named, CalcSigs};
@@ -66,6 +66,10 @@ pub struct WasmLayout {
     /// The same, but a verification case is said to check them. A run knows nothing about them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checked_elsewhere: Vec<String>,
+    /// The key of each value by the place of its part, where that is the only one of its kind:
+    /// `Unit::motor::power` is `Motor::power`.
+    #[serde(skip)]
+    pub by_place: BTreeMap<String, String>,
     /// Values that are computed from one that the model does not give.
     #[serde(skip)]
     pub(crate) uncertain: BTreeSet<String>,
@@ -416,6 +420,10 @@ impl<'m, 'a> Compiler<'m, 'a> {
             };
             of_kind.insert(key, Slot::offset(slot));
         }
+        for (place, slot) in objects.only_ones() {
+            let key = scoped.readable(&objects.slots[slot].key);
+            out.by_place.insert(scoped.readable(&place), key);
+        }
         for m in &self.machines {
             out.states.insert(m.name.clone(), m.mode_at);
             out.state_modes.insert(m.name.clone(), m.modes.clone());
@@ -559,6 +567,24 @@ fn events_of(idx: &SymIndex<'_>) -> BTreeMap<String, i32> {
     out
 }
 
+fn formulas_of_steps<'a>(steps: &'a [BodyStep], out: &mut Vec<&'a Formula>) {
+    for step in steps {
+        match &step.node {
+            ActionNode::Assign { value, .. } => out.push(value),
+            ActionNode::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                out.push(condition);
+                formulas_of_steps(then_body, out);
+                formulas_of_steps(else_body.as_deref().unwrap_or_default(), out);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The library functions that the formulas of the model use.
 fn math_of(idx: &SymIndex<'_>) -> MathLib {
     let mut formulas: Vec<&Formula> = Vec::new();
@@ -579,10 +605,8 @@ fn math_of(idx: &SymIndex<'_>) -> MathLib {
         formulas.extend(&t.guard);
         formulas.extend(t.timing.as_ref().map(|t| &t.expr));
     }
-    for step in idx.user_actions.iter().flat_map(|(_, a)| &a.body) {
-        if let ActionNode::Assign { value, .. } = &step.node {
-            formulas.push(value);
-        }
+    for (_, action) in &idx.user_actions {
+        formulas_of_steps(&action.body, &mut formulas);
     }
     let mut math = MathLib::default();
     let trees = formulas.into_iter().filter_map(|f| f.tree().ok());

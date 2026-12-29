@@ -110,8 +110,8 @@ pkg Cooler {
 | --- | --- |
 | a part that is a kind of another, with another value | `part BigFan :> Fan { attr :>> rated = 90.0 [W] }` |
 | a value that is computed | `attr heat = voltage * current [W]` |
-| a value that counts in a sum | `@role(power)` after it (also `mass`, `latency`); `budget(power)` is the sum over the part and all in it |
-| a requirement met by a value of a part inside | `satisfy R id: "R-1" by fan (bind actual = fan.speed)` |
+| a value that counts in a sum | `@role(power)` after it (also `mass`, `latency`); `budget(power)` is the sum over the part and all in it, and stands in the `bind` of a `satisfy` |
+| a requirement met by a value of a part inside | inside the part: `satisfy R id: "R-1" by fan (bind actual = fan.speed)` |
 | a formula | `calc heat(p: W, t: s) -> J { p * t }`, with `let x = ...;` before the result |
 | functions | `sqrt abs min max floor round sin cos tan pow`, and `if a > b then a else b` |
 | an action | `action Heat(h: &mut Heater) { h.power = 5.0; h.count = h.count + 1.0 }`: only assignments |
@@ -122,8 +122,8 @@ transitions, all with `effect: Action` if needed:
 
 - `on Event from A -> B when temp > 280.0 and event.level > 0.5`: a guard names the values of the part, and those of
   the event as `event.x`;
-- `after 2.0 [s] from A -> B`: a time or a value of the part;
-- `when temp > hottest from A -> B`: a condition, tried in every step.
+- `after 2.0 [s] from A -> B`: a time or a value of the part, counted again each time that `A` begins;
+- `when temp > hottest from A -> B effect: Count`: a condition, tried in every step.
 
 Write limits and times as values of the part and use their names, not numbers: only so can a run try others. Units are
 converted: grams of an event may be compared with kilograms of the part.
@@ -143,13 +143,14 @@ rsysdsl run m.msysml --steps 600 --dt 0.1 --event 5:Start --event 20:Stop --set 
 - The run lasts `steps` times `dt` seconds. An event has to come before its end.
 - `history` has the time of each change of mode, `states` the last mode, `attrs` the last values.
 - `requirements` tells which hold. One that held and was then missed, even for a moment, is false, with the time in
-  `missed_first_at_s`; one that begins as missed has to hold at the end. `ok` is false when one is false.
+  `missed_first_at_s`; one that begins as missed has to hold at the end. `ok` is false when one is false, and so is the exit
+  code (1): that is a result, not a crash.
 - `not_linked` lists the requirements that no value of the design reaches: they are false until a `satisfy` has a
   `bind`. A value that was measured, and that no part has, is marked in the requirement: `attr t = 9.0 [ms] @evidence`.
 - `--event <seconds>:<Item>` sends an event to all states. Its values are those of the `item`.
 - `--set <Part::value>=<number>` begins with another value, in the unit that the model gives it: try the edges (too
   hot, empty, no power). It works for the values of an event too: `--set Start::amount=200`.
-- Values are named by the type: `Fan::power`. Where a part has two or more of one type, each has values of its own:
+- Values are named by the type: `Fan::power`, also for the only one of a kind (`Cooler::fan::power` is the same). Where a part has two or more of one type, each has values of its own:
   `Cooler::left::power`, and its own mode of each state (`Cooler_left_FanMode` in `states`).
 - A value that is `TBD` is listed in `began_with_0_as_the_model_gives_no_value`: a result that needs it means nothing
   until you try it with `--set`. `not_simulated` says what cannot be computed, and why.
