@@ -185,7 +185,7 @@ fn simulation_problems(model: &Model, program: &MicroProgram) -> Vec<MicroDiagno
     });
     let problems = layout.problems.into_iter().map(|p| {
         let problem = format!("not simulated: {}", p.problem);
-        let fix = "`asysdsl run` cannot compute with it; the model itself can be right";
+        let fix = "`rsysdsl run` cannot compute with it; the model itself can be right";
         MicroDiagnostic::warning("not_simulated", p.element, problem, fix)
     });
     cycles.chain(problems).chain(not_a_number).collect()

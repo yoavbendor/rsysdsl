@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       WASMTIME_VERSION: "51.0.2"
       WASMER_VERSION: "7.3.0"
       # The last release with `create-exe`: 7.0 switched it off, and 7.4 removed it.
@@ -30,12 +31,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
 
+      - name: Let cargo read the owner's private repositories
+        env:
+          READ_TOKEN: ${{ secrets.ALL_YOAVS_PROJECTS_READ }}
+        run: |
+          if [ -z "$READ_TOKEN" ]; then
+            echo "::error::Secret ALL_YOAVS_PROJECTS_READ is not set: cargo cannot fetch the private rnanoarrow dependency."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${READ_TOKEN}@github.com/yoavbendor/".insteadOf \
+            "https://github.com/yoavbendor/"
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
+            .
             poc/wasm-runtimes/runner
             poc/wasm-runtimes/standalone
-            asysdsl
 
       - name: Get wasmtime, wasmer and wasm2c
         run: |
@@ -47,15 +59,15 @@ jobs:
           ls -la tools/wasmtime tools/wasmer*/bin tools/wasmer6/lib
           tools/wasmtime/wasmtime --version; tools/wasmer/bin/wasmer --version; tools/wasmer6/bin/wasmer --version; wasm2c --version
 
-      - name: Build the runner and asysdsl
+      - name: Build the runner and rsysdsl
         run: |
           time cargo build --release --manifest-path poc/wasm-runtimes/runner/Cargo.toml
-          time cargo build --release --manifest-path asysdsl/Cargo.toml -p asysdsl-cli
+          time cargo build --release -p sysml-cli --no-default-features
 
       - name: Compare
         run: |
           python3 poc/wasm-runtimes/gen_model.py > pack.msysml
-          asysdsl/target/release/asysdsl emit-wasm pack.msysml -o pack.wasm --no-stdlib > /dev/null
+          target/release/rsysdsl run pack.msysml --steps 0 --emit-wasm pack.wasm --no-stdlib > /dev/null
           export RUNNER=poc/wasm-runtimes/runner/target/release/runner
           export WASMTIME=$PWD/tools/wasmtime/wasmtime WASMER=$PWD/tools/wasmer/bin/wasmer
           # A name that `create-exe` 6.1.0 needs and its library lacks (see probestack.S).

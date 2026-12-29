@@ -109,6 +109,25 @@ fn is_rust_crate(files: &[PathBuf]) -> bool {
     files.len() == 1 && files[0].is_dir() && files[0].join("Cargo.toml").is_file()
 }
 
+fn paint_single_net(
+    files: &[PathBuf],
+    title: Option<&str>,
+    css: Option<&str>,
+) -> Result<Option<(String, String)>, String> {
+    if files.len() != 1 || files[0].extension().is_none_or(|e| e != "net") {
+        return Ok(None);
+    }
+    let src = fs::read_to_string(&files[0])
+        .map_err(|e| format!("failed to read '{}': {e}", files[0].display()))?;
+    let spec = sysml_micro::net_dsl::parse_network(&src)?;
+    let label = files[0].display().to_string();
+    let title = title
+        .map(str::to_string)
+        .unwrap_or_else(|| default_title(files, &label));
+    let html = sysml_paint::paint_net_html(&spec, &title, css)?;
+    Ok(Some((title, html)))
+}
+
 pub(crate) fn cmd_paint(a: PaintArgs, tool: &Tool) -> Outcome {
     let css = match &a.css {
         Some(path) => Some(
@@ -127,6 +146,8 @@ pub(crate) fn cmd_paint(a: PaintArgs, tool: &Tool) -> Outcome {
         let title = a.title.unwrap_or_else(|| default_title(&files, &label));
         let html = sysml_paint::paint_ir_html(&model, &title, css.as_deref())?;
         (title, html)
+    } else if let Some(pair) = paint_single_net(&files, a.title.as_deref(), css.as_deref())? {
+        pair
     } else if let Some((path, session)) = load_single_msysml(&a.source, !a.no_stdlib)? {
         let label = path.display().to_string();
         let title = a.title.unwrap_or_else(|| default_title(&files, &label));

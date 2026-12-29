@@ -1,15 +1,15 @@
-//! The model in `MODELING.md` passes the check, and runs as the guide says.
+//! The model in `docs/MSYSML.md` passes `rsysdsl check` and runs as the guide says.
 
 use std::process::Command;
 
 use serde_json::Value;
 
-fn asysdsl(args: &[&str]) -> Value {
+fn rsysdsl(args: &[&str]) -> Value {
     let library = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../third_party/omg/sysml.library"
+        "/../../third_party/omg/sysml.library"
     );
-    let mut command = Command::new(env!("CARGO_BIN_EXE_asysdsl"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rsysdsl"));
     let out = command
         .args(args)
         .env("SYSML_LIBRARY_DIR", library)
@@ -17,7 +17,8 @@ fn asysdsl(args: &[&str]) -> Value {
         .unwrap();
     assert!(
         out.status.success(),
-        "{}",
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
     serde_json::from_slice(&out.stdout).unwrap()
@@ -25,7 +26,7 @@ fn asysdsl(args: &[&str]) -> Value {
 
 #[test]
 fn the_model_of_the_guide_works() {
-    let guide = include_str!("../../../MODELING.md");
+    let guide = include_str!("../../../docs/MSYSML.md");
     let (_, after) = guide.split_once("```msysml\n").unwrap();
     let (model, _) = after.split_once("```").unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -33,11 +34,11 @@ fn the_model_of_the_guide_works() {
     std::fs::write(&path, model).unwrap();
     let path = path.to_str().unwrap();
 
-    let report = asysdsl(&["check", path]);
+    let report = rsysdsl(&["check", path]);
+    assert_eq!(report["ok"], true, "{report:#}");
     assert_eq!(report["diagnostics"], serde_json::json!([]));
-    assert_eq!(report["stdlib_audited"], true);
 
-    let run = asysdsl(&[
+    let run = rsysdsl(&[
         "run", path, "--steps", "100", "--dt", "0.1", "--event", "1:Start",
     ]);
     let changes: Vec<_> = run["history"]
