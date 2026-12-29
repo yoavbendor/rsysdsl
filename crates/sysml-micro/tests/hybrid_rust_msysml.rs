@@ -57,3 +57,45 @@ fn emit_rust_produces_nonempty_hybrid_bridge_source() {
     assert!(rust_src.contains("Pump"), "{rust_src}");
     assert!(rust_src.contains("Station"), "{rust_src}");
 }
+
+#[test]
+fn part_parameter_rate_of_law_compiles_and_integrates_in_wasm() {
+    let sysml = r#"
+package ThermalLawTest {
+    private import ScalarValues::*;
+    private import SI::*;
+    part def Tank {
+        attribute temp : Real = 310.0 [K];
+        attribute ambient : Real = 295.0 [K];
+        attribute heatIn : Real = 800.0 [W];
+        attribute coolingCoeff : Real = 20.0 [W/K];
+        attribute capacity : Real = 500.0 [J/K];
+    }
+    calc def tankTempRate {
+        @LawMetadata::RateOf { feature = "Tank::temp"; }
+        in tank : Tank;
+        return result : Real = (tank.heatIn - tank.coolingCoeff * (tank.temp - tank.ambient)) / tank.capacity;
+    }
+}
+"#;
+    let lifted = sysml_lift::lift_sysml_units(&[("thermal.sysml".into(), sysml.into())]);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    let compiled = sysml_micro::compile_ir_to_wasm(&lifted.model);
+    assert!(
+        compiled.layout.problems.is_empty(),
+        "unexpected not_simulated problems: {:?}",
+        compiled.layout.problems
+    );
+    validate_wasm_bytes(&compiled.bytes).expect("valid wasm");
+    let mut vm = WasmRunner::new(&compiled.bytes, 5_000_000).expect("load wasm");
+    vm.call_void("init_defaults").unwrap();
+    for _ in 0..200 {
+        vm.call_f64_void("rk4_step", 0.1).unwrap();
+    }
+    let temp = vm.read_f64(compiled.layout.attrs["Tank::temp"]).unwrap();
+    let exact = 335.0 - 25.0 * (-0.8_f64).exp();
+    assert!(
+        (temp - exact).abs() < 0.01,
+        "expected {exact:.4} K at t=20s, got {temp:.4} K"
+    );
+}
