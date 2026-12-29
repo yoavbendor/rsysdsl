@@ -19,15 +19,19 @@ sysml-view = { workspace = true }
 sysml-lift = { workspace = true }
 sysml-std = { workspace = true }
 sysml-sim = { workspace = true }
-sysml-net = { workspace = true }
+sysml-micro = { workspace = true }
+sysml-paint = { workspace = true }
+sysml-net = { workspace = true, optional = true }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
-default = ["parquet"]
+default = ["net", "parquet"]
+# In-vehicle Ethernet network modeling and simulation (`net-*` commands, `SysmlStdNet`).
+net = ["dep:sysml-net"]
 # `net-sim --format parquet`. Without it, directory runs are written as Arrow IPC (`.arrows`).
-parquet = ["sysml-net/parquet"]
+parquet = ["net", "sysml-net/parquet"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -98,6 +98,174 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     Ok(report)
 }
 
+/// Compile a Rust model crate and emit its `.sysml` file, returning the emitted path.
+pub(crate) fn emit_crate_sysml(crate_dir: &Path) -> Result<std::path::PathBuf, String> {
+    let model = ModelCrate::open(crate_dir)?;
+    let diags = model.compile()?;
+    if !diags.is_empty() {
+        let msgs: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();
+        return Err(format!("crate failed to compile:\n{}", msgs.join("\n")));
+    }
+    let emitter = model
+        .emitter
+        .as_deref()
+        .ok_or_else(|| format!("crate '{}' has no emit binary", model.dir.display()))?;
+    let text = model.text_file();
+    if let Some(problem) = model.emit(emitter, &text)? {
+        return Err(format!("emit failed: {}", problem.message));
+    }
+    Ok(text)
+}
+
+/// Like [`run_check`], plus shared IR behavior checks and optional frozen-package governance
+/// against a baseline `.sysml` or `.msysml` model file.
+pub fn run_check_with_baseline(
+    crate_dir: &Path,
+    skip_lint: bool,
+    baseline: Option<&Path>,
+    freezes: &[String],
+) -> Result<CheckReport, String> {
+    let mut report = run_check(crate_dir, skip_lint)?;
+    let Some(emitted_path) = report.emitted_sysml.clone() else {
+        return Ok(report);
+    };
+    let units = crate::source::read_units_with_std(&[std::path::PathBuf::from(&emitted_path)])?;
+    let candidate = lift_sysml_units(&units).model;
+    let behavior: Vec<_> = sysml_analyze::check_ir_behavior(&candidate)
+        .into_iter()
+        .map(of_ir_diag)
+        .collect();
+    if !behavior.is_empty() {
+        report.ok = false;
+        report.diagnostics.extend(behavior);
+    }
+    if let Some(base_path) = baseline {
+        let base_units = crate::source::read_units_with_std(&[base_path.to_path_buf()])?;
+        let base_model = lift_sysml_units(&base_units).model;
+        let frozen_diags: Vec<_> =
+            sysml_analyze::check_frozen_packages(&base_model, &candidate, freezes)
+                .into_iter()
+                .map(of_ir_diag)
+                .collect();
+        if !frozen_diags.is_empty() {
+            report.stage_reached = "freeze".into();
+            report.ok = false;
+            report.diagnostics.extend(frozen_diags);
+        }
+    }
+    Ok(report)
+}
+
+fn of_ir_diag(d: sysml_analyze::IrDiagnostic) -> CheckDiagnostic {
+    let stage = if d.code == "frozen_package" {
+        "freeze"
+    } else {
+        "behavior"
+    };
+    CheckDiagnostic {
+        stage: stage.into(),
+        severity: d.severity,
+        file: None,
+        line: None,
+        code: Some(d.code.clone()),
+        message: format!("[{}] {}: {}", d.code, d.element, d.message),
+        fix: format!("fix: {}", d.suggested_fix),
+    }
+}
+
+/// Check a `.msysml` file (with optional frozen packages and patch overlay) without `rustc`.
+pub fn run_check_msysml(
+    file: &Path,
+    patches: &[std::path::PathBuf],
+    freezes: &[String],
+    skip_lint: bool,
+    no_stdlib: bool,
+) -> Result<CheckReport, String> {
+    let src = std::fs::read_to_string(file)
+        .map_err(|e| format!("failed to read '{}': {e}", file.display()))?;
+    let mut session = sysml_micro::MicroSession::new();
+    let mut micro = session.apply_patch(&src, !no_stdlib && patches.is_empty());
+    let mut stage = if micro.stdlib_audited {
+        "audit"
+    } else {
+        "micro"
+    };
+    if micro.ok {
+        for pkg in freezes {
+            session.freeze_package(pkg);
+        }
+        for (idx, patch) in patches.iter().enumerate() {
+            let text = std::fs::read_to_string(patch)
+                .map_err(|e| format!("failed to read patch '{}': {e}", patch.display()))?;
+            micro = session.apply_patch(&text, !no_stdlib && idx + 1 == patches.len());
+            if micro.stdlib_audited {
+                stage = "audit";
+            }
+            if !micro.ok {
+                break;
+            }
+        }
+    }
+    let mut diagnostics = micro_diagnostics_to_check(file, &micro, skip_lint);
+    if micro.diagnostics.iter().any(|d| d.code == "frozen_package") {
+        stage = "freeze";
+    }
+    let ok = micro.ok && run_msysml_bfs(&session, &mut stage, &mut diagnostics);
+    Ok(CheckReport {
+        ok,
+        crate_dir: file.display().to_string(),
+        stage_reached: stage.into(),
+        emitted_sysml: None,
+        readiness: None,
+        diagnostics,
+    })
+}
+
+fn micro_diagnostics_to_check(
+    file: &Path,
+    report: &sysml_micro::MicroReport,
+    skip_lint: bool,
+) -> Vec<CheckDiagnostic> {
+    let fname = file.display().to_string();
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| !(skip_lint && d.code == "lint"))
+        .map(|d| {
+            let stage = match d.code.as_str() {
+                "frozen_package" => "freeze",
+                "audit" | "product_audit" => "audit",
+                "lint" => "lint",
+                _ => "micro",
+            };
+            CheckDiagnostic {
+                stage: stage.into(),
+                severity: d.severity,
+                file: Some(fname.clone()),
+                line: d.line.map(|n| n as u32),
+                code: Some(d.code.clone()),
+                message: format!("[{}] {}: {}", d.code, d.element, d.problem),
+                fix: format!("fix: {}", d.fix),
+            }
+        })
+        .collect()
+}
+
+fn run_msysml_bfs(
+    session: &sysml_micro::MicroSession,
+    stage: &mut &str,
+    diagnostics: &mut Vec<CheckDiagnostic>,
+) -> bool {
+    let machines = sysml_sim::bfs::check_ir_state_machines(&session.sysml_model());
+    if !machines.is_empty() {
+        *stage = "model-check";
+    }
+    let unreachable: Vec<_> = machines.iter().flat_map(unreachable_states).collect();
+    let ok = unreachable.is_empty();
+    diagnostics.extend(unreachable);
+    ok
+}
+
 impl CheckDiagnostic {
     fn new(stage: &str, severity: Severity, message: String, fix: String) -> Self {
         Self {

@@ -17,9 +17,14 @@ use tool::Tool;
 mod check;
 mod cmd;
 mod commands;
+mod micro_cmd;
+#[cfg(feature = "net")]
 mod net;
+#[cfg(feature = "net")]
 mod net_control;
+#[cfg(feature = "net")]
 mod net_serve;
+#[cfg(feature = "net")]
 mod net_watch;
 mod output;
 mod scaffold;
@@ -139,6 +144,16 @@ enum Commands {
     /// Generate a standalone offline interactive HTML diagram viewer (or serve locally).
     View(cmd::ViewArgs),
 
+    /// Draw a live self-painting WebAssembly page for a model.
+    ///
+    /// Compile a `.msysml` or SysML model to a standalone CSP-safe HTML page with CSS graphical style sheets bound to WebAssembly memory.
+    Paint(micro_cmd::PaintArgs),
+
+    /// Compile a model to WebAssembly and run it locally.
+    ///
+    /// Run a `.msysml`, `.sysml`, or built-in model deterministically inside `wasmi` with fuel metering and continuous requirement checks.
+    Run(micro_cmd::RunArgs),
+
     /// Create a new model crate that compiles.
     ///
     /// Scaffold a new compiling model crate (defaults to an out-of-source standalone crate in ~/my_sys/<name>).
@@ -187,18 +202,21 @@ enum Commands {
     /// Generate an example network of a chosen size.
     ///
     /// Generate a networked-sensor configuration (SysML v2, SysmlStdNet) for a target-space point.
+    #[cfg(feature = "net")]
     NetConfig(net::NetConfigArgs),
 
     /// Simulate a network and report which requirements hold.
     ///
     /// Simulate a SysmlStdNet network (gPTP, TSN queues, fragmentation) and report verdicts;
     /// every internal state is recorded under its SysML path.
+    #[cfg(feature = "net")]
     NetSim(net::NetSimArgs),
 
     /// Connect live network pages to captures, control and other programs.
     ///
     /// Local HTTP + WebSocket bridge for browser WASM simulations (`/ws/sim`, `/ws/control`,
     /// `/ingest/<if>`) with SHB/IDB replay cache, timestamp merge, and credit backpressure.
+    #[cfg(feature = "net")]
     NetServe(net_serve::NetServeArgs),
 
     /// Find address clashes and loops in a network.
@@ -206,35 +224,41 @@ enum Commands {
     /// Check a SysmlStdNet network's configuration: MAC and IP addresses that clash in a
     /// broadcast domain, layer-2 loops without loop protection. Findings an element allows
     /// (`allow = ("mac_clash: <reason>")`) are notes; any other is an error (exit code 1).
+    #[cfg(feature = "net")]
     NetCheck(net::NetCheckArgs),
 
     /// Turn a SysML network into Rust source.
     ///
     /// Write an imported SysML network as a Rust model: a module whose function builds the same
     /// network (`sysml_net::net::Network`), so the model's source of truth is code.
+    #[cfg(feature = "net")]
     NetImport(net::NetImportArgs),
 
     /// Write a network as SysML.
     ///
     /// Write a network as SysML: one package over `SysmlStdNet` with the values as they are now
     /// (`--set`, or a live-edited network saved as JSON). Reading it back gives the same network.
+    #[cfg(feature = "net")]
     NetExport(net::NetExportArgs),
 
     /// On every save: check the network, run it and show what changed.
     ///
     /// Model as you simulate: on every save of a Rust model crate, run the check and the
     /// model's report binary, then print the report and what changed since the last save.
+    #[cfg(feature = "net")]
     NetWatch(net_watch::NetWatchArgs),
 
     /// Read any state of a recorded run at a given time.
     ///
     /// Read any state of a `net-sim --out` run at a given time (`'*.clock.servo.servoState' --at 2.5`).
+    #[cfg(feature = "net")]
     NetQuery(net::NetQueryArgs),
 
     /// Draw a recorded run as a web page.
     ///
     /// Render a `net-sim --out` run directory as one offline HTML page: topology with link load,
     /// queues and servo states at a scrubbed time, and every clock's offset over the run.
+    #[cfg(feature = "net")]
     NetView(net::NetViewArgs),
 
     /// Show everything that a change of a requirement touches.
@@ -271,6 +295,8 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Lint(_) => "lint",
         Commands::Review(_) => "review",
         Commands::View(_) => "view",
+        Commands::Paint(_) => "paint",
+        Commands::Run(_) => "run",
         Commands::New(_) => "new",
         Commands::Check(_) => "check",
         Commands::Reconcile(_) => "reconcile",
@@ -281,14 +307,23 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Elevate(_) => "elevate",
         Commands::Slice(_) => "slice",
         Commands::Note(_) => "note",
+        #[cfg(feature = "net")]
         Commands::NetConfig(_) => "net-config",
+        #[cfg(feature = "net")]
         Commands::NetSim(_) => "net-sim",
+        #[cfg(feature = "net")]
         Commands::NetServe(_) => "net-serve",
+        #[cfg(feature = "net")]
         Commands::NetCheck(_) => "net-check",
+        #[cfg(feature = "net")]
         Commands::NetImport(_) => "net-import",
+        #[cfg(feature = "net")]
         Commands::NetExport(_) => "net-export",
+        #[cfg(feature = "net")]
         Commands::NetWatch(_) => "net-watch",
+        #[cfg(feature = "net")]
         Commands::NetQuery(_) => "net-query",
+        #[cfg(feature = "net")]
         Commands::NetView(_) => "net-view",
         Commands::BlastRadius(_) => "blast-radius",
         Commands::Codependence(_) => "codependence",
@@ -354,6 +389,8 @@ fn run_command(command: Commands, tool: &Tool) -> Outcome {
         Commands::Lint(a) => cmd::cmd_lint(a, tool),
         Commands::Review(a) => cmd::cmd_review(a, tool),
         Commands::View(a) => cmd::cmd_view(a, tool),
+        Commands::Paint(a) => micro_cmd::cmd_paint(a, tool),
+        Commands::Run(a) => micro_cmd::cmd_run(a, tool),
         Commands::New(a) => cmd::cmd_new(a, tool),
         Commands::Check(a) => cmd::cmd_check(a, tool),
         Commands::Reconcile(a) => cmd::cmd_reconcile(a, tool),
@@ -366,14 +403,23 @@ fn run_command(command: Commands, tool: &Tool) -> Outcome {
         Commands::BlastRadius(a) => cmd::cmd_blast_radius(a, tool),
         Commands::Codependence(a) => cmd::cmd_codependence(a, tool),
         Commands::Note(a) => cmd::cmd_note(a, tool),
+        #[cfg(feature = "net")]
         Commands::NetConfig(a) => Ok(net::cmd_net_config(a)),
+        #[cfg(feature = "net")]
         Commands::NetSim(a) => Ok(net::cmd_net_sim(a, tool.pretty)),
+        #[cfg(feature = "net")]
         Commands::NetServe(a) => Ok(net_serve::cmd_net_serve(a)),
+        #[cfg(feature = "net")]
         Commands::NetCheck(a) => Ok(net::cmd_net_check(a, tool.pretty)),
+        #[cfg(feature = "net")]
         Commands::NetImport(a) => Ok(net::cmd_net_import(a)),
+        #[cfg(feature = "net")]
         Commands::NetExport(a) => Ok(net::cmd_net_export(a)),
+        #[cfg(feature = "net")]
         Commands::NetWatch(a) => Ok(net_watch::cmd_net_watch(a)),
+        #[cfg(feature = "net")]
         Commands::NetQuery(a) => Ok(net::cmd_net_query(a, tool.pretty)),
+        #[cfg(feature = "net")]
         Commands::NetView(a) => Ok(net::cmd_net_view(a)),
     }
 }

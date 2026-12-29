@@ -5,14 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Self-painting CSS/DOM parts bound directly to deterministic WASM linear memory for asysdsl models and networks"
+description = "Self-painting CSS/DOM parts bound directly to deterministic WASM linear memory for asysdsl networks (re-exports sysml-paint)"
 
 [dependencies]
-sysml-ir = { workspace = true }
+sysml-paint = { workspace = true }
 sysml-micro = { workspace = true }
 asysdsl-net = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

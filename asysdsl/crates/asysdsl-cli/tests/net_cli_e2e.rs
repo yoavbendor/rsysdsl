@@ -1,4 +1,6 @@
-//! End-to-end CLI tests for `asysdsl net-*` subcommands.
+//! End-to-end CLI tests for `asysdsl` `.net` -> WASM and `.net` -> SysML v2 commands.
+//! Full DES simulation, `pcapng`, and `--feed` replay are tested on unified `rsysdsl`
+//! in `crates/sysml-cli/tests/dot_net_cli.rs`.
 
 use std::fs;
 use std::process::Command;
@@ -30,55 +32,14 @@ net MiniNet {
 "#;
 
 #[test]
-fn net_cli_full_pipeline() {
+fn net_cli_emits_valid_wasm_and_sysml() {
     let dir = tempfile::tempdir().unwrap();
     let net_path = dir.path().join("mini.net");
-    let run_path = dir.path().join("run.jsonl");
     let wasm_path = dir.path().join("mini.wasm");
     let sysml_path = dir.path().join("mini.sysml");
-    let html_path = dir.path().join("mini.html");
     fs::write(&net_path, NET_SRC).unwrap();
 
     let bin = env!("CARGO_BIN_EXE_asysdsl");
-
-    let check = Command::new(bin)
-        .args(["net-check", net_path.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        check.status.success(),
-        "{}",
-        String::from_utf8_lossy(&check.stderr)
-    );
-
-    let sim = Command::new(bin)
-        .args([
-            "net-sim",
-            net_path.to_str().unwrap(),
-            "--out",
-            run_path.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        sim.status.success(),
-        "{}",
-        String::from_utf8_lossy(&sim.stdout)
-    );
-    assert!(run_path.exists());
-
-    let query = Command::new(bin)
-        .args([
-            "net-query",
-            run_path.to_str().unwrap(),
-            "MiniNet.cam1.clock.servo.servoState",
-            "--at",
-            "900ms",
-        ])
-        .output()
-        .unwrap();
-    assert!(query.status.success());
-    assert!(String::from_utf8_lossy(&query.stdout).contains("locked"));
 
     let wasm = Command::new(bin)
         .args([
@@ -113,17 +74,4 @@ fn net_cli_full_pipeline() {
     assert!(fs::read_to_string(&sysml_path)
         .unwrap()
         .contains("SysmlStdNet"));
-
-    let view = Command::new(bin)
-        .args([
-            "net-view",
-            net_path.to_str().unwrap(),
-            "-o",
-            html_path.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(view.status.success());
-    let html = fs::read_to_string(&html_path).unwrap();
-    assert!(html.contains("MiniNet") && html.contains("<svg id=\"topo\""));
 }

@@ -35,3 +35,11 @@ sysml-net from_external         # a frame from outside as a packet
 sysml-net payload_buf           # proves that copies of a packet share one buffer
 sysml-net udp_datagram          # the bytes of a datagram, to compare with those on the wire
 sysml-net expect_no_errors  # the macro sysml_checks! calls it in the crate of a network
+
+# sysml-micro APIs used by the `asysdsl` sub-workspace or integration tests.
+sysml-micro is_frozen       # queried by guardrail_parity tests to verify package locking
+sysml-micro emit_msysml     # emits canonical `.msysml` from IR; verified by golden_models_parity
+sysml-micro has_func        # checks WASM export presence in golden_models_parity
+sysml-micro call_i32_void   # invokes `inject_burst` in `asysdsl-net` and `asysdsl-cli`
+sysml-micro call_f64_n      # invokes exported `calc_*` functions in math/parity test suites
+sysml-micro compile_net_wasm # compiles `.net` specs to WASM for `asysdsl-net`, `asysdsl-paint`, and `asysdsl-cli`

@@ -1,0 +1,17 @@
+[package]
+name = "sysml-micro-macro"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Proc-macro bridge letting Rust rsysdsl crates embed verified .msysml files via include_msysml!"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+sysml-micro = { workspace = true }
+sysml-ir = { workspace = true }
+syn = { workspace = true }
+quote = { workspace = true }

@@ -454,13 +454,20 @@ fn print_findings(findings: &[sysml_net::check::Finding], info: bool) {
     }
 }
 
-/// Model files plus the bundled SysmlStdNet when none of them defines it.
+/// Model files (`.sysml` or `.net`) plus the bundled SysmlStdNet when none of them defines it.
 pub fn net_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let mut units = Vec::new();
     for f in files {
-        let t =
+        let raw =
             fs::read_to_string(f).map_err(|e| format!("failed to read '{}': {e}", f.display()))?;
-        units.push((f.display().to_string(), t));
+        let text = if f.extension().is_some_and(|e| e == "net") {
+            let spec = sysml_micro::parse_network(&raw)
+                .map_err(|e| format!("failed to parse '{}': {e}", f.display()))?;
+            sysml_micro::emit_net_sysml(&spec)
+        } else {
+            raw
+        };
+        units.push((f.display().to_string(), text));
     }
     if !units.iter().any(|(_, t)| t.contains("package SysmlStdNet")) {
         units.push((

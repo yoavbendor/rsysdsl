@@ -44,8 +44,9 @@ jobs:
         working-directory: asysdsl
         run: |
           rustfmt --check --edition 2021 \
-            crates/sysml-micro/src/*.rs crates/sysml-micro/tests/*.rs \
-            crates/asysdsl-net/src/*.rs crates/asysdsl-net/src/sim/*.rs crates/asysdsl-net/tests/*.rs \
+            ../crates/sysml-micro/src/*.rs ../crates/sysml-micro/tests/*.rs \
+            ../crates/sysml-paint/src/*.rs ../crates/sysml-paint/tests/*.rs \
+            crates/asysdsl-net/src/*.rs crates/asysdsl-net/tests/*.rs \
             crates/asysdsl-paint/src/*.rs crates/asysdsl-paint/tests/*.rs \
             crates/asysdsl-cli/src/*.rs crates/asysdsl-cli/tests/*.rs
 

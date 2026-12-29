@@ -18,6 +18,8 @@ pub mod design_space;
 pub mod evidence;
 pub mod expr_eval;
 mod finding;
+pub mod freeze;
+pub mod ir_behavior;
 pub mod ir_validate;
 pub mod layer_proposal;
 pub mod lint;
@@ -59,6 +61,8 @@ pub use codependence::{
 };
 pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use finding::LintFinding;
+pub use freeze::check_frozen_packages;
+pub use ir_behavior::check_ir_behavior;
 pub use ir_validate::{validate_model_ir, IrDiagnostic, IrValidationReport};
 pub use lint::{lint_model, render_lint_markdown, LintReport, LintSummary};
 pub use product_line::product_matrix;

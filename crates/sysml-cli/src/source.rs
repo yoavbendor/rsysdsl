@@ -120,18 +120,102 @@ pub(crate) fn read_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, Str
 /// Name of the synthetic unit holding the sysml-std library when it is auto-loaded.
 const SYSML_STD_UNIT: &str = "<sysml-std>";
 
+/// True when `path` is a `.msysml` micro-DSL source file.
+pub(crate) fn is_msysml(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e == "msysml")
+}
+
+/// Format [`sysml_micro::MicroReport`] diagnostics for CLI error output.
+pub(crate) fn format_micro_errors(report: &sysml_micro::MicroReport) -> String {
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == sysml_ir::Severity::Error)
+        .map(|d| match d.line {
+            Some(line) => format!("[{}] line {line}: {}\n  fix: {}", d.code, d.problem, d.fix),
+            None => format!("[{}] {}\n  fix: {}", d.code, d.problem, d.fix),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Load one or more `.msysml` files into a [`sysml_micro::MicroSession`].
+pub(crate) fn load_msysml_session(
+    files: &[PathBuf],
+    audit_stdlib: bool,
+) -> Result<(sysml_micro::MicroSession, sysml_micro::MicroReport), sysml_micro::MicroReport> {
+    let mut session = sysml_micro::MicroSession::new();
+    let mut last_report = session.apply_patch("", false);
+    for (idx, path) in files.iter().enumerate() {
+        let content = match fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(e) => {
+                let mut rep = session.apply_patch("", false);
+                rep.ok = false;
+                rep.error_count = 1;
+                rep.diagnostics = vec![sysml_micro::MicroDiagnostic {
+                    code: "file_not_read".into(),
+                    severity: sysml_ir::Severity::Error,
+                    element: path.display().to_string(),
+                    problem: format!("failed to read '{}': {e}", path.display()),
+                    fix: "pass an existing readable .msysml file path".into(),
+                    line: None,
+                }];
+                return Err(rep);
+            }
+        };
+        let audit_here = audit_stdlib && idx + 1 == files.len();
+        last_report = session.apply_patch(&content, audit_here);
+        if !last_report.ok {
+            return Err(last_report);
+        }
+    }
+    Ok((session, last_report))
+}
+
+fn read_msysml_units(files: &[PathBuf]) -> Result<Units, String> {
+    let (msysml, other): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|p| is_msysml(p));
+    let (session, _) =
+        load_msysml_session(&msysml, false).map_err(|rep| format_micro_errors(&rep))?;
+    let full = session.sysml_model();
+    let (tool_pkgs, user_pkgs): (Vec<_>, Vec<_>) = full
+        .packages
+        .into_iter()
+        .partition(|pkg| pkg.comes_with_the_tool());
+    let mut units = Vec::new();
+    if !other.is_empty() {
+        units.extend(read_units(&other)?);
+    }
+    let label = msysml[0].display().to_string();
+    units.push((label, sysml_emit::emit_model(&Model::new(user_pkgs))));
+    if !tool_pkgs.is_empty() {
+        units.push((
+            SYSML_STD_UNIT.to_string(),
+            sysml_emit::emit_model(&Model::new(tool_pkgs)),
+        ));
+    }
+    Ok(units)
+}
+
 /// Like [`read_units`], but when the files reference `SysmlStd*` packages without defining
 /// them (emitted with `emit --omit-std`), append the bundled sysml-std library as an extra
-/// unit so validation, lint and trace resolve it.
+/// unit so validation, lint and trace resolve it. `.msysml` inputs are lowered in-memory.
 pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
-    let mut units = read_units(files)?;
-    let references_net = units.iter().any(|(_, t)| t.contains("SysmlStdNet"));
-    let defines_net = units.iter().any(|(_, t)| t.contains("package SysmlStdNet"));
-    if references_net && !defines_net {
-        units.push((
-            "<SysmlStdNet>".to_string(),
-            sysml_net::STD_NET_SYSML.to_string(),
-        ));
+    let mut units = if files.iter().any(|p| is_msysml(p)) {
+        read_msysml_units(files)?
+    } else {
+        read_units(files)?
+    };
+    #[cfg(feature = "net")]
+    {
+        let references_net = units.iter().any(|(_, t)| t.contains("SysmlStdNet"));
+        let defines_net = units.iter().any(|(_, t)| t.contains("package SysmlStdNet"));
+        if references_net && !defines_net {
+            units.push((
+                "<SysmlStdNet>".to_string(),
+                sysml_net::STD_NET_SYSML.to_string(),
+            ));
+        }
     }
     let references_std = units.iter().any(|(_, t)| {
         t.match_indices("SysmlStd")

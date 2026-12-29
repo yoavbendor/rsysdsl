@@ -1,0 +1,169 @@
+//! End-to-end tests for native `.net` file support in unified `rsysdsl` (`net-check`, `net-sim`
+//! with `--pcapng` all ports + `--feed` sensor replay, `net-export`, and `net-import`).
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn bin_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_rsysdsl"))
+}
+
+const DOT_NET_SRC: &str = r#"
+net MiniNet {
+  duration 0.3 [s]
+  seed 3
+  gptp grandmaster ecu1 sync_interval 125 [ms]
+  sensor cam1 [eth: 100 Mbps, vlan 10] {
+    drift_ppm 10.0
+  }
+  bridge sw1 [p1, p2: 1 Gbps, vlan 10] {
+    shared_buffer 64000
+    queue_capacity 32000
+  }
+  ecu ecu1 [eth: 1 Gbps, vlan 10]
+  link c1: cam1.eth <-> sw1.p1 delay 40 [ns]
+  link c2: sw1.p2 <-> ecu1.eth delay 40 [ns]
+  stream vid: cam1.eth -> ecu1.eth vlan 10 pcp 5 {
+    bytes 1200
+    period 50 [ms]
+    pattern paced
+    deadline 5 [ms]
+  }
+  req sync_ok: sync_accuracy max_offset 1 [us] settle 500 [ms]
+  req vid_ok: stream_deadline vid max_loss 0.0
+}
+"#;
+
+fn count_pcapng_blocks(bytes: &[u8]) -> (usize, usize, usize) {
+    let (mut shb, mut idb, mut epb) = (0, 0, 0);
+    let mut off = 0;
+    while off + 12 <= bytes.len() {
+        let block_type = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+        let block_len = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap()) as usize;
+        if block_len < 12 || off + block_len > bytes.len() {
+            break;
+        }
+        match block_type {
+            0x0A0D_0D0A => shb += 1,
+            0x0000_0001 => idb += 1,
+            0x0000_0006 => epb += 1,
+            _ => {}
+        }
+        off += block_len;
+    }
+    (shb, idb, epb)
+}
+
+#[test]
+fn cli_dot_net_check_export_import_pcapng_and_feed() {
+    let dir = tempfile::tempdir().unwrap();
+    let net_path = dir.path().join("mini.net");
+    let pcap_path = dir.path().join("all_ports.pcapng");
+    let feed_out = dir.path().join("replayed.pcapng");
+    let sysml_out = dir.path().join("exported.sysml");
+    let rust_out = dir.path().join("imported.rs");
+    fs::write(&net_path, DOT_NET_SRC).unwrap();
+
+    // `net-check`
+    let out = Command::new(bin_path())
+        .args(["net-check", net_path.to_str().unwrap()])
+        .output()
+        .expect("run rsysdsl net-check");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // `net-sim --pcapng` (default captures every port: cam1.eth, sw1.p1, sw1.p2, ecu1.eth)
+    let out = Command::new(bin_path())
+        .args([
+            "net-sim",
+            net_path.to_str().unwrap(),
+            "--pcapng",
+            pcap_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run rsysdsl net-sim --pcapng");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let bytes = fs::read(&pcap_path).expect("read pcapng");
+    let (shb, idb, epb) = count_pcapng_blocks(&bytes);
+    assert_eq!(shb, 1, "expected 1 SHB");
+    assert!(idb >= 4, "expected >= 4 IDB port interfaces, got {idb}");
+    assert!(epb > 0, "expected captured EPB frames, got 0");
+
+    // `net-sim --feed` replays the captured sensor frames back into the simulation
+    let out = Command::new(bin_path())
+        .args([
+            "net-sim",
+            net_path.to_str().unwrap(),
+            "--feed",
+            pcap_path.to_str().unwrap(),
+            "--feed-map",
+            "MiniNet.cam1.eth=cam1.eth",
+            "--feed-mode",
+            "replace",
+            "--feed-out",
+            feed_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run rsysdsl net-sim --feed");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let replayed = fs::read(&feed_out).expect("read feed-out");
+    let (r_shb, _, r_epb) = count_pcapng_blocks(&replayed);
+    assert_eq!(r_shb, 1);
+    assert!(r_epb > 0);
+
+    // `net-export`
+    let out = Command::new(bin_path())
+        .args([
+            "net-export",
+            net_path.to_str().unwrap(),
+            "-o",
+            sysml_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run rsysdsl net-export");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(fs::read_to_string(&sysml_out)
+        .unwrap()
+        .contains("SysmlStdNet"));
+
+    // `net-import`
+    let out = Command::new(bin_path())
+        .args([
+            "net-import",
+            net_path.to_str().unwrap(),
+            "-o",
+            rust_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run rsysdsl net-import");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(fs::read_to_string(&rust_out).unwrap().contains("pub fn "));
+}

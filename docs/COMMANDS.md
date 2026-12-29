@@ -13,6 +13,7 @@ Generated from the program; `UPDATE_DOCS=1 cargo test -p sysml-cli commands` wri
 | `emit` | Write a Rust model as SysML v2 |
 | `lift` | Turn SysML files into Rust source |
 | `view` | Draw the model as an interactive web page |
+| `paint` | Draw a live self-painting WebAssembly page for a model |
 | `elevate` | Find parts that share structure and propose a common base |
 | `layer` | Propose core, variants and features for products mixed in one place |
 | `product-matrix` | Table of what each product of a product line is made of |
@@ -48,6 +49,7 @@ Generated from the program; `UPDATE_DOCS=1 cargo test -p sysml-cli commands` wri
 | Command | What it does |
 | --- | --- |
 | `verify` | Run the closed-loop scenarios and report which requirements hold |
+| `run` | Compile a model to WebAssembly and run it locally |
 | `sim-view` | Run a model's simulation and write it as a web page |
 | `model-check` | Try every reachable state of a small state model |
 
