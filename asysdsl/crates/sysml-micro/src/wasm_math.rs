@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use sysml_ir::expr::Expr;
+
 use crate::wasm_encode::{Body, FuncType, ValType, WasmModule};
 
 /// Math helper functions emitted on demand into a compiled WASM module.
@@ -24,6 +26,8 @@ pub enum MathFn {
     Ln,
     Log10,
     Pow,
+    /// `pow` with an exponent that the model writes as a whole number.
+    WholePower(i32),
     SinCosCore,
     Sin,
     Cos,
@@ -51,12 +55,23 @@ impl MathFn {
         }
     }
 
+    /// The helper that a call takes, and how many of its arguments go to it.
+    pub fn for_call(name: &str, args: &[Expr]) -> Option<(Self, usize)> {
+        let function = match args {
+            [_, exponent] if name == "pow" => whole_power(exponent).unwrap_or(Self::Pow),
+            _ => Self::from_name(name)?,
+        };
+        let fits = function.arity() == args.len() || matches!(function, Self::WholePower(_));
+        fits.then(|| (function, function.arity()))
+    }
+
     pub fn arity(self) -> usize {
         match self {
             Self::Round
             | Self::Exp
             | Self::Ln
             | Self::Log10
+            | Self::WholePower(_)
             | Self::Sin
             | Self::Cos
             | Self::Tan
@@ -65,6 +80,22 @@ impl MathFn {
             Self::Clamp => 3,
         }
     }
+}
+
+/// The largest exponent that is written out: more would make the module longer for nothing.
+const LARGEST_POWER: f64 = 16.0;
+
+fn whole_power(exponent: &Expr) -> Option<MathFn> {
+    let value = match exponent {
+        Expr::Num { value, .. } => *value,
+        Expr::Neg(inner) => match &**inner {
+            Expr::Num { value, .. } => -value,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let is_written_out = value.fract() == 0.0 && value != 0.0 && value.abs() <= LARGEST_POWER;
+    is_written_out.then_some(MathFn::WholePower(value as i32))
 }
 
 /// Whether a function of the language has this name.
@@ -143,6 +174,7 @@ impl MathLib {
                 MathFn::Ln => body_ln(),
                 MathFn::Log10 => body_log10(self.indices[&MathFn::Ln]),
                 MathFn::Pow => body_pow(self.indices[&MathFn::Exp], self.indices[&MathFn::Ln]),
+                MathFn::WholePower(n) => body_whole_power(n),
                 MathFn::SinCosCore => body_sincos_core(),
                 MathFn::Sin => body_trig_wrap(self.indices[&MathFn::SinCosCore], 0),
                 MathFn::Cos => body_trig_wrap(self.indices[&MathFn::SinCosCore], 1),
@@ -495,6 +527,36 @@ fn body_pow(exp_idx: u32, ln_idx: u32) -> Body {
     b.call(ln_idx);
     b.f64_mul();
     b.call(exp_idx);
+    b
+}
+
+/// The multiplications of `emit_pow_loop` for a known exponent, in its order: the result is the same to the last bit.
+fn body_whole_power(exponent: i32) -> Body {
+    // param 0: the base, squared again and again; the result so far stays on the stack
+    let mut b = Body::default();
+    if exponent < 0 {
+        b.f64_const(1.0);
+        b.local_get(0);
+        b.f64_div();
+        b.local_set(0);
+    }
+    let (mut left, mut has_result) = (exponent.unsigned_abs(), false);
+    while left > 0 {
+        if left & 1 == 1 {
+            b.local_get(0);
+            if has_result {
+                b.f64_mul();
+            }
+            has_result = true;
+        }
+        left >>= 1;
+        if left > 0 {
+            b.local_get(0);
+            b.local_get(0);
+            b.f64_mul();
+            b.local_set(0);
+        }
+    }
     b
 }
 
