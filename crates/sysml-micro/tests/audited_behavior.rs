@@ -28,48 +28,50 @@ const STATES: &str = "pkg P {
   }
 }";
 
+/// Guards, `after` durations, library math functions, and SysML-keyword attribute names are all
+/// verified together against the full OMG standard library in one audit pass.
 #[test]
-fn a_guard_can_name_the_values_of_the_part_and_of_the_event() {
-    audited(&STATES.replace(
-        "on Ev from A -> B when GUARD",
-        "on Ev from A -> B when p > 3.0 and event.lv > q\n    on Ev from A -> B when subject.p > 3.0 or event.lv > subject.q",
-    ));
-}
-
-#[test]
-fn a_time_can_be_a_value_of_the_part() {
+fn valid_behavior_constructs_pass_the_library_audit() {
     audited(
-        "pkg P { part S { attr hold = 5.0 [s] } part T :> S { attr :>> hold = 3.0 [s] }
-          state M on T { initial A; mode A; mode B; mode C; mode D; mode E
+        "pkg P {
+          item Ev { attr lv = 0.0 [m] }
+          item Go {}
+          part H { attr p = 10.0 [W]; attr q = 1.0 [m]; attr ready = 1.0 [1] }
+          action Do(h: &mut H) { h.p = h.p + 1.0 }
+          state S on H {
+            initial A
+            mode A
+            mode B entry: Do
+            on Ev from A -> B when p > 3.0 and event.lv > q
+            on Ev from A -> B when subject.p > 3.0 or event.lv > subject.q
+            when p > 30.0 [W] and not (subject.q > 2.0) from B -> A
+            after 2.0 [min] from B -> A effect: Do
+          }
+
+          part BaseTimer { attr hold = 5.0 [s] }
+          part ChildTimer :> BaseTimer { attr :>> hold = 3.0 [s] }
+          state Timer on ChildTimer {
+            initial A; mode A; mode B; mode C; mode D; mode E
             after hold from A -> B
             after subject.hold from B -> C
             after hold * 2.0 from C -> D
-            after 2.0 * hold + 1.0 [s] from D -> E } }",
-    );
-}
+            after 2.0 * hold + 1.0 [s] from D -> E
+          }
 
-#[test]
-fn the_functions_of_the_library_can_be_called() {
-    audited(
-        "pkg P {
           calc root(x: m^2) -> m { sqrt(x) }
           calc wave(x: 1) -> 1 { sin(x) + cos(x) + tan(x) }
           calc most(x: W, y: W) -> W { max(min(x, y), abs(y)) }
           calc near(x: 1) -> 1 { round(x) + floor(x) }
-        }",
-    );
-}
 
-/// Words of SysML that are names here are quoted in the SysML text, also in formulas.
-#[test]
-fn a_value_can_be_named_like_a_word_of_sysml() {
-    audited(
-        "pkg P { item Go {} part S { attr exit = 1.0 [W]; attr flow = 2.0 [W]; attr to = exit + flow [W] }
-          action Do(s: &mut S) { s.exit = s.flow }
-          calc f(exit: W) -> W { exit * 2.0 }
-          state M on S { initial A; mode A; mode B
+          part K { attr exit = 1.0 [W]; attr flow = 2.0 [W]; attr to = exit + flow [W] }
+          action DoK(s: &mut K) { s.exit = s.flow }
+          calc fk(exit: W) -> W { exit * 2.0 }
+          state MK on K {
+            initial A; mode A; mode B
             on Go from A -> B when flow > exit
-            when to > 5.0 [W] from B -> A } }",
+            when to > 5.0 [W] from B -> A
+          }
+        }",
     );
 }
 

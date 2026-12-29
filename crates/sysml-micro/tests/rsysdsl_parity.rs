@@ -142,7 +142,7 @@ pkg Prod (layer: products) {
 }
 "#;
     let mut s = MicroSession::new();
-    let r = s.apply_patch(pl_src, true);
+    let r = s.apply_patch(pl_src, false);
     assert!(r.ok, "{:#?}", r.diagnostics);
     let m = s.model();
     let idx = PlIndex::new(&m);
