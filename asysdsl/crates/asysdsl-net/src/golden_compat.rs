@@ -3,13 +3,13 @@
 //! Converts `sysml-net`'s resolved JSON schema directly into `asysdsl_net::NetSpec` without
 //! depending on `crates/sysml-net` or `rnanoarrow`.
 
-use crate::spec::{
+use serde_json::Value;
+use sysml_micro::net_spec::{
     Allow, BridgeKind, BridgeSpec, ClockSpec, ForwardingMode, GptpDomainSpec, IpVersion, LinkSpec,
     LoopProtection, ManagementCpuSpec, NetSpec, NodeKind, NodeSpec, PortSpec, RequirementSpec,
     ServoSettings, ShaperSpec, StaticGroupEntry, StreamSpec, TcamAction, TcamRule, TimestampPoint,
     TraceLevel, TxPattern, UnknownMulticast,
 };
-use serde_json::Value;
 
 /// Parse a parent `sysml-net` `spec.json` document into an `asysdsl_net::NetSpec`.
 pub fn load_sysml_net_spec_json(text: &str) -> Result<NetSpec, String> {

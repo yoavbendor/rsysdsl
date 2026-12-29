@@ -1,6 +1,6 @@
 //! Compact text parser for `.net.msysml` network definitions (plus JSON `NetSpec` passthrough).
 
-use crate::spec::{
+use crate::net_spec::{
     Allow, BridgeKind, BridgeSpec, ForwardingMode, GptpDomainSpec, IpVersion, LinkSpec,
     LoopProtection, MipiChannelSpec, NetSpec, NodeKind, NodeSpec, PipelineSpec, PortSpec,
     RequirementSpec, ShaperSpec, SomeIpServiceSpec, StreamSpec, TcamAction, TcamRule, TraceLevel,
@@ -13,18 +13,7 @@ pub fn parse_network(text: &str) -> Result<NetSpec, String> {
     if trimmed.starts_with('{') {
         return NetSpec::from_json(trimmed);
     }
-    let lines: Vec<(usize, String)> = text
-        .lines()
-        .enumerate()
-        .filter_map(|(i, l)| {
-            let no_comment = l.split("//").next().unwrap_or("").trim();
-            if no_comment.is_empty() {
-                None
-            } else {
-                Some((i + 1, no_comment.to_string()))
-            }
-        })
-        .collect();
+    let lines = collect_net_lines(text);
     if lines.is_empty() {
         return Err("empty network definition".into());
     }
@@ -41,61 +30,72 @@ pub fn parse_network(text: &str) -> Result<NetSpec, String> {
         }
     }
     while i < lines.len() {
-        let (ln, line) = &lines[i];
-        if line == "}" {
+        if lines[i].1 == "}" {
             i += 1;
             continue;
         }
-        let toks = split_tokens(line);
-        let kw = toks[0].as_str();
-        match kw {
-            "duration" => spec.duration_s = parse_time(&toks, 1, *ln)?,
-            "warmup" => spec.warmup_s = parse_time(&toks, 1, *ln)?,
-            "seed" => spec.seed = parse_num(&toks, 1, *ln)? as u64,
-            "trace" => {
-                spec.trace_level = match toks.get(1).map(String::as_str) {
-                    Some("summary") => TraceLevel::Summary,
-                    Some("full") => TraceLevel::Full,
-                    _ => TraceLevel::Events,
-                };
-            }
-            "gptp" => parse_gptp_line(&toks, &mut spec, *ln)?,
-            "sensor" | "ecu" | "mcu" | "actuator" | "station" => {
-                let kind = match kw {
-                    "sensor" => NodeKind::Sensor,
-                    "ecu" => NodeKind::Ecu,
-                    "mcu" => NodeKind::Mcu,
-                    "actuator" => NodeKind::Actuator,
-                    _ => NodeKind::EndStation,
-                };
-                let (node, next) = parse_node_block(&lines, i, kind, false)?;
-                spec.nodes.push(node);
-                i = next;
-                continue;
-            }
-            "bridge" | "switch" => {
-                let (node, next) = parse_node_block(&lines, i, NodeKind::Bridge, true)?;
-                spec.nodes.push(node);
-                i = next;
-                continue;
-            }
-            "link" => spec.links.push(parse_link_line(&toks, *ln)?),
-            "stream" => {
-                let (stream, next) = parse_stream_block(&lines, i)?;
-                spec.streams.push(stream);
-                i = next;
-                continue;
-            }
-            "req" => spec.requirements.push(parse_req_line(&toks, *ln)?),
-            "sync_domain" => spec.gptp_domains.push(parse_sync_domain_line(&toks, *ln)?),
-            "mipi" => spec.mipi_channels.push(parse_mipi_line(&toks, *ln)?),
-            "pipeline" => spec.pipelines.push(parse_pipeline_line(&toks, *ln)?),
-            "service" => spec.services.push(parse_service_line(&toks, *ln)?),
-            other => return Err(format!("line {ln}: unknown network keyword `{other}`")),
-        }
-        i += 1;
+        i = apply_net_stmt(&lines, i, &mut spec)?;
     }
     Ok(spec)
+}
+
+fn collect_net_lines(text: &str) -> Vec<(usize, String)> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let no_comment = l.split("//").next().unwrap_or("").trim();
+            (!no_comment.is_empty()).then(|| (i + 1, no_comment.to_string()))
+        })
+        .collect()
+}
+
+fn apply_net_stmt(
+    lines: &[(usize, String)],
+    i: usize,
+    spec: &mut NetSpec,
+) -> Result<usize, String> {
+    let (ln, line) = &lines[i];
+    let toks = split_tokens(line);
+    let kw = toks[0].as_str();
+    match kw {
+        "duration" => spec.duration_s = parse_time(&toks, 1, *ln)?,
+        "warmup" => spec.warmup_s = parse_time(&toks, 1, *ln)?,
+        "seed" => spec.seed = parse_num(&toks, 1, *ln)? as u64,
+        "trace" => {
+            spec.trace_level = match toks.get(1).map(String::as_str) {
+                Some("summary") => TraceLevel::Summary,
+                Some("full") => TraceLevel::Full,
+                _ => TraceLevel::Events,
+            };
+        }
+        "gptp" => parse_gptp_line(&toks, spec, *ln)?,
+        "sensor" | "ecu" | "mcu" | "actuator" | "station" | "bridge" | "switch" => {
+            let (kind, is_bridge) = match kw {
+                "sensor" => (NodeKind::Sensor, false),
+                "ecu" => (NodeKind::Ecu, false),
+                "mcu" => (NodeKind::Mcu, false),
+                "actuator" => (NodeKind::Actuator, false),
+                "bridge" | "switch" => (NodeKind::Bridge, true),
+                _ => (NodeKind::EndStation, false),
+            };
+            let (node, next) = parse_node_block(lines, i, kind, is_bridge)?;
+            spec.nodes.push(node);
+            return Ok(next);
+        }
+        "link" => spec.links.push(parse_link_line(&toks, *ln)?),
+        "stream" => {
+            let (stream, next) = parse_stream_block(lines, i)?;
+            spec.streams.push(stream);
+            return Ok(next);
+        }
+        "req" => spec.requirements.push(parse_req_line(&toks, *ln)?),
+        "sync_domain" => spec.gptp_domains.push(parse_sync_domain_line(&toks, *ln)?),
+        "mipi" => spec.mipi_channels.push(parse_mipi_line(&toks, *ln)?),
+        "pipeline" => spec.pipelines.push(parse_pipeline_line(&toks, *ln)?),
+        "service" => spec.services.push(parse_service_line(&toks, *ln)?),
+        other => return Err(format!("line {ln}: unknown network keyword `{other}`")),
+    }
+    Ok(i + 1)
 }
 
 fn parse_sync_domain_line(toks: &[String], ln: usize) -> Result<GptpDomainSpec, String> {
@@ -472,42 +472,13 @@ fn parse_node_block(
 
 fn apply_node_body_line(bt: &[String], node: &mut NodeSpec, ln: usize) -> Result<(), String> {
     match bt[0].as_str() {
-        "kind" => {
-            if let Some(b) = node.bridge.as_mut() {
-                b.kind = if bt.get(1).map(String::as_str) == Some("transparent") {
-                    BridgeKind::Transparent
-                } else {
-                    BridgeKind::TimeAware
-                };
-            }
-        }
-        "forwarding" => {
-            if let Some(b) = node.bridge.as_mut() {
-                b.forwarding = if bt.get(1).map(String::as_str) == Some("cut_through") {
-                    ForwardingMode::CutThrough
-                } else {
-                    ForwardingMode::StoreAndForward
-                };
-            }
-        }
-        "shared_buffer" => {
-            if let Some(b) = node.bridge.as_mut() {
-                b.shared_buffer_b = Some(parse_num(bt, 1, ln)?);
-            }
+        "kind" | "forwarding" | "shared_buffer" | "loop_protection" | "rule" => {
+            apply_bridge_line(bt, node, ln)?;
         }
         "queue_capacity" => {
             let cap = parse_num(bt, 1, ln)?;
             for p in &mut node.ports {
                 p.queue_capacity_b = [Some(cap); 8];
-            }
-        }
-        "loop_protection" => {
-            if let Some(b) = node.bridge.as_mut() {
-                b.loop_protection = if bt.get(1).map(String::as_str) == Some("stp") {
-                    LoopProtection::Stp
-                } else {
-                    LoopProtection::None
-                };
             }
         }
         "drift_ppm" => node.clock.drift_ppm = Some(parse_num(bt, 1, ln)?),
@@ -527,28 +498,59 @@ fn apply_node_body_line(bt: &[String], node: &mut NodeSpec, ln: usize) -> Result
                 }
             }
         }
-        "port" => {
-            if let Some(pn) = bt.get(1) {
-                if let Some(p) = node.port_mut(pn) {
-                    if let Some(pos) = bt.iter().position(|t| t == "vlan") {
-                        p.vlans = vec![parse_num(bt, pos + 1, ln)? as u16];
-                        p.native_vlan = p.vlans[0];
-                    }
-                    if let Some(pos) = bt.iter().position(|t| t == "mac") {
-                        p.mac = bt.get(pos + 1).map(|s| s.trim_matches('"').to_string());
-                    }
-                    if let Some(pos) = bt.iter().position(|t| t == "ip") {
-                        p.ip = bt.get(pos + 1).map(|s| s.trim_matches('"').to_string());
-                    }
-                }
-            }
-        }
-        "rule" => {
-            if let Some(b) = node.bridge.as_mut() {
-                b.tcam_rules.push(parse_tcam_rule(bt, ln)?);
-            }
-        }
+        "port" => apply_port_line(bt, node, ln)?,
         other => return Err(format!("line {ln}: unknown node directive `{other}`")),
+    }
+    Ok(())
+}
+
+fn apply_bridge_line(bt: &[String], node: &mut NodeSpec, ln: usize) -> Result<(), String> {
+    let Some(b) = node.bridge.as_mut() else {
+        return Ok(());
+    };
+    match bt[0].as_str() {
+        "kind" => {
+            b.kind = if bt.get(1).map(String::as_str) == Some("transparent") {
+                BridgeKind::Transparent
+            } else {
+                BridgeKind::TimeAware
+            };
+        }
+        "forwarding" => {
+            b.forwarding = if bt.get(1).map(String::as_str) == Some("cut_through") {
+                ForwardingMode::CutThrough
+            } else {
+                ForwardingMode::StoreAndForward
+            };
+        }
+        "shared_buffer" => b.shared_buffer_b = Some(parse_num(bt, 1, ln)?),
+        "loop_protection" => {
+            b.loop_protection = if bt.get(1).map(String::as_str) == Some("stp") {
+                LoopProtection::Stp
+            } else {
+                LoopProtection::None
+            };
+        }
+        "rule" => b.tcam_rules.push(parse_tcam_rule(bt, ln)?),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn apply_port_line(bt: &[String], node: &mut NodeSpec, ln: usize) -> Result<(), String> {
+    if let Some(pn) = bt.get(1) {
+        if let Some(p) = node.port_mut(pn) {
+            if let Some(pos) = bt.iter().position(|t| t == "vlan") {
+                p.vlans = vec![parse_num(bt, pos + 1, ln)? as u16];
+                p.native_vlan = p.vlans[0];
+            }
+            if let Some(pos) = bt.iter().position(|t| t == "mac") {
+                p.mac = bt.get(pos + 1).map(|s| s.trim_matches('"').to_string());
+            }
+            if let Some(pos) = bt.iter().position(|t| t == "ip") {
+                p.ip = bt.get(pos + 1).map(|s| s.trim_matches('"').to_string());
+            }
+        }
     }
     Ok(())
 }
@@ -648,6 +650,13 @@ fn split_ep(ep: &str, ln: usize) -> Result<(String, String), String> {
     Ok((n.to_string(), p.to_string()))
 }
 
+fn opt_tok_num(toks: &[String], key: &str, ln: usize) -> Result<Option<f64>, String> {
+    toks.iter()
+        .position(|t| t == key)
+        .map(|p| parse_num(toks, p + 1, ln))
+        .transpose()
+}
+
 fn parse_stream_block(
     lines: &[(usize, String)],
     start: usize,
@@ -664,18 +673,8 @@ fn parse_stream_block(
         .ok_or_else(|| format!("line {ln}: expected `->` in stream `{name}`"))?;
     let (from_node, from_port) = split_ep(&toks[arrow - 1], *ln)?;
     let (to_node, to_port) = split_ep(&toks[arrow + 1], *ln)?;
-    let vlan = toks
-        .iter()
-        .position(|t| t == "vlan")
-        .map(|p| parse_num(&toks, p + 1, *ln).map(|v| v as u16))
-        .transpose()?
-        .unwrap_or(1);
-    let pcp = toks
-        .iter()
-        .position(|t| t == "pcp")
-        .map(|p| parse_num(&toks, p + 1, *ln).map(|v| v as u8))
-        .transpose()?
-        .unwrap_or(0);
+    let vlan = opt_tok_num(&toks, "vlan", *ln)?.unwrap_or(1.0) as u16;
+    let pcp = opt_tok_num(&toks, "pcp", *ln)?.unwrap_or(0.0) as u8;
     let mut s = StreamSpec {
         name,
         from_node,
@@ -704,36 +703,40 @@ fn parse_stream_block(
     let mut i = start + 1;
     while i < lines.len() && lines[i].1 != "}" {
         let (sln, sline) = &lines[i];
-        let st = split_tokens(sline);
-        match st[0].as_str() {
-            "bytes" => s.bytes_per_frame = parse_num(&st, 1, *sln)?,
-            "udp_payload" => s.udp_payload_b = parse_num(&st, 1, *sln)?,
-            "period" => s.period_s = parse_time(&st, 1, *sln)?,
-            "phase" => s.phase_s = parse_time(&st, 1, *sln)?,
-            "deadline" => s.deadline_s = Some(parse_time(&st, 1, *sln)?),
-            "active_fraction" => s.active_fraction = parse_num(&st, 1, *sln)?,
-            "lines" => s.lines_per_frame = parse_num(&st, 1, *sln)? as u32,
-            "group" => s.group = st.get(1).map(|g| g.trim_matches('"').to_string()),
-            "broadcast" => s.broadcast = true,
-            "ip" => {
-                s.ip = if st.get(1).map(String::as_str) == Some("v6") {
-                    IpVersion::Ipv6
-                } else {
-                    IpVersion::Ipv4
-                };
-            }
-            "pattern" => {
-                s.pattern = match st.get(1).map(String::as_str) {
-                    Some("singleBurst") | Some("single_burst") => TxPattern::SingleBurst,
-                    Some("perLineBurst") | Some("per_line_burst") => TxPattern::PerLineBurst,
-                    _ => TxPattern::Paced,
-                };
-            }
-            other => return Err(format!("line {sln}: unknown stream directive `{other}`")),
-        }
+        apply_stream_body_line(&split_tokens(sline), &mut s, *sln)?;
         i += 1;
     }
     Ok((s, (i + 1).min(lines.len())))
+}
+
+fn apply_stream_body_line(st: &[String], s: &mut StreamSpec, sln: usize) -> Result<(), String> {
+    match st[0].as_str() {
+        "bytes" => s.bytes_per_frame = parse_num(st, 1, sln)?,
+        "udp_payload" => s.udp_payload_b = parse_num(st, 1, sln)?,
+        "period" => s.period_s = parse_time(st, 1, sln)?,
+        "phase" => s.phase_s = parse_time(st, 1, sln)?,
+        "deadline" => s.deadline_s = Some(parse_time(st, 1, sln)?),
+        "active_fraction" => s.active_fraction = parse_num(st, 1, sln)?,
+        "lines" => s.lines_per_frame = parse_num(st, 1, sln)? as u32,
+        "group" => s.group = st.get(1).map(|g| g.trim_matches('"').to_string()),
+        "broadcast" => s.broadcast = true,
+        "ip" => {
+            s.ip = if st.get(1).map(String::as_str) == Some("v6") {
+                IpVersion::Ipv6
+            } else {
+                IpVersion::Ipv4
+            };
+        }
+        "pattern" => {
+            s.pattern = match st.get(1).map(String::as_str) {
+                Some("singleBurst") | Some("single_burst") => TxPattern::SingleBurst,
+                Some("perLineBurst") | Some("per_line_burst") => TxPattern::PerLineBurst,
+                _ => TxPattern::Paced,
+            };
+        }
+        other => return Err(format!("line {sln}: unknown stream directive `{other}`")),
+    }
+    Ok(())
 }
 
 fn parse_req_line(toks: &[String], ln: usize) -> Result<RequirementSpec, String> {
