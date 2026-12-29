@@ -4,7 +4,7 @@ use clap::Command;
 use std::fmt::Write;
 
 /// Every command is in exactly one group (the test below checks it).
-const JOBS: [(&str, &[&str]); 5] = [
+const JOBS: &[(&str, &[&str])] = &[
     (
         "Author: write a model",
         &[
@@ -14,6 +14,7 @@ const JOBS: [(&str, &[&str]); 5] = [
             "emit",
             "lift",
             "view",
+            "paint",
             "elevate",
             "layer",
             "product-matrix",
@@ -45,7 +46,11 @@ const JOBS: [(&str, &[&str]); 5] = [
             "codependence",
         ],
     ),
-    ("Simulate: run it", &["verify", "sim-view", "model-check"]),
+    (
+        "Simulate: run it",
+        &["verify", "run", "sim-view", "model-check"],
+    ),
+    #[cfg(feature = "net")]
     (
         "Network: model, run and debug an in-vehicle network",
         &[
@@ -77,7 +82,7 @@ pub fn with_guide(tool: Command) -> Command {
     let mut guide = String::new();
     for (job, names) in JOBS {
         let _ = writeln!(guide, "{job}");
-        for name in names {
+        for name in *names {
             let _ = writeln!(guide, "  {name:<16} {}", about(&tool, name));
         }
         guide.push('\n');
@@ -93,6 +98,7 @@ mod tests {
 
     const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/COMMANDS.md");
 
+    #[cfg(feature = "net")]
     fn page(tool: &Command) -> String {
         let mut out = String::from(
             "# The commands by job\n\n\
@@ -104,7 +110,7 @@ mod tests {
                 out,
                 "\n## {job}\n\n| Command | What it does |\n| --- | --- |"
             );
-            for name in names {
+            for name in *names {
                 let _ = writeln!(out, "| `{name}` | {} |", about(tool, name));
             }
         }
@@ -123,11 +129,16 @@ mod tests {
             let about = about(&tool, name);
             assert!((10..=75).contains(&about.len()), "`{name}`: {about}");
         }
-        if std::env::var_os("UPDATE_DOCS").is_some() {
-            std::fs::write(PAGE, page(&tool)).unwrap();
+        #[cfg(feature = "net")]
+        {
+            if std::env::var_os("UPDATE_DOCS").is_some() {
+                std::fs::write(PAGE, page(&tool)).unwrap();
+            }
+            let written = std::fs::read_to_string(PAGE).unwrap_or_default();
+            assert_eq!(written, page(&tool), "run with UPDATE_DOCS=1");
         }
-        let written = std::fs::read_to_string(PAGE).unwrap_or_default();
-        assert_eq!(written, page(&tool), "run with UPDATE_DOCS=1");
+        #[cfg(not(feature = "net"))]
+        let _ = PAGE;
     }
 
     /// A command that no test starts may be broken for months.

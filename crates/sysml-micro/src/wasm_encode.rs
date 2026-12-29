@@ -106,11 +106,6 @@ impl Body {
         self.code.push(ValType::F64.byte());
     }
 
-    pub fn if_i32(&mut self) {
-        self.code.push(0x04);
-        self.code.push(ValType::I32.byte());
-    }
-
     pub fn if_void(&mut self) {
         self.code.push(0x04);
         self.code.push(0x40);
@@ -220,20 +215,11 @@ impl Body {
     pub fn i32_eq(&mut self) {
         self.code.push(0x46);
     }
-    pub fn i32_ne(&mut self) {
-        self.code.push(0x47);
-    }
     pub fn i32_lt_s(&mut self) {
         self.code.push(0x48);
     }
-    pub fn i32_gt_s(&mut self) {
-        self.code.push(0x4A);
-    }
     pub fn i32_le_s(&mut self) {
         self.code.push(0x4C);
-    }
-    pub fn i32_ge_s(&mut self) {
-        self.code.push(0x4E);
     }
     pub fn i32_add(&mut self) {
         self.code.push(0x6A);
@@ -241,14 +227,8 @@ impl Body {
     pub fn i32_sub(&mut self) {
         self.code.push(0x6B);
     }
-    pub fn i32_mul(&mut self) {
-        self.code.push(0x6C);
-    }
     pub fn i32_div_s(&mut self) {
         self.code.push(0x6D);
-    }
-    pub fn i32_rem_s(&mut self) {
-        self.code.push(0x6F);
     }
     pub fn i32_and(&mut self) {
         self.code.push(0x71);

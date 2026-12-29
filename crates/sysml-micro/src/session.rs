@@ -59,8 +59,20 @@ impl MicroSession {
             }
         };
         let parse_us = t0.elapsed().as_micros() as u64;
+        let frozen_hits = self.check_frozen_targets(&script);
+        if !frozen_hits.is_empty() {
+            let timings = MicroTimings {
+                parse_us,
+                total_us: t0.elapsed().as_micros() as u64,
+                ..Default::default()
+            };
+            return MicroReport::from_diagnostics(frozen_hits, timings, false, 0, true);
+        }
+        self.apply_checked_script(&script, audit_stdlib, parse_us, t0)
+    }
 
-        let frozen_hits: Vec<_> = script
+    fn check_frozen_targets(&self, script: &crate::ast::MicroScript) -> Vec<MicroDiagnostic> {
+        script
             .items
             .iter()
             .filter(|ScriptItem::Pkg(p)| self.frozen.contains(&p.name))
@@ -72,27 +84,26 @@ impl MicroSession {
                     "put design changes in an unlocked package instead of editing frozen requirements or physics",
                 )
             })
-            .collect();
-        if !frozen_hits.is_empty() {
-            let timings = MicroTimings {
-                parse_us,
-                total_us: t0.elapsed().as_micros() as u64,
-                ..Default::default()
-            };
-            return MicroReport::from_diagnostics(frozen_hits, timings, false, 0, true);
-        }
+            .collect()
+    }
 
+    fn apply_checked_script(
+        &mut self,
+        script: &crate::ast::MicroScript,
+        audit_stdlib: bool,
+        parse_us: u64,
+        t0: Instant,
+    ) -> MicroReport {
         let t1 = Instant::now();
         let mut next = self.program.clone();
-        let mut diags = check_names(&script);
-        diags.extend(next.apply_script(&script));
+        let mut diags = check_names(script);
+        diags.extend(next.apply_script(script));
         let model = next.build_model();
         let lower_us = t1.elapsed().as_micros() as u64;
 
         let t2 = Instant::now();
         diags.extend(check_program(&model, &next.meta));
         let check_us = t2.elapsed().as_micros() as u64;
-
         if !diags.iter().any(|d| d.severity == Severity::Error) {
             diags.extend(simulation_problems(&model, &next));
         }
@@ -114,18 +125,19 @@ impl MicroSession {
         }
         if diags.iter().any(|d| d.element == FILE) {
             let generated = emit_model(&spelled);
-            let late = diags.iter_mut().filter(|d| d.element == FILE);
-            late.for_each(|d| in_terms_of_the_source(d, &generated));
+            diags
+                .iter_mut()
+                .filter(|d| d.element == FILE)
+                .for_each(|d| in_terms_of_the_source(d, &generated));
         }
         diags.iter_mut().for_each(|d| script.source.locate(d));
-        let total_us = t0.elapsed().as_micros() as u64;
         let timings = MicroTimings {
             parse_us,
             lower_us,
             check_us,
             lint_us,
             stdlib_audit_us,
-            total_us,
+            total_us: t0.elapsed().as_micros() as u64,
         };
         let audited = audit_stdlib && !has_static_errors;
         MicroReport::from_diagnostics(diags, timings, audited, product_count, has_errors)

@@ -34,8 +34,8 @@ const GOLDEN_MODELS: &[&str] = &[
 ];
 
 fn golden_dir() -> PathBuf {
-    // CARGO_MANIFEST_DIR is `<repo>/asysdsl/crates/sysml-micro`
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../golden")
+    // CARGO_MANIFEST_DIR is `<repo>/crates/sysml-micro`
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../golden")
 }
 
 #[test]

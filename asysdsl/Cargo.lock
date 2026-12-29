@@ -31,10 +31,8 @@ name = "asysdsl-paint"
 version = "0.1.0"
 dependencies = [
  "asysdsl-net",
- "serde",
- "serde_json",
- "sysml-ir",
  "sysml-micro",
+ "sysml-paint",
  "tempfile",
 ]
 
@@ -469,8 +467,17 @@ dependencies = [
  "sysml-ir",
  "sysml-lift",
  "sysml-std",
- "tempfile",
  "wasmi",
+]
+
+[[package]]
+name = "sysml-paint"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysml-ir",
+ "sysml-micro",
 ]
 
 [[package]]

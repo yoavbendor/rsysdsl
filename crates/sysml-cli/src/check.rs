@@ -98,6 +98,99 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     Ok(report)
 }
 
+/// Check a `.msysml` file (with optional frozen packages and patch overlay) without `rustc`.
+pub fn run_check_msysml(
+    file: &Path,
+    patches: &[std::path::PathBuf],
+    freezes: &[String],
+    skip_lint: bool,
+    no_stdlib: bool,
+) -> Result<CheckReport, String> {
+    let src = std::fs::read_to_string(file)
+        .map_err(|e| format!("failed to read '{}': {e}", file.display()))?;
+    let mut session = sysml_micro::MicroSession::new();
+    let mut micro = session.apply_patch(&src, !no_stdlib && patches.is_empty());
+    let mut stage = if micro.stdlib_audited {
+        "audit"
+    } else {
+        "micro"
+    };
+    if micro.ok {
+        for pkg in freezes {
+            session.freeze_package(pkg);
+        }
+        for (idx, patch) in patches.iter().enumerate() {
+            let text = std::fs::read_to_string(patch)
+                .map_err(|e| format!("failed to read patch '{}': {e}", patch.display()))?;
+            micro = session.apply_patch(&text, !no_stdlib && idx + 1 == patches.len());
+            if micro.stdlib_audited {
+                stage = "audit";
+            }
+            if !micro.ok {
+                break;
+            }
+        }
+    }
+    let mut diagnostics = micro_diagnostics_to_check(file, &micro, skip_lint);
+    if micro.diagnostics.iter().any(|d| d.code == "frozen_package") {
+        stage = "freeze";
+    }
+    let ok = micro.ok && run_msysml_bfs(&session, &mut stage, &mut diagnostics);
+    Ok(CheckReport {
+        ok,
+        crate_dir: file.display().to_string(),
+        stage_reached: stage.into(),
+        emitted_sysml: None,
+        readiness: None,
+        diagnostics,
+    })
+}
+
+fn micro_diagnostics_to_check(
+    file: &Path,
+    report: &sysml_micro::MicroReport,
+    skip_lint: bool,
+) -> Vec<CheckDiagnostic> {
+    let fname = file.display().to_string();
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| !(skip_lint && d.code == "lint"))
+        .map(|d| {
+            let stage = match d.code.as_str() {
+                "frozen_package" => "freeze",
+                "audit" | "product_audit" => "audit",
+                "lint" => "lint",
+                _ => "micro",
+            };
+            CheckDiagnostic {
+                stage: stage.into(),
+                severity: d.severity,
+                file: Some(fname.clone()),
+                line: d.line.map(|n| n as u32),
+                code: Some(d.code.clone()),
+                message: format!("[{}] {}: {}", d.code, d.element, d.problem),
+                fix: format!("fix: {}", d.fix),
+            }
+        })
+        .collect()
+}
+
+fn run_msysml_bfs(
+    session: &sysml_micro::MicroSession,
+    stage: &mut &str,
+    diagnostics: &mut Vec<CheckDiagnostic>,
+) -> bool {
+    let machines = sysml_sim::bfs::check_ir_state_machines(&session.sysml_model());
+    if !machines.is_empty() {
+        *stage = "model-check";
+    }
+    let unreachable: Vec<_> = machines.iter().flat_map(unreachable_states).collect();
+    let ok = unreachable.is_empty();
+    diagnostics.extend(unreachable);
+    ok
+}
+
 impl CheckDiagnostic {
     fn new(stage: &str, severity: Severity, message: String, fix: String) -> Self {
         Self {

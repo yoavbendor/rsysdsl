@@ -39,6 +39,6 @@ pub use diag::{MicroDiagnostic, MicroReport, MicroTimings};
 pub use session::MicroSession;
 pub use to_msysml::emit_msysml;
 pub use wasm_expr::SimProblem;
-pub use wasm_jit::{compile_model_to_wasm as compile_ir_to_wasm, CompiledWasm, WasmLayout};
+pub use wasm_jit::{compile_ir_to_wasm, CompiledWasm, WasmLayout};
 pub use wasm_run::WasmRunner;
 pub use wasm_validate::validate_wasm_bytes;

@@ -48,15 +48,13 @@ pub(crate) fn check_behavior<'a>(
     }
 }
 
-fn check_calc<'a>(
-    idx: &SymIndex<'a>,
-    calcs: &'a CalcSigs,
+fn check_calc_params<'a>(
     elem: &str,
     c: &'a CalcDef,
     sig: &'a CalcSig,
+    env: &mut Env<'a>,
     diags: &mut Vec<MicroDiagnostic>,
 ) {
-    let mut env = Env::default();
     let units = sig.params.iter().map(|(name, unit)| (name.as_str(), unit));
     for (name, unit) in units.chain([("->", &sig.returns)]) {
         let dim = unit_named(Some(unit));
@@ -78,6 +76,18 @@ fn check_calc<'a>(
             "call it without declaring it, or give the `calc` another name",
         ));
     }
+}
+
+fn check_calc<'a>(
+    idx: &SymIndex<'a>,
+    calcs: &'a CalcSigs,
+    elem: &str,
+    c: &'a CalcDef,
+    sig: &'a CalcSig,
+    diags: &mut Vec<MicroDiagnostic>,
+) {
+    let mut env = Env::default();
+    check_calc_params(elem, c, sig, &mut env, diags);
     let mut read = |env: &Env<'a>, formula| {
         let code = "mixed_units_calc";
         let mut infer = Infer {
@@ -122,7 +132,11 @@ fn check_law(
     let mut error = |code: &str, problem: String, fix: String| {
         diags.push(MicroDiagnostic::error(code, elem, problem, fix));
     };
-    let (owner, name) = field.rsplit_once("::").unwrap_or(("", field));
+    let name = last(field);
+    let owner = field
+        .strip_suffix(name)
+        .and_then(|s| s.strip_suffix("::"))
+        .unwrap_or("");
     let Some(unit) = idx.value_unit(owner, &[name]) else {
         let problem = format!("`rate_of: {field}` names no attribute of a part");
         let fix = "write `rate_of: Part::attribute` with an attribute that the part declares";
@@ -262,6 +276,25 @@ fn check_action<'a>(
     }
 }
 
+fn event_env<'a>(idx: &SymIndex<'a>, parts: &[(&'a str, &'a str)], trigger: &str) -> Env<'a> {
+    let mut with_event = Env {
+        parts: parts.to_vec(),
+        ..Env::default()
+    };
+    for item in event_items(idx, trigger) {
+        for a in &item.attributes {
+            let Some(name) = a.known_as() else { continue };
+            let unit = unit_named(a.unit.as_deref());
+            with_event
+                .values
+                .entry(format!("event.{name}"))
+                .or_insert(unit);
+        }
+        with_event.truths.extend(truths("event.", &item.attributes));
+    }
+    with_event
+}
+
 fn check_conditions<'a>(
     idx: &SymIndex<'a>,
     calcs: &'a CalcSigs,
@@ -276,23 +309,14 @@ fn check_conditions<'a>(
     }
     for tr in &state.transitions {
         // What the event brings can be read when it comes, not by a `when` that waits.
-        let mut with_event = Env {
-            parts: env.parts.clone(),
-            ..Env::default()
-        };
-        if let Some(event) = &tr.trigger {
-            for item in event_items(idx, event) {
-                for a in &item.attributes {
-                    let Some(name) = a.known_as() else { continue };
-                    let unit = unit_named(a.unit.as_deref());
-                    with_event
-                        .values
-                        .entry(format!("event.{name}"))
-                        .or_insert(unit);
-                }
-                with_event.truths.extend(truths("event.", &item.attributes));
-            }
-        }
+        let with_event = tr
+            .trigger
+            .as_deref()
+            .map(|ev| event_env(idx, &env.parts, ev))
+            .unwrap_or_else(|| Env {
+                parts: env.parts.clone(),
+                ..Env::default()
+            });
         let code = "mixed_units_guard";
         if let Some(guard) = &tr.guard {
             let env = &with_event;

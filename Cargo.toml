@@ -14,6 +14,8 @@ members = [
     "crates/sysml-sim",
     "crates/sysml-net",
     "crates/sysml-net-check",
+    "crates/sysml-micro",
+    "crates/sysml-paint",
     "examples/networked_sensors",
     "examples/network_live",
     "examples/showcase",
@@ -94,6 +96,9 @@ proc-macro2 = "1"
 clap = { version = "4", features = ["derive"] }
 trybuild = "1"
 tempfile = "3"
+sysml-micro = { path = "crates/sysml-micro" }
+sysml-paint = { path = "crates/sysml-paint" }
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic"] }
 
 # Function names are a fifth of the `rsysdsl` program, and only a stack trace shows them. A panic still
 # says its message, file and line. (`codegen-units = 1` would save 4 MB more, but `lift` and `audit`

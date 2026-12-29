@@ -55,6 +55,18 @@ pub(crate) fn apply_ext_pkg_item(
             pkg.members
                 .push(PackageMember::PartUsage(lower_one_part_usage(u)));
         }
+        other => return apply_ext_spec_item(pkg, pkg_name, other, meta),
+    }
+    true
+}
+
+fn apply_ext_spec_item(
+    pkg: &mut Package,
+    pkg_name: &str,
+    item: &PkgItem,
+    meta: &mut ProgramMeta,
+) -> bool {
+    match item {
         PkgItem::Verify(d) => upsert_member(pkg, PackageMember::VerificationDef(lower_verify(d))),
         PkgItem::Analysis(d) => upsert_member(pkg, PackageMember::AnalysisDef(lower_analysis(d))),
         PkgItem::ViewDef(d) => upsert_member(pkg, PackageMember::ViewDef(lower_view_def(d))),

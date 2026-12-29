@@ -472,7 +472,7 @@ pub(crate) fn cmd_new(a: NewArgs, tool: &Tool) -> Outcome {
 
 #[derive(clap::Args)]
 pub(crate) struct CheckArgs {
-    /// Path to the model crate directory (defaults to current directory `.`).
+    /// Path to the model crate directory or `.msysml` file (defaults to current directory `.`).
     #[arg(default_value = ".")]
     dir: PathBuf,
 
@@ -480,13 +480,31 @@ pub(crate) struct CheckArgs {
     #[arg(long)]
     no_lint: bool,
 
+    /// Overlay `.msysml` patch file(s) after loading the base `.msysml` model.
+    #[arg(long)]
+    patch: Vec<PathBuf>,
+
+    /// Freeze package name(s) so subsequent `--patch` overlays cannot modify them (`.msysml`).
+    #[arg(long)]
+    freeze: Vec<String>,
+
+    /// Skip the OMG stdlib audit when checking `.msysml` inputs.
+    #[arg(long)]
+    no_stdlib: bool,
+
     /// Output format (`json` or `markdown`).
     #[arg(long, value_enum, default_value = "json")]
     format: Format,
 }
 
 pub(crate) fn cmd_check(a: CheckArgs, tool: &Tool) -> Outcome {
-    let done = check::run_check(&a.dir, a.no_lint);
+    let done = if crate::source::is_msysml(&a.dir) {
+        check::run_check_msysml(&a.dir, &a.patch, &a.freeze, a.no_lint, a.no_stdlib)
+    } else if !a.patch.is_empty() || !a.freeze.is_empty() || a.no_stdlib {
+        Err("`--patch`, `--freeze`, and `--no-stdlib` currently require a `.msysml` file".into())
+    } else {
+        check::run_check(&a.dir, a.no_lint)
+    };
     log_check(&a.dir, &done);
     let report = done?;
     show(
