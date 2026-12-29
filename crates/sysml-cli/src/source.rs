@@ -122,7 +122,8 @@ const SYSML_STD_UNIT: &str = "<sysml-std>";
 
 /// True when `path` is a `.msysml` micro-DSL source file.
 pub(crate) fn is_msysml(path: &std::path::Path) -> bool {
-    path.extension().is_some_and(|e| e == "msysml")
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("msysml"))
 }
 
 /// Format [`sysml_micro::MicroReport`] diagnostics for CLI error output.

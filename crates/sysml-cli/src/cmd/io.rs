@@ -502,8 +502,20 @@ pub(crate) struct CheckArgs {
 }
 
 pub(crate) fn cmd_check(a: CheckArgs, tool: &Tool) -> Outcome {
-    let done = if crate::source::is_msysml(&a.dir) {
-        check::run_check_msysml(&a.dir, &a.patch, &a.freeze, a.no_lint, a.no_stdlib)
+    let is_msysml = crate::source::is_msysml(&a.dir);
+    let done = if a.baseline.is_some() && a.freeze.is_empty() {
+        Err("`--baseline` compares nothing without `--freeze <PACKAGE>`".into())
+    } else if is_msysml && !a.freeze.is_empty() && a.baseline.is_none() && a.patch.is_empty() {
+        Err("`--freeze` needs a `--baseline <FILE>` to compare with, or a `--patch`".into())
+    } else if is_msysml {
+        let options = check::MsysmlOptions {
+            patches: &a.patch,
+            baseline: a.baseline.as_deref(),
+            freezes: &a.freeze,
+            skip_lint: a.no_lint,
+            no_stdlib: a.no_stdlib,
+        };
+        check::run_check_msysml(&a.dir, &options)
     } else if !a.patch.is_empty() || a.no_stdlib {
         Err("`--patch` and `--no-stdlib` currently require a `.msysml` file".into())
     } else if !a.freeze.is_empty() && a.baseline.is_none() {

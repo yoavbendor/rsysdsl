@@ -44,8 +44,8 @@ pub mod validate;
 
 pub use audit::{
     apply_maturity, audit_model, audit_model_with_lib, audit_model_with_stdlib,
-    audit_units_with_lib, evaluate_requirements, AuditFinding, AuditReport, ReadinessSummary,
-    RequirementEvaluation, RequirementVerdictCounts, VerificationSummary,
+    audit_units_with_lib, evaluate_requirements, readiness_of, AuditFinding, AuditReport,
+    ReadinessSummary, RequirementEvaluation, RequirementVerdictCounts, VerificationSummary,
 };
 pub use blast_radius::{
     compute_blast_radius, render_blast_radius_markdown, BlastRadiusReport, BoundTarget,
@@ -61,7 +61,7 @@ pub use codependence::{
 };
 pub use design_space::{RangeSpec, SpaceOptions, TotalLimits};
 pub use finding::LintFinding;
-pub use freeze::check_frozen_packages;
+pub use freeze::{check_frozen_packages, no_such_package};
 pub use ir_behavior::check_ir_behavior;
 pub use ir_validate::{validate_model_ir, IrDiagnostic, IrValidationReport};
 pub use lint::{lint_model, render_lint_markdown, LintReport, LintSummary};

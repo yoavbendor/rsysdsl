@@ -15,3 +15,9 @@ sysml-micro = { workspace = true }
 sysml-ir = { workspace = true }
 syn = { workspace = true }
 quote = { workspace = true }
+
+[dev-dependencies]
+sysml-analyze = { workspace = true }
+sysml-dsl = { workspace = true }
+sysml-emit = { workspace = true }
+sysml-lift = { workspace = true }
