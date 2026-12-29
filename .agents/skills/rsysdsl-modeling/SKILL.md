@@ -8,6 +8,9 @@ description: Author, extend, and validate SysML v2 system architectures in stron
 **Read [`MINI_SKILL.md`](MINI_SKILL.md) first**, whatever model you are: the loop, the rules and the shape of a model on one
 page. It lists the topic pages in [`topics/`](topics/); read each when you reach that topic.
 
+- **In one text file, without Rust:** a model can be a `.msysml` file, with the same checks and the same commands
+  (`rsysdsl new x.msysml`, `check`, `run`, `view`). Then [`docs/MSYSML.md`](../../../docs/MSYSML.md) is the guide, and none
+  of the pages here.
 - **From a wiki or a folder of documents:** follow [`LIFECYCLE.md`](LIFECYCLE.md) (first model, improvement rounds, stop
   rule). `python3 tools/modeling_loop/next.py <PROJ> --wiki <WIKI>` prints the stage and the next command.
 - **Two or more products from shared parts?** Decide that before you write any Rust:

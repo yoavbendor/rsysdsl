@@ -585,7 +585,7 @@ pub(crate) fn page_of_run(file: &Path, title: &str) -> Result<String, String> {
 
 fn run_into(dir: &Path, spec: sysml_net::spec::NetSpec, title: &str) -> Result<String, String> {
     let header = serde_json::json!({
-        "system": title,
+        "system": spec.system,
         "duration_s": spec.sim.duration_s,
         "spec": serde_json::to_value(&spec).unwrap_or_default(),
     });
@@ -595,8 +595,9 @@ fn run_into(dir: &Path, spec: sysml_net::spec::NetSpec, title: &str) -> Result<S
     let extra = serde_json::to_value(&summary).unwrap_or_default();
     let written = obs.finish_run(&header, &extra);
     let bundle = written.and_then(|_| sysml_net::view::extract(dir, sysml_net::view::BUCKETS));
-    let bundle =
+    let mut bundle =
         bundle.map_err(|e| format!("failed to keep the run in '{}': {e}", dir.display()))?;
+    bundle.system = title.to_string();
     Ok(sysml_net::view::html(&bundle))
 }
 

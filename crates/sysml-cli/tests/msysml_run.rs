@@ -1,0 +1,169 @@
+//! `rsysdsl run m.msysml`: events, values, and limits over the time of the run.
+
+use std::fs;
+use std::process::Command;
+
+const LAMP: &str = r#"
+pkg P {
+  item Press {}
+  part Lamp { attr lit = 0.0 [1]; attr hold = 1.0 [s] }
+  action On(l: &mut Lamp) { l.lit = 1.0 }
+  action Off(l: &mut Lamp) { l.lit = 0.0 }
+  state Light on Lamp {
+    initial Dark
+    mode Dark
+    mode Lit entry: On exit: Off
+    on Press from Dark -> Lit
+    after 1.0 [s] from Lit -> Dark
+  }
+}
+"#;
+
+fn run_lamp(args: &[&str]) -> (bool, serde_json::Value, String) {
+    run_text(LAMP, args)
+}
+
+fn run_text(model: &str, args: &[&str]) -> (bool, serde_json::Value, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lamp.msysml");
+    fs::write(&path, model).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rsysdsl"));
+    command.arg("run").arg(&path).arg("--no-stdlib").args(args);
+    let out = command.output().unwrap();
+    let result = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.success(), result, errors)
+}
+
+/// A state machine can be tried from the command line: events go in, and the modes come out.
+#[test]
+fn run_sends_events_and_tells_the_modes() {
+    let (is_ok, result, errors) =
+        run_lamp(&["--steps", "30", "--dt", "0.1", "--event", "0.5:Press"]);
+    assert!(is_ok, "{errors}");
+    assert_eq!(result["states"]["Light"], "Dark");
+    let history = serde_json::json!([
+        {"t": 0.0, "state": "Light", "mode": "Dark"},
+        {"t": 0.5, "state": "Light", "mode": "Lit"},
+        {"t": 1.5, "state": "Light", "mode": "Dark"},
+    ]);
+    assert_eq!(result["history"], history);
+}
+
+#[test]
+fn run_sets_values_and_names_what_it_does_not_know() {
+    let (is_ok, result, _) = run_lamp(&["--set", "Lamp::hold=7.5"]);
+    assert!(is_ok);
+    assert_eq!(result["attrs"]["Lamp::hold"], 7.5);
+    for (args, word) in [
+        (["--set", "Lamp::nope=1"], "Lamp::hold"),
+        (["--event", "0.1:Nope"], "Press"),
+        (["--event", "99:Press"], "after the end"),
+        (["--event", "Press"], "usage"),
+        (["--steps", "many"], "many"),
+        (["--set", "Lamp::hold"], "usage"),
+    ] {
+        let (is_ok, _, errors) = run_lamp(&args);
+        assert!(!is_ok && errors.contains(word), "{args:?}: {errors}");
+    }
+}
+
+/// A limit that is passed in the middle of the run is missed, also when all is well at the end.
+#[test]
+fn a_limit_passed_during_the_run_is_missed() {
+    let limited = LAMP.replace(
+        "action On(",
+        "req Dim \"R-1\" on Lamp { attr limit = 0.5 [1]; attr actual = 0.0 [1] @evidence
+            require actual <= limit }
+        action On(",
+    );
+    let limited = limited.replace(
+        "attr hold = 1.0 [s]",
+        "attr hold = 1.0 [s]; satisfy Dim id: \"R-1\" (bind actual = lit)",
+    );
+    let press = ["--steps", "30", "--dt", "0.1", "--event", "0.5:Press"];
+    let (is_ok, result, errors) = run_text(&limited, &press);
+    assert_eq!(result["states"]["Light"], "Dark", "{errors}");
+    assert_eq!(result["attrs"]["Lamp::lit"], 0.0);
+    assert_eq!(result["requirements"]["Dim"], false);
+    assert_eq!(result["missed_first_at_s"]["Dim"], 0.5);
+    assert!(!is_ok);
+    // Without the event nothing is missed.
+    let (is_ok, result, _) = run_text(&limited, &[]);
+    assert!(is_ok && result["missed_first_at_s"].is_null());
+}
+
+/// What has yet to be reached is not missed: it counts at the end.
+#[test]
+fn a_goal_may_be_reached_later() {
+    let goal = LAMP.replace(
+        "action On(",
+        "req Bright \"R-1\" on Lamp { attr least = 0.5 [1]; attr actual = 0.0 [1] @evidence
+            require actual >= least }
+        action On(",
+    );
+    let goal = goal.replace(
+        "attr hold = 1.0 [s]",
+        "attr hold = 1.0 [s]; satisfy Bright id: \"R-1\" (bind actual = lit)",
+    );
+    let press = |steps| ["--steps", steps, "--dt", "0.1", "--event", "0.5:Press"];
+    assert!(run_text(&goal, &press("10")).0);
+    assert!(!run_text(&goal, &press("4")).0);
+    assert!(!run_text(&goal, &press("30")).0, "reached, then lost");
+}
+
+/// A run ends when its fuel does, and says so.
+#[test]
+fn a_run_without_enough_fuel_fails() {
+    let (is_ok, _, errors) = run_lamp(&["--steps", "50", "--fuel", "10"]);
+    assert!(!is_ok && errors.contains("fuel"), "{errors}");
+}
+
+#[test]
+fn help_is_help_and_a_missing_file_is_named() {
+    let rsysdsl = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rsysdsl"))
+            .args(args)
+            .output();
+        let out = out.unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    let (is_ok, text) = rsysdsl(&["run", "--help"]);
+    assert!(is_ok && text.contains("--event"), "{text}");
+    for command in ["run", "check", "emit", "paint"] {
+        let (is_ok, text) = rsysdsl(&[command, "nowhere.msysml"]);
+        assert!(
+            !is_ok && text.contains("nowhere.msysml"),
+            "{command}: {text}"
+        );
+    }
+}
+
+/// The model that `new` writes passes the check, and converts to Rust as it is.
+#[test]
+fn a_new_model_is_checked_and_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let rsysdsl = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rsysdsl"));
+        let out = command.current_dir(&dir).args(args).output().unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), result, errors)
+    };
+    assert!(rsysdsl(&["new", "tea_boiler.msysml"]).0);
+    let (is_ok, _, errors) = rsysdsl(&["new", "tea_boiler.msysml"]);
+    assert!(!is_ok && errors.contains("overwrite"), "{errors}");
+    assert!(!rsysdsl(&["new", "b.msysml", "--split"]).0);
+
+    let (is_ok, check, _) = rsysdsl(&["check", "tea_boiler.msysml", "--no-stdlib"]);
+    assert!(is_ok && check["ok"] == true, "{check:#}");
+    let text = fs::read_to_string(dir.path().join("tea_boiler.msysml")).unwrap();
+    assert!(text.starts_with("pkg TeaBoiler {"));
+
+    let (is_ok, lifted, errors) = rsysdsl(&["lift", "tea_boiler.msysml"]);
+    assert!(is_ok, "{errors}");
+    assert_eq!(lifted["rust_dropped"], serde_json::json!([]));
+    let (is_ok, trip, errors) = rsysdsl(&["roundtrip-check", "tea_boiler.msysml"]);
+    assert!(is_ok, "{trip:#} {errors}");
+}

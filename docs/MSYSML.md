@@ -4,6 +4,7 @@ For people and coding agents that write models. You need the program `rsysdsl` a
 
 | Command | What it does |
 | --- | --- |
+| `rsysdsl new m.msysml` | writes the model below to a file, for you to change |
 | `rsysdsl check m.msysml` | reads and checks the model, in well under a second: do it after every step |
 | `rsysdsl run m.msysml --steps 600 --dt 0.1` | compiles the model to WebAssembly and runs it here: values, modes and requirements |
 | `rsysdsl run m.msysml --steps 0 --emit-wasm m.wasm` | writes the compiled WebAssembly binary |
@@ -143,11 +144,13 @@ rsysdsl run m.msysml --steps 600 --dt 0.1 --event 5:Start --event 20:Stop --set 
 - `history` has the time of each change of mode, `states` the last mode, `attrs` the last values.
 - `requirements` tells which hold. One that held and was then missed, even for a moment, is false, with the time in
   `missed_first_at_s`; one that begins as missed has to hold at the end. `ok` is false when one is false.
+- `not_linked` lists the requirements that no value of the design reaches: they are false until a `satisfy` has a
+  `bind`. A value that was measured, and that no part has, is marked in the requirement: `attr t = 9.0 [ms] @evidence`.
 - `--event <seconds>:<Item>` sends an event to all states. Its values are those of the `item`.
 - `--set <Part::value>=<number>` begins with another value, in the unit that the model gives it: try the edges (too
   hot, empty, no power). It works for the values of an event too: `--set Start::amount=200`.
 - Values are named by the type: `Fan::power`. Where a part has two or more of one type, each has values of its own:
-  `Cooler::left::power`. A state acts on `Fan::power` only.
+  `Cooler::left::power`, and its own mode of each state (`Cooler_left_FanMode` in `states`).
 - A value that is `TBD` is listed in `began_with_0_as_the_model_gives_no_value`: a result that needs it means nothing
   until you try it with `--set`. `not_simulated` says what cannot be computed, and why.
 - Take `dt` well below the shortest time and the fastest change in the model.

@@ -14,11 +14,11 @@ pub(crate) type Units = Vec<(String, String)>;
 #[derive(clap::Args)]
 #[group(required = true)]
 pub(crate) struct Source {
-    /// The model: `.sysml` files.
+    /// The model: `.msysml` or `.sysml` files.
     #[arg(value_name = "FILE")]
     paths: Vec<PathBuf>,
 
-    /// The model: `.sysml` files. The same as `FILE`, for after other options.
+    /// The model: `.msysml` or `.sysml` files. The same as `FILE`, for after other options.
     #[arg(long, num_args = 1.., value_name = "FILE")]
     files: Vec<PathBuf>,
 
@@ -107,7 +107,15 @@ pub(crate) fn lifted_model(units: &[(String, String)]) -> Result<Model, String> 
     }
 }
 
-pub(crate) fn read_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+/// The files as they are; a `.msysml` file as the SysML that it says.
+pub(crate) fn read_as_sysml(files: &[PathBuf]) -> Result<Units, String> {
+    match files.iter().any(|p| is_msysml(p)) {
+        true => read_msysml_units(files),
+        false => read_units(files),
+    }
+}
+
+fn read_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let mut units = Vec::with_capacity(files.len());
     for path in files {
         let content = fs::read_to_string(path)
@@ -198,15 +206,11 @@ fn read_msysml_units(files: &[PathBuf]) -> Result<Units, String> {
     Ok(units)
 }
 
-/// Like [`read_units`], but when the files reference `SysmlStd*` packages without defining
+/// Like [`read_as_sysml`], but when the files reference `SysmlStd*` packages without defining
 /// them (emitted with `emit --omit-std`), append the bundled sysml-std library as an extra
-/// unit so validation, lint and trace resolve it. `.msysml` inputs are lowered in-memory.
+/// unit so validation, lint and trace resolve it.
 pub(crate) fn read_units_with_std(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
-    let mut units = if files.iter().any(|p| is_msysml(p)) {
-        read_msysml_units(files)?
-    } else {
-        read_units(files)?
-    };
+    let mut units = read_as_sysml(files)?;
     #[cfg(feature = "net")]
     {
         let references_net = units.iter().any(|(_, t)| t.contains("SysmlStdNet"));

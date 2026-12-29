@@ -248,9 +248,9 @@ fn number(text: &str, of: &str) -> Result<f64, String> {
 fn parse_sets(raw: &[String]) -> Result<Vec<(String, f64)>, String> {
     raw.iter()
         .map(|entry| {
-            let (k, v) = entry
-                .split_once('=')
-                .ok_or_else(|| format!("`--set {entry}` has no `=`"))?;
+            let (k, v) = entry.split_once('=').ok_or_else(|| {
+                format!("`--set {entry}` has no `=`: usage `--set <Part::value>=<number>`")
+            })?;
             let val = number(v, &format!("--set {entry}"))?;
             Ok((k.trim().to_string(), val))
         })
@@ -280,9 +280,9 @@ fn parse_events(raw: &[String]) -> Result<Vec<ScheduledEvent>, String> {
     let mut events = raw
         .iter()
         .map(|entry| {
-            let (t, rest) = entry
-                .split_once(':')
-                .ok_or_else(|| format!("`--event {entry}` has no `:`"))?;
+            let (t, rest) = entry.split_once(':').ok_or_else(|| {
+                format!("`--event {entry}` has no `:`: usage `--event <seconds>:<Item>`")
+            })?;
             let time = number(t, &format!("--event {entry}"))?;
             if time < 0.0 {
                 return Err(format!(

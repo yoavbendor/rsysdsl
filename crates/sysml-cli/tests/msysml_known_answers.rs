@@ -75,6 +75,25 @@ fn run(model: &str, args: &[&str]) -> (bool, Value) {
     let (ok, json, errors) = rsysdsl(&all);
     assert!(json.is_object(), "{errors}");
     assert_eq!(json["ok"], ok);
+
+    // The same model as SysML, which is what one in Rust gives, comes to the same.
+    let sysml = case.0.path().join("m.sysml");
+    let sysml = sysml.to_str().unwrap();
+    let (is_written, _, errors) = rsysdsl(&["emit", &file, "-o", sysml]);
+    assert!(is_written, "{errors}");
+    all[1] = sysml;
+    let (_, converted, errors) = rsysdsl(&all);
+    for key in ["ok", "requirements", "not_linked", "states", "history"] {
+        assert_eq!(converted[key], json[key], "{key}: {converted:#} {errors}");
+    }
+    for (key, value) in json["attrs"].as_object().unwrap() {
+        let other = &converted["attrs"][key];
+        let is_same = match (value.as_f64(), other.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs(),
+            _ => value == other,
+        };
+        assert!(is_same, "{key}: {value}, and {other} in SysML");
+    }
     (ok, json)
 }
 
@@ -133,6 +152,7 @@ fn two_of_the_subtype_and_one_of_the_base_all_run() {
     near(&run["attrs"]["Unit::c::temp"], 308.0);
     let states = run["states"].as_object().unwrap();
     assert_eq!(states.len(), 3, "{states:?}");
+    assert!(states.contains_key("Unit_b_Mode"), "{states:?}");
     assert!(states.values().all(|mode| mode == "Run"), "{states:?}");
 }
 
