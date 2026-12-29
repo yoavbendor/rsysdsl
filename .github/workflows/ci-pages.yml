@@ -114,6 +114,8 @@ jobs:
       # Unused private code is a warning of the compiler; unused public code only the script finds.
       - name: Check workspace and test targets, without warnings or unused code
         run: |
+          # Fails if `Cargo.lock` lacks a dependency of a `Cargo.toml`: commit it with that change.
+          cargo metadata --locked --format-version 1 > /dev/null
           python3 scripts/unused-public.py
           python3 scripts/long-functions.py
           python3 scripts/one-name-rule.py
