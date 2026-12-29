@@ -21,6 +21,7 @@ use crate::lower::MicroProgram;
 use crate::parser::parse_script;
 use crate::sysml_text::in_sysml;
 use crate::wasm_jit::{compile_program, CompiledWasm};
+use crate::wasm_run::WasmRunner;
 
 /// Stateful in-memory modeling session backing the `.msysml` Micro-DSL.
 #[derive(Debug, Clone, Default)]
@@ -111,7 +112,7 @@ impl MicroSession {
         }
 
         let t3 = Instant::now();
-        let spelled = in_sysml(model.clone());
+        let spelled = in_sysml(model.clone(), &next.meta.calc_sigs);
         run_lint_and_gaps(&spelled, &mut diags);
         let lint_us = t3.elapsed().as_micros() as u64;
         let has_static_errors = diags.iter().any(|d| d.severity == Severity::Error);
@@ -154,7 +155,7 @@ impl MicroSession {
 
     /// The model as SysML writes it, with `target.temp` and `RealFunctions::sqrt` in its formulas.
     pub fn sysml_model(&self) -> Model {
-        in_sysml(self.model())
+        in_sysml(self.model(), &self.program.meta.calc_sigs)
     }
 
     /// Emit deterministic OMG SysML v2 textual notation from the committed model.
@@ -175,7 +176,9 @@ impl MicroSession {
 
 /// What the program that is made of `model` cannot compute.
 fn simulation_problems(model: &Model, program: &MicroProgram) -> Vec<MicroDiagnostic> {
-    let layout = compile_program(model, &program.meta).layout;
+    let compiled = compile_program(model, &program.meta);
+    let not_a_number = not_a_number(&compiled);
+    let layout = compiled.layout;
     let cycles = layout.cycles.into_iter().map(|c| {
         let fix = "give one of the values as a number";
         MicroDiagnostic::error("value_cycle", c.element, c.problem, fix)
@@ -185,7 +188,35 @@ fn simulation_problems(model: &Model, program: &MicroProgram) -> Vec<MicroDiagno
         let fix = "`asysdsl run` cannot compute with it; the model itself can be right";
         MicroDiagnostic::warning("not_simulated", p.element, problem, fix)
     });
-    cycles.chain(problems).collect()
+    cycles.chain(problems).chain(not_a_number).collect()
+}
+
+/// Values that a division by zero makes infinite before anything has happened.
+fn not_a_number(compiled: &CompiledWasm) -> Vec<MicroDiagnostic> {
+    let layout = &compiled.layout;
+    let begin = || {
+        let mut vm = WasmRunner::new(&compiled.bytes, 10_000_000)?;
+        vm.call_void("init_defaults")?;
+        Ok::<_, String>(vm)
+    };
+    // Without the program there is no value to look at; `run` tells what is wrong with it.
+    let (true, Ok(vm)) = (
+        layout.problems.is_empty() && layout.cycles.is_empty(),
+        begin(),
+    ) else {
+        return Vec::new();
+    };
+    let all = layout.attrs.iter().chain(&layout.instances);
+    let known = all.filter(|(key, _)| !layout.uncertain.contains(*key));
+    let wrong = known.filter(|(_, at)| vm.read_f64(**at).is_ok_and(|v| !v.is_finite()));
+    wrong
+        .map(|(key, _)| {
+            let problem =
+                format!("`{key}` is not a number at the start: is there a division by zero?");
+            let fix = "give what it is divided by a value that is not 0";
+            MicroDiagnostic::error("not_a_number", key, problem, fix)
+        })
+        .collect()
 }
 
 fn run_lint_and_gaps(model: &Model, diags: &mut Vec<MicroDiagnostic>) {

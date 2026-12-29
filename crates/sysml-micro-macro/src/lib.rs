@@ -2,10 +2,20 @@
 //!
 //! `include_msysml!("path/to/model.msysml")` parses and statically checks the `.msysml` file at
 //! compile time (emitting `compile_error!` on any diagnostic) and expands to its generated Rust
-//! DSL items via `sysml_micro::MicroSession::emit_rust()`.
+//! DSL items via `sysml_micro::MicroSession::emit_rust()`. With `sysml_model()` and the line that
+//! checks it, so one goes into each module:
+//!
+//! ```ignore
+//! mod cooler {
+//!     sysml_micro_macro::include_msysml!("models/cooler.msysml");
+//! }
+//! ```
+//!
+//! The crate needs `sysml-dsl` and `sysml-emit`, and `sysml-analyze` for its tests, as a model that is
+//! written in Rust does.
 
 use proc_macro::TokenStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use syn::{parse_macro_input, LitStr};
 use sysml_micro::MicroSession;
 
@@ -41,7 +51,7 @@ pub fn include_msysml(input: TokenStream) -> TokenStream {
         );
         return quote::quote!(compile_error!(#msg);).into();
     }
-    let generated = session.emit_rust();
+    let generated = as_items(&session.emit_rust(), &path);
     match generated.parse::<TokenStream>() {
         Ok(tokens) => tokens,
         Err(e) => {
@@ -49,4 +59,45 @@ pub fn include_msysml(input: TokenStream) -> TokenStream {
             quote::quote!(compile_error!(#msg);).into()
         }
     }
+}
+
+/// The text of a whole file as items that can stand in any module. What the file allows for all of it
+/// goes to each module, and paths from the root of the crate become relative. The compiler has to look
+/// again when the `.msysml` changes.
+fn as_items(file: &str, path: &Path) -> String {
+    let path = path.display().to_string();
+    let mut out = format!("const _: &str = ::core::include_str!({path:?});\n");
+    let packages: Vec<&str> = file.lines().filter_map(module).collect();
+    let mut allowed = String::new();
+    // How far each module is indented that the line stands in.
+    let mut open: Vec<usize> = Vec::new();
+    for line in file.lines() {
+        if let Some(rest) = line.strip_prefix("#![allow(") {
+            allowed = format!("#[allow({rest}\n");
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if line.trim() == "}" && open.last() == Some(&indent) {
+            open.pop();
+        }
+        if module(line).is_some() {
+            out.push_str(&allowed);
+        }
+        let mut line = line.to_string();
+        for package in &packages {
+            let outside = format!("{}{package}::", "super::".repeat(open.len()));
+            line = line.replace(&format!("crate::{package}::"), &outside);
+        }
+        out.push_str(&line);
+        out.push('\n');
+        if line.trim_start().starts_with("pub mod ") && line.ends_with('{') {
+            open.push(indent);
+        }
+    }
+    out
+}
+
+/// `cooler` of `pub mod cooler {` at the start of a line.
+fn module(line: &str) -> Option<&str> {
+    line.strip_prefix("pub mod ")?.strip_suffix(" {")
 }

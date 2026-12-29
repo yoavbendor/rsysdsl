@@ -13,6 +13,7 @@ mod diag;
 mod expr_text;
 mod infer;
 mod late_errors;
+mod law_of_part;
 mod lexer;
 mod logic_solver;
 mod lower;
