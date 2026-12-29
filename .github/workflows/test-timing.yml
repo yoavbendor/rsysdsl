@@ -1,0 +1,43 @@
+# Temporary: times both ways to run the suite on the same machine. To be deleted after the measurement.
+name: Test timing
+on:
+  push:
+    branches: [claude/affectionate-ride-n98qlg]
+    paths: [.github/workflows/test-timing.yml]
+permissions:
+  contents: read
+jobs:
+  timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ["one side one side two", "side one side one two"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - name: Let cargo read the owner's private repositories
+        env:
+          READ_TOKEN: ${{ secrets.ALL_YOAVS_PROJECTS_READ }}
+        run: |
+          git config --global url."https://x-access-token:${READ_TOKEN}@github.com/yoavbendor/".insteadOf \
+            "https://github.com/yoavbendor/"
+      - name: Time them
+        run: |
+          lscpu | grep -E "Model name|^CPU\(s\)|Thread|Core"
+          cargo test --workspace --no-run -q
+          cargo test --workspace > /tmp/first.log 2>&1 || { tail -60 /tmp/first.log; exit 1; }
+          for way in ${{ matrix.order }}; do
+            rm -f target/test-times.json
+            a=$(date +%s)
+            case $way in
+              one) cargo test --workspace > /tmp/log 2>&1 ;;
+              side) scripts/test-side-by-side.py > /tmp/log 2>&1 ;;
+              two) JOBS=2 scripts/test-side-by-side.py > /tmp/log 2>&1 ;;
+            esac || { tail -60 /tmp/log; exit 1; }
+            echo "RESULT $way $(( $(date +%s) - a )) s; $(grep 'programs,' /tmp/log || true)"
+          done
