@@ -1,8 +1,8 @@
 //! Self-contained, CSP-safe HTML renderer for self-painting CSS/DOM parts bound to WASM memory.
 
 use crate::css::{generate_default_css, parse_paint_css};
-use crate::scene::{scene_from_micro, scene_from_net, PaintScene};
-use asysdsl_net::NetSpec;
+use crate::scene::{scene_from_micro, scene_from_model, PaintScene};
+use sysml_ir::Model;
 use sysml_micro::MicroSession;
 
 /// Compile a `MicroSession` (`.msysml`) into a standalone self-painting HTML page.
@@ -15,13 +15,13 @@ pub fn paint_model_html(
     render_paint_html(&scene, custom_css)
 }
 
-/// Compile a `NetSpec` (`.net`) into a standalone self-painting HTML page.
-pub fn paint_net_html(
-    spec: &NetSpec,
+/// Compile any `sysml_ir::Model` into a standalone self-painting HTML page.
+pub fn paint_ir_html(
+    model: &Model,
     title: &str,
     custom_css: Option<&str>,
 ) -> Result<String, String> {
-    let scene = scene_from_net(spec, title)?;
+    let scene = scene_from_model(model, title)?;
     render_paint_html(&scene, custom_css)
 }
 

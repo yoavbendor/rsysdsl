@@ -49,7 +49,7 @@ rsysdsl new my_net --network                 # or a network
 cargo install --path examples/showcase       # `rsysdsl-examples`: the same commands, with the examples built in
 ```
 
-All commands, by job: [`docs/COMMANDS.md`](docs/COMMANDS.md) (<!-- count commands -->37<!-- end --> commands).
+All commands, by job: [`docs/COMMANDS.md`](docs/COMMANDS.md) (<!-- count commands -->39<!-- end --> commands).
 AI agents start with [`AGENTS.md`](AGENTS.md).
 
 ## What you can do with it
@@ -138,7 +138,7 @@ what is not: [`crates/sysml-net/README.md`](crates/sysml-net/README.md).
 
 ## How far you can trust it
 
-<!-- count tests -->1,107<!-- end --> tests run on every change (`cargo test --workspace`). Among them:
+<!-- count tests -->1,187<!-- end --> tests run on every change (`cargo test --workspace`). Among them:
 <!-- count refusals -->94<!-- end --> wrong models that the compiler must refuse with the right message,
 an independent SysML parser over everything that is written, a round trip of the 28 files of Airbus'
 Apollo 11 model, and <!-- count golden -->135<!-- end --> recorded outputs that may not change unnoticed.

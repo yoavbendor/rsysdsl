@@ -241,61 +241,68 @@ fn validate_body(body: &[u8], fn_idx: u32) -> Result<(), String> {
     }
     let mut depth = 1i32;
     while p < body.len() {
-        let op = body[p];
-        p += 1;
-        match op {
-            0x02..=0x04 => {
-                if p >= body.len() {
-                    return Err(format!("EOF in blocktype of fn {fn_idx}"));
-                }
-                p += 1;
-                depth += 1;
-            }
-            0x05 => {
-                if depth <= 1 {
-                    return Err(format!("unmatched else in fn {fn_idx}"));
-                }
-            }
-            0x0B => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(format!("extra end in fn {fn_idx}"));
-                }
-            }
-            0x0C | 0x0D | 0x10 | 0x20 | 0x21 | 0x22 => {
-                read_uleb(body, &mut p)?;
-            }
-            0x28 | 0x2B | 0x36 | 0x39 => {
-                read_uleb(body, &mut p)?;
-                read_uleb(body, &mut p)?;
-            }
-            0x41 => skip_sleb(body, &mut p)?,
-            0x44 => {
-                if p + 8 > body.len() {
-                    return Err(format!("EOF in f64.const of fn {fn_idx}"));
-                }
-                p += 8;
-            }
-            0x0F
-            | 0x1A
-            | 0x1B
-            | 0x45..=0x48
-            | 0x4A
-            | 0x4C
-            | 0x4E
-            | 0x61..=0x66
-            | 0x6A..=0x6D
-            | 0x6F
-            | 0x71
-            | 0x72
-            | 0x99..=0xA6
-            | 0xAA
-            | 0xB7 => {}
-            _ => return Err(format!("unsupported opcode 0x{op:02x} in fn {fn_idx}")),
-        }
+        validate_instruction(body, &mut p, &mut depth, fn_idx)?;
     }
     if depth != 0 {
         return Err(format!("unbalanced block nesting ({depth}) in fn {fn_idx}"));
+    }
+    Ok(())
+}
+
+fn validate_instruction(
+    body: &[u8],
+    p: &mut usize,
+    depth: &mut i32,
+    fn_idx: u32,
+) -> Result<(), String> {
+    let op = body[*p];
+    *p += 1;
+    match op {
+        0x02..=0x04 => {
+            if *p >= body.len() {
+                return Err(format!("EOF in blocktype of fn {fn_idx}"));
+            }
+            *p += 1;
+            *depth += 1;
+        }
+        0x05 if *depth <= 1 => return Err(format!("unmatched else in fn {fn_idx}")),
+        0x05 => {}
+        0x0B => {
+            *depth -= 1;
+            if *depth < 0 {
+                return Err(format!("extra end in fn {fn_idx}"));
+            }
+        }
+        0x0C | 0x0D | 0x10 | 0x20 | 0x21 | 0x22 => {
+            read_uleb(body, p)?;
+        }
+        0x28 | 0x2B | 0x36 | 0x39 => {
+            read_uleb(body, p)?;
+            read_uleb(body, p)?;
+        }
+        0x41 => skip_sleb(body, p)?,
+        0x44 => {
+            if *p + 8 > body.len() {
+                return Err(format!("EOF in f64.const of fn {fn_idx}"));
+            }
+            *p += 8;
+        }
+        0x0F
+        | 0x1A
+        | 0x1B
+        | 0x45..=0x48
+        | 0x4A
+        | 0x4C
+        | 0x4E
+        | 0x61..=0x66
+        | 0x6A..=0x6D
+        | 0x6F
+        | 0x71
+        | 0x72
+        | 0x99..=0xA6
+        | 0xAA
+        | 0xB7 => {}
+        _ => return Err(format!("unsupported opcode 0x{op:02x} in fn {fn_idx}")),
     }
     Ok(())
 }

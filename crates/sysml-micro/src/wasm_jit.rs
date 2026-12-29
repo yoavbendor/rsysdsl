@@ -70,7 +70,7 @@ const PAGE: u32 = 65536;
 
 /// Compile all behavioral elements of `model` directly to a standalone `.wasm` module. The model
 /// does not say in which units its `calc`s compute, so they get their arguments as they are.
-pub fn compile_model_to_wasm(model: &Model) -> CompiledWasm {
+pub fn compile_ir_to_wasm(model: &Model) -> CompiledWasm {
     compile_program(model, &ProgramMeta::default())
 }
 
@@ -575,8 +575,11 @@ impl<'a> Law<'a> {
     fn all(gen: &Gen<'_, 'a>) -> Vec<Self> {
         let mut out: Vec<Self> = Vec::new();
         for (_, calc) in &gen.idx.user_calcs {
-            let Some((def, name)) = calc.rate_of.as_deref().and_then(|r| r.rsplit_once("::"))
-            else {
+            let Some(rate) = calc.rate_of.as_deref() else {
+                continue;
+            };
+            let name = sysml_ir::names::last(rate);
+            let Some(def) = rate.strip_suffix(name).and_then(|s| s.strip_suffix("::")) else {
                 continue;
             };
             for object in gen.objects.that_are(def) {

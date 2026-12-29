@@ -230,12 +230,7 @@ fn body_clamp() -> Body {
     b
 }
 
-fn body_exp() -> Body {
-    // param 0: x (f64)
-    // locals: 1: k (i32), 2: r (f64), 3: p (f64), 4: base (f64), 5: scale (f64), 6: kf (f64)
-    let mut b = Body::default();
-    b.add_local(1, ValType::I32);
-    b.add_local(5, ValType::F64);
+fn emit_exp_bounds(b: &mut Body) {
     b.local_get(0);
     b.f64_const(709.782_712_893_384);
     b.f64_gt();
@@ -250,47 +245,9 @@ fn body_exp() -> Body {
     b.f64_const(0.0);
     b.ret();
     b.end();
-    // kf = floor(x / ln(2) + 0.5); k = trunc(kf)
-    b.local_get(0);
-    b.f64_const(std::f64::consts::LOG2_E);
-    b.f64_mul();
-    b.f64_const(0.5);
-    b.f64_add();
-    b.f64_floor();
-    b.local_tee(6);
-    b.i32_trunc_f64_s();
-    b.local_set(1);
-    // Cody-Waite split: r = x - kf * LN2_HI - kf * LN2_LO
-    b.local_get(0);
-    b.local_get(6);
-    b.f64_const(0.693_147_180_369_123_8);
-    b.f64_mul();
-    b.f64_sub();
-    b.local_get(6);
-    b.f64_const(1.908_214_929_270_587_7e-10);
-    b.f64_mul();
-    b.f64_sub();
-    b.local_set(2);
-    emit_horner(
-        &mut b,
-        2,
-        &[
-            1.0,
-            1.0,
-            1.0 / 2.0,
-            1.0 / 6.0,
-            1.0 / 24.0,
-            1.0 / 120.0,
-            1.0 / 720.0,
-            1.0 / 5_040.0,
-            1.0 / 40_320.0,
-            1.0 / 362_880.0,
-            1.0 / 3_628_800.0,
-            1.0 / 39_916_800.0,
-        ],
-    );
-    b.local_set(3);
-    // scale = 2^k via binary exponentiation
+}
+
+fn emit_exp_scale(b: &mut Body) {
     b.f64_const(1.0);
     b.local_set(5);
     b.local_get(1);
@@ -307,7 +264,52 @@ fn body_exp() -> Body {
     b.f64_const(2.0);
     b.local_set(4);
     b.end();
-    emit_pow_loop(&mut b, 1, 4, 5);
+    emit_pow_loop(b, 1, 4, 5);
+}
+
+fn body_exp() -> Body {
+    // param 0: x (f64)
+    // locals: 1: k (i32), 2: r (f64), 3: p (f64), 4: base (f64), 5: scale (f64), 6: kf (f64)
+    let mut b = Body::default();
+    b.add_local(1, ValType::I32);
+    b.add_local(5, ValType::F64);
+    emit_exp_bounds(&mut b);
+    b.local_get(0);
+    b.f64_const(std::f64::consts::LOG2_E);
+    b.f64_mul();
+    b.f64_const(0.5);
+    b.f64_add();
+    b.f64_floor();
+    b.local_tee(6);
+    b.i32_trunc_f64_s();
+    b.local_set(1);
+    b.local_get(0);
+    b.local_get(6);
+    b.f64_const(0.693_147_180_369_123_8);
+    b.f64_mul();
+    b.f64_sub();
+    b.local_get(6);
+    b.f64_const(1.908_214_929_270_587_7e-10);
+    b.f64_mul();
+    b.f64_sub();
+    b.local_set(2);
+    const EXP_C: [f64; 12] = [
+        1.0,
+        1.0,
+        1.0 / 2.0,
+        1.0 / 6.0,
+        1.0 / 24.0,
+        1.0 / 120.0,
+        1.0 / 720.0,
+        1.0 / 5_040.0,
+        1.0 / 40_320.0,
+        1.0 / 362_880.0,
+        1.0 / 3_628_800.0,
+        1.0 / 39_916_800.0,
+    ];
+    emit_horner(&mut b, 2, &EXP_C);
+    b.local_set(3);
+    emit_exp_scale(&mut b);
     b.local_get(3);
     b.local_get(5);
     b.f64_mul();
@@ -344,12 +346,7 @@ fn emit_pow_loop(b: &mut Body, n_loc: u32, base_loc: u32, res_loc: u32) {
     b.end();
 }
 
-fn body_ln() -> Body {
-    // param 0: x (f64)
-    // locals: 1: k (i32), 2: t (f64), 3: t2 (f64)
-    let mut b = Body::default();
-    b.add_local(1, ValType::I32);
-    b.add_local(2, ValType::F64);
+fn emit_ln_bounds_and_scale(b: &mut Body) {
     b.local_get(0);
     b.f64_const(0.0);
     b.f64_lt();
@@ -366,21 +363,19 @@ fn body_ln() -> Body {
     b.end();
     b.i32_const(0);
     b.local_set(1);
-    // Coarse scaling by 2^16
-    emit_scale_loop(&mut b, 0, 1, 65_536.0, 1.0 / 65_536.0, 16, true);
-    emit_scale_loop(&mut b, 0, 1, 1.0 / 65_536.0, 65_536.0, -16, false);
-    // Fine scaling into [sqrt(0.5), sqrt(2)]
-    emit_scale_loop(&mut b, 0, 1, std::f64::consts::SQRT_2, 0.5, 1, true);
-    emit_scale_loop(
-        &mut b,
-        0,
-        1,
-        std::f64::consts::FRAC_1_SQRT_2,
-        2.0,
-        -1,
-        false,
-    );
-    // t = (x - 1) / (x + 1), t2 = t * t
+    emit_scale_loop(b, 0, 1, 65_536.0, 1.0 / 65_536.0, 16, true);
+    emit_scale_loop(b, 0, 1, 1.0 / 65_536.0, 65_536.0, -16, false);
+    emit_scale_loop(b, 0, 1, std::f64::consts::SQRT_2, 0.5, 1, true);
+    emit_scale_loop(b, 0, 1, std::f64::consts::FRAC_1_SQRT_2, 2.0, -1, false);
+}
+
+fn body_ln() -> Body {
+    // param 0: x (f64)
+    // locals: 1: k (i32), 2: t (f64), 3: t2 (f64)
+    let mut b = Body::default();
+    b.add_local(1, ValType::I32);
+    b.add_local(2, ValType::F64);
+    emit_ln_bounds_and_scale(&mut b);
     b.local_get(0);
     b.f64_const(1.0);
     b.f64_sub();
@@ -392,20 +387,17 @@ fn body_ln() -> Body {
     b.local_get(2);
     b.f64_mul();
     b.local_set(3);
-    emit_horner(
-        &mut b,
-        3,
-        &[
-            1.0,
-            1.0 / 3.0,
-            1.0 / 5.0,
-            1.0 / 7.0,
-            1.0 / 9.0,
-            1.0 / 11.0,
-            1.0 / 13.0,
-            1.0 / 15.0,
-        ],
-    );
+    const LN_C: [f64; 8] = [
+        1.0,
+        1.0 / 3.0,
+        1.0 / 5.0,
+        1.0 / 7.0,
+        1.0 / 9.0,
+        1.0 / 11.0,
+        1.0 / 13.0,
+        1.0 / 15.0,
+    ];
+    emit_horner(&mut b, 3, &LN_C);
     b.local_get(2);
     b.f64_mul();
     b.f64_const(2.0);
@@ -459,20 +451,7 @@ fn body_log10(ln_idx: u32) -> Body {
     b
 }
 
-fn body_pow(exp_idx: u32, ln_idx: u32) -> Body {
-    // param 0: base, param 1: exp
-    // locals: 2: n (i32), 3: res (f64), 4: b (f64)
-    let mut b = Body::default();
-    b.add_local(1, ValType::I32);
-    b.add_local(2, ValType::F64);
-    b.local_get(1);
-    b.f64_const(0.0);
-    b.f64_eq();
-    b.if_void();
-    b.f64_const(1.0);
-    b.ret();
-    b.end();
-    // Exact integer exponent fast path (supports negative base, exact r^2 / v^3)
+fn emit_pow_int(b: &mut Body) {
     b.local_get(1);
     b.local_get(1);
     b.f64_trunc();
@@ -503,11 +482,26 @@ fn body_pow(exp_idx: u32, ln_idx: u32) -> Body {
     b.end();
     b.f64_const(1.0);
     b.local_set(3);
-    emit_pow_loop(&mut b, 2, 4, 3);
+    emit_pow_loop(b, 2, 4, 3);
     b.local_get(3);
     b.ret();
     b.end();
-    // Fractional exponent: base == 0 -> 0 (exp > 0) or +inf
+}
+
+fn body_pow(exp_idx: u32, ln_idx: u32) -> Body {
+    // param 0: base, param 1: exp
+    // locals: 2: n (i32), 3: res (f64), 4: b (f64)
+    let mut b = Body::default();
+    b.add_local(1, ValType::I32);
+    b.add_local(2, ValType::F64);
+    b.local_get(1);
+    b.f64_const(0.0);
+    b.f64_eq();
+    b.if_void();
+    b.f64_const(1.0);
+    b.ret();
+    b.end();
+    emit_pow_int(&mut b);
     b.local_get(0);
     b.f64_const(0.0);
     b.f64_eq();
@@ -560,13 +554,7 @@ fn body_whole_power(exponent: i32) -> Body {
     b
 }
 
-fn body_sincos_core() -> Body {
-    // param 0: x (f64), param 1: phase (i32; 0=sin, 1=cos)
-    // locals: 2: q (i32), 3: n (f64), 4: r (f64), 5: r2 (f64), 6: val (f64)
-    let mut b = Body::default();
-    b.add_local(1, ValType::I32);
-    b.add_local(4, ValType::F64);
-    // n = floor(x * (2/pi) + 0.5)
+fn emit_sincos_reduce(b: &mut Body) {
     b.local_get(0);
     b.f64_const(std::f64::consts::FRAC_2_PI);
     b.f64_mul();
@@ -574,7 +562,6 @@ fn body_sincos_core() -> Body {
     b.f64_add();
     b.f64_floor();
     b.local_set(3);
-    // q = (trunc(n - 4 * floor(n * 0.25)) + phase) & 3
     b.local_get(3);
     b.f64_const(4.0);
     b.local_get(3);
@@ -589,7 +576,6 @@ fn body_sincos_core() -> Body {
     b.i32_const(3);
     b.i32_and();
     b.local_set(2);
-    // Cody-Waite reduction: r = x - n * PI_2_HI - n * PI_2_LO
     b.local_get(0);
     b.local_get(3);
     b.f64_const(1.570_796_326_734_125_6);
@@ -603,43 +589,45 @@ fn body_sincos_core() -> Body {
     b.local_get(4);
     b.f64_mul();
     b.local_set(5);
-    // Even quadrant -> sin(r), odd quadrant -> cos(r)
+}
+
+fn body_sincos_core() -> Body {
+    // param 0: x (f64), param 1: phase (i32; 0=sin, 1=cos)
+    // locals: 2: q (i32), 3: n (f64), 4: r (f64), 5: r2 (f64), 6: val (f64)
+    let mut b = Body::default();
+    b.add_local(1, ValType::I32);
+    b.add_local(4, ValType::F64);
+    emit_sincos_reduce(&mut b);
+    const SIN_C: [f64; 8] = [
+        1.0,
+        -1.0 / 6.0,
+        1.0 / 120.0,
+        -1.0 / 5_040.0,
+        1.0 / 362_880.0,
+        -1.0 / 39_916_800.0,
+        1.0 / 6_227_020_800.0,
+        -1.0 / 1_307_674_368_000.0,
+    ];
+    const COS_C: [f64; 8] = [
+        1.0,
+        -1.0 / 2.0,
+        1.0 / 24.0,
+        -1.0 / 720.0,
+        1.0 / 40_320.0,
+        -1.0 / 3_628_800.0,
+        1.0 / 479_001_600.0,
+        -1.0 / 87_178_291_200.0,
+    ];
     b.local_get(2);
     b.i32_const(1);
     b.i32_and();
     b.i32_eqz();
     b.if_f64();
-    emit_horner(
-        &mut b,
-        5,
-        &[
-            1.0,
-            -1.0 / 6.0,
-            1.0 / 120.0,
-            -1.0 / 5_040.0,
-            1.0 / 362_880.0,
-            -1.0 / 39_916_800.0,
-            1.0 / 6_227_020_800.0,
-            -1.0 / 1_307_674_368_000.0,
-        ],
-    );
+    emit_horner(&mut b, 5, &SIN_C);
     b.local_get(4);
     b.f64_mul();
     b.else_op();
-    emit_horner(
-        &mut b,
-        5,
-        &[
-            1.0,
-            -1.0 / 2.0,
-            1.0 / 24.0,
-            -1.0 / 720.0,
-            1.0 / 40_320.0,
-            -1.0 / 3_628_800.0,
-            1.0 / 479_001_600.0,
-            -1.0 / 87_178_291_200.0,
-        ],
-    );
+    emit_horner(&mut b, 5, &COS_C);
     b.end();
     b.local_set(6);
     b.local_get(2);
@@ -674,12 +662,7 @@ fn body_tan(core_idx: u32) -> Body {
     b
 }
 
-fn body_atan() -> Body {
-    // param 0: x (f64)
-    // locals: 1: neg (i32), 2: inv (i32), 3: hi (i32), 4: u (f64), 5: u2 (f64), 6: res (f64)
-    let mut b = Body::default();
-    b.add_local(3, ValType::I32);
-    b.add_local(3, ValType::F64);
+fn emit_atan_reduce(b: &mut Body) {
     b.i32_const(0);
     b.local_set(1);
     b.i32_const(0);
@@ -709,7 +692,6 @@ fn body_atan() -> Body {
     b.i32_const(1);
     b.local_set(2);
     b.end();
-    // Reduce (tan(pi/12), 1] via u = (u*sqrt(3) - 1) / (u + sqrt(3))
     b.local_get(4);
     b.f64_const(0.267_949_192_431_122_7);
     b.f64_gt();
@@ -727,25 +709,31 @@ fn body_atan() -> Body {
     b.i32_const(1);
     b.local_set(3);
     b.end();
+}
+
+fn body_atan() -> Body {
+    // param 0: x (f64)
+    // locals: 1: neg (i32), 2: inv (i32), 3: hi (i32), 4: u (f64), 5: u2 (f64), 6: res (f64)
+    let mut b = Body::default();
+    b.add_local(3, ValType::I32);
+    b.add_local(3, ValType::F64);
+    emit_atan_reduce(&mut b);
     b.local_get(4);
     b.local_get(4);
     b.f64_mul();
     b.local_set(5);
-    emit_horner(
-        &mut b,
-        5,
-        &[
-            1.0,
-            -1.0 / 3.0,
-            1.0 / 5.0,
-            -1.0 / 7.0,
-            1.0 / 9.0,
-            -1.0 / 11.0,
-            1.0 / 13.0,
-            -1.0 / 15.0,
-            1.0 / 17.0,
-        ],
-    );
+    const ATAN_C: [f64; 9] = [
+        1.0,
+        -1.0 / 3.0,
+        1.0 / 5.0,
+        -1.0 / 7.0,
+        1.0 / 9.0,
+        -1.0 / 11.0,
+        1.0 / 13.0,
+        -1.0 / 15.0,
+        1.0 / 17.0,
+    ];
+    emit_horner(&mut b, 5, &ATAN_C);
     b.local_get(4);
     b.f64_mul();
     b.local_set(6);

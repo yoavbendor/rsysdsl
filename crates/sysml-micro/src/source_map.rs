@@ -38,7 +38,7 @@ impl SourceMap {
         let (span, used) = (1..=path.len())
             .rev()
             .find_map(|n| Some((self.definition(&path[..n].join("::"))?, n)))?;
-        let own_name = span.path.rsplit("::").next().unwrap_or_default();
+        let own_name = sysml_ir::names::last(&span.path);
         let inner = path[used..].iter().map(|s| in_parentheses(s));
         let mut quoted: Vec<_> = problem.split('`').skip(1).step_by(2).collect();
         // A whole formula tells more than a name in it.

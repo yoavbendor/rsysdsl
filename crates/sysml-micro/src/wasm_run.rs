@@ -95,15 +95,6 @@ impl WasmRunner {
             .map_err(|e| format!("trap in `{name}`: {e}"))
     }
 
-    pub fn call_f64(&mut self, name: &str) -> Result<f64, String> {
-        let f = self
-            .instance
-            .get_typed_func::<(), f64>(&self.store, name)
-            .map_err(|e| format!("missing/mismatched export `{name}`: {e}"))?;
-        f.call(&mut self.store, ())
-            .map_err(|e| format!("trap in `{name}`: {e}"))
-    }
-
     /// Call an exported `calc_*` function taking `N` `f64` parameters and returning `f64`.
     pub fn call_f64_n(&mut self, name: &str, args: &[f64]) -> Result<f64, String> {
         let f = self

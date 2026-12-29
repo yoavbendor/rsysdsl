@@ -55,7 +55,11 @@ impl ProgramMeta {
     fn forget(&mut self, is_gone: impl Fn(&str, &str) -> bool) {
         let keep = |pkg: &str, name: &str| !is_gone(pkg, name);
         let keep_path = |path: &str| {
-            let (pkg, name) = path.rsplit_once("::").unwrap_or(("", path));
+            let name = last(path);
+            let pkg = path
+                .strip_suffix(name)
+                .and_then(|s| s.strip_suffix("::"))
+                .unwrap_or("");
             !is_gone(pkg, name)
         };
         self.logic.retain(|l| keep(&l.pkg, &l.id));
@@ -269,6 +273,18 @@ pub(crate) fn apply_one_pkg_item(
         PkgItem::Variation(d) => {
             upsert_member(pkg, PackageMember::PartDef(lower_variation(d)));
         }
+        other => apply_behavior_or_patch(pkg, pkg_name, other, meta, diags),
+    }
+}
+
+fn apply_behavior_or_patch(
+    pkg: &mut Package,
+    pkg_name: &str,
+    item: &PkgItem,
+    meta: &mut ProgramMeta,
+    diags: &mut Vec<MicroDiagnostic>,
+) {
+    match item {
         PkgItem::Req(d) => {
             let def = lower_req(d, pkg_name, meta);
             upsert_member(pkg, PackageMember::RequirementDef(def));
@@ -669,6 +685,15 @@ fn populate_part_extras(part: &mut PartDef, d: &PartDecl, pkg: &str, meta: &mut 
             ..Default::default()
         })
         .collect();
+    populate_part_links_and_safety(part, d, pkg, meta);
+}
+
+fn populate_part_links_and_safety(
+    part: &mut PartDef,
+    d: &PartDecl,
+    pkg: &str,
+    meta: &mut ProgramMeta,
+) {
     part.connections = d
         .connects
         .iter()

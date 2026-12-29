@@ -271,8 +271,9 @@ fn bench_rust_warm_edit(crate_dir: &Path, base_lib: &str, rsysdsl_root: &Path) -
 }
 
 #[test]
+#[ignore = "slow benchmark: compiles an external Cargo crate"]
 fn ab_benchmark_rust_vs_micro_dsl_and_wasm_jit() {
-    let rsysdsl_root = &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let rsysdsl_root = &Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let tmp = tempfile::tempdir().expect("tempdir");
 
     // 1. Authoring Footprint

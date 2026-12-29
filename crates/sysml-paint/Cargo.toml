@@ -1,0 +1,17 @@
+[package]
+name = "sysml-paint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Self-painting CSS/DOM parts bound directly to deterministic WASM linear memory for SysML models"
+
+[dependencies]
+sysml-ir = { workspace = true }
+sysml-micro = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
