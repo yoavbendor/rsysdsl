@@ -64,3 +64,89 @@ fn a_late_error_points_at_the_source_and_not_at_the_generated_text() {
     assert!(!late.problem.contains("micro.sysml"), "{late:#?}");
     assert_eq!(late.line, Some(2), "{late:#?}");
 }
+
+#[test]
+fn behavior_errors_report_exact_lines_and_fixes() {
+    let cases = [
+        (
+            "pkg P {\n  part Boiler {\n    attr temp = 300.0 [K]\n    attr power = 100.0 [W]\n    attr cap = 10.0 [J/K]\n  }\n  calc r1(power: W, cap: J/K) -> K/s (rate_of: Boiler::temp) {\n    power / cap\n  }\n  calc r2(power: W, cap: J/K) -> K/s (rate_of: Boiler::temp) { // here\n    power / cap\n  }\n}",
+            "duplicate_rate",
+        ),
+        (
+            "pkg P {\n  part Boiler {\n    attr temp = 300.0 [K]\n  }\n  calc r1(temp: K) -> K/s (rate_of: Boiler::missing) { // here\n    temp / 1.0 [s]\n  }\n}",
+            "unknown_rate_field",
+        ),
+        (
+            "pkg P {\n  part Boiler {\n    attr temp = 300.0 [K]\n  }\n  calc r1(temp: K) -> m/s (rate_of: Boiler::temp) { // here\n    1.0 [m/s]\n  }\n}",
+            "bad_rate_unit",
+        ),
+        (
+            "pkg P {\n  item Go {}\n  part Lamp { exhibit Mode }\n  state Mode on Lamp {\n    initial Off\n    mode Off\n    mode On entry: Ghost // here\n    on Go from Off -> On\n  }\n}",
+            "unknown_action",
+        ),
+        (
+            "pkg P {\n  part Lamp { exhibit Mode }\n  state Mode on Lamp {\n    initial Off\n    mode Off\n    mode On\n    after missingTime from Off -> On // here\n  }\n}",
+            "unknown_after_duration",
+        ),
+        (
+            "pkg P {\n  port Sig { out v: Real }\n  part A { port p: Sig }\n  part B { port p: Sig }\n  part Sys {\n    part a : A\n    part b : B\n    connect a.p -> b.p // here\n  }\n}",
+            "bad_port_polarity",
+        ),
+        (
+            "pkg P {\n  port P1 { out v: Real }\n  port P2 { in w: Real }\n  part A { port p: P1 }\n  part B { port p: P2 }\n  part Sys {\n    part a : A\n    part b : B\n    connect a.p -> b.p // here\n  }\n}",
+            "bad_port_mismatch",
+        ),
+    ];
+    for (src, code) in cases {
+        at_marked_line(src, code);
+        let found = problems(src, false);
+        let d = found.iter().find(|d| d.code == code).unwrap();
+        assert!(!d.fix.trim().is_empty(), "empty fix for {code}: {d:#?}");
+        assert!(!d.element.contains("<micro>"), "{d:#?}");
+        assert!(!d.problem.contains("micro.sysml"), "{d:#?}");
+    }
+}
+
+#[test]
+fn lint_and_freeze_diagnostics_report_exact_lines_and_fixes() {
+    let lint_src = "pkg P {\n  item Go {}\n  part Lamp { exhibit Mode }\n  state Mode on Lamp {\n    initial Off\n    mode Off\n    mode On\n    mode Orphan // here\n    on Go from Off -> On\n  }\n}";
+    let marked = lint_src
+        .lines()
+        .position(|l| l.ends_with("// here"))
+        .unwrap()
+        + 1;
+    let found = problems(lint_src, false);
+    let warn = found
+        .iter()
+        .find(|d| d.code == "lint")
+        .unwrap_or_else(|| panic!("expected a lint warning in {found:#?}"));
+    assert_eq!(
+        warn.line,
+        Some(marked),
+        "expected exact line for lint warning: {warn:#?}"
+    );
+    assert!(!warn.fix.trim().is_empty(), "{warn:#?}");
+    assert!(
+        !warn.fix.contains("#[sysml::transition"),
+        "lint fix leaked Rust macro syntax into .msysml: {warn:#?}"
+    );
+    assert!(!warn.element.contains("<micro>"), "{warn:#?}");
+    assert!(!warn.problem.contains("micro.sysml"), "{warn:#?}");
+
+    let mut session = MicroSession::new();
+    let base = "pkg Safe {\n  part A { attr m = 1.0 [kg] }\n}\n";
+    assert!(session.apply_patch(base, false).ok);
+    session.freeze_package("Safe");
+    let patch = "\n\npkg Safe {\n  part A { attr m = 2.0 [kg] }\n}\n";
+    let rep = session.apply_patch(patch, false);
+    assert!(!rep.ok);
+    let frozen = rep
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "frozen_package")
+        .unwrap_or_else(|| panic!("no frozen_package in {:#?}", rep.diagnostics));
+    assert_eq!(frozen.line, Some(3), "{frozen:#?}");
+    assert!(!frozen.fix.trim().is_empty(), "{frozen:#?}");
+    assert!(!frozen.element.contains("<micro>"), "{frozen:#?}");
+    assert!(!frozen.problem.contains("micro.sysml"), "{frozen:#?}");
+}

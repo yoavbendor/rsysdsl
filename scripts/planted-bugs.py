@@ -71,6 +71,12 @@ CORE = {
     "crates/sysml-emit/src/behavior.rs": EMIT,
     "crates/sysml-emit/src/metadata.rs": EMIT,
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
+    "crates/sysml-analyze/src/ir_behavior.rs": ("sysml-micro", ["shared_planted_errors"]),
+    "crates/sysml-analyze/src/freeze.rs": ("sysml-micro", ["shared_planted_errors"]),
+    "crates/sysml-micro/src/wasm_jit.rs": (
+        "sysml-micro",
+        ["simulation_truth", "hybrid_rust_msysml", "wasm_execution"],
+    ),
 }
 
 

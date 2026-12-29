@@ -99,3 +99,42 @@ package ThermalLawTest {
         "expected {exact:.4} K at t=20s, got {temp:.4} K"
     );
 }
+
+#[test]
+fn child_part_attribute_rate_of_law_compiles_and_integrates() {
+    let sysml = r#"
+package ChildLawTest {
+    private import ScalarValues::*;
+    private import SI::*;
+    part def Heater {
+        attribute power : Real = 100.0 [W];
+    }
+    part def Loop {
+        part heater : Heater;
+        attribute temp : Real = 300.0 [K];
+        attribute capacity : Real = 200.0 [J/K];
+    }
+    calc def loopHeatRate {
+        @LawMetadata::RateOf { feature = "Loop::temp"; }
+        in l : Loop;
+        return result : Real = l.heater.power / l.capacity;
+    }
+}
+"#;
+    let lifted = sysml_lift::lift_sysml_units(&[("child_law.sysml".into(), sysml.into())]);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    let compiled = sysml_micro::compile_ir_to_wasm(&lifted.model);
+    assert!(
+        compiled.layout.problems.is_empty(),
+        "unexpected not_simulated: {:?}",
+        compiled.layout.problems
+    );
+    validate_wasm_bytes(&compiled.bytes).expect("valid wasm");
+    let mut vm = WasmRunner::new(&compiled.bytes, 5_000_000).expect("load wasm");
+    vm.call_void("init_defaults").unwrap();
+    for _ in 0..10 {
+        vm.call_f64_void("rk4_step", 0.5).unwrap();
+    }
+    let temp = vm.read_f64(compiled.layout.attrs["Loop::temp"]).unwrap();
+    assert!((temp - 302.5).abs() < 1e-6, "expected 302.5 K, got {temp}");
+}

@@ -396,3 +396,311 @@ package TwinViewPkg {
     assert!(mb[0].non_safe_sink_states.is_empty());
     assert!(sb[0].non_safe_sink_states.is_empty());
 }
+
+#[test]
+fn cli_diagnostics_report_accurate_locations_and_fixes_for_msysml_and_rust() {
+    let dir = tempfile::tempdir().unwrap();
+    let msysml_src = "\
+pkg DiagPkg {
+  item Start {}
+  part Pump { exhibit PumpMode }
+  state PumpMode on Pump {
+    initial Idle
+    mode Idle
+    mode Running
+    mode Orphan
+    on Start from Idle -> Running
+  }
+}
+";
+    let mp = dir.path().join("diag.msysml");
+    std::fs::write(&mp, msysml_src).unwrap();
+    let out = Command::new(bin_path())
+        .args(["check", mp.to_str().unwrap(), "--no-stdlib"])
+        .output()
+        .expect("run rsysdsl check on msysml");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let fsm = json["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "FSM-UNREACHABLE")
+        .unwrap_or_else(|| panic!("expected FSM-UNREACHABLE in {json:#}"));
+    assert_eq!(fsm["file"], mp.to_str().unwrap());
+    assert_eq!(fsm["line"], 8, "expected line 8 for `mode Orphan`: {fsm:#}");
+    let fix = fsm["fix"].as_str().unwrap_or("");
+    assert!(
+        fix.contains("add a transition") && !fix.contains("#[sysml::transition]"),
+        "expected .msysml-native fix, got: {fix}"
+    );
+
+    // Rust crate check: verify file:line resolution on an unreachable state and missing rationale.
+    let rust_dir = dir.path().join("rust_diag");
+    std::fs::create_dir_all(rust_dir.join("src")).unwrap();
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dsl_path = repo_root.join("crates/sysml-dsl");
+    let emit_path = repo_root.join("crates/sysml-emit");
+    std::fs::write(
+        rust_dir.join("Cargo.toml"),
+        format!(
+            "[workspace]\n[package]\nname = \"rust-diag\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\nsysml-dsl = {{ path = {:?} }}\nsysml-emit = {{ path = {:?} }}\n",
+            dsl_path, emit_path
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(rust_dir.join("src/bin")).unwrap();
+    std::fs::write(
+        rust_dir.join("src/lib.rs"),
+        r#"use sysml_dsl::prelude::*;
+
+#[sysml::package(name = "RustDiagPkg")]
+#[sysml::import("ScalarValues::*")]
+#[sysml::import("SI::*")]
+pub mod rust_diag_pkg {
+    use super::*;
+
+    #[sysml::item]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Go {}
+
+    #[sysml::part]
+    #[sysml::exhibit(name = "mode", state = LampMode)]
+    #[derive(Debug, Clone, Copy)]
+    pub struct Lamp {}
+
+    #[sysml::state(subject = Lamp)]
+    pub enum LampMode {
+        #[sysml::initial]
+        #[sysml::transition(on = Go, to = On)]
+        Off,
+        On,
+        Orphan,
+    }
+}
+
+pub fn build_model() -> Model {
+    Model::new(vec![rust_diag_pkg::sysml_package()])
+}
+
+sysml_emit::sysml_checks!(build_model);
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        rust_dir.join("src/bin/emit.rs"),
+        "fn main() -> std::process::ExitCode {\n    rust_diag::emit_sysml()\n}\n",
+    )
+    .unwrap();
+    let src_text = std::fs::read_to_string(rust_dir.join("src/lib.rs")).unwrap();
+    let orphan_line = src_text
+        .lines()
+        .position(|l| l.trim() == "Orphan,")
+        .unwrap() as u64
+        + 1;
+
+    // Default run hits `lint` (`unreachable_state`) with exact `src/lib.rs:<orphan_line>`.
+    let rout = Command::new(bin_path())
+        .args(["check", rust_dir.to_str().unwrap()])
+        .output()
+        .expect("run rsysdsl check on rust crate");
+    let rjson: serde_json::Value = serde_json::from_slice(&rout.stdout).unwrap();
+    let rdiags = rjson["diagnostics"].as_array().expect("diagnostics array");
+    let rlint = rdiags
+        .iter()
+        .find(|d| {
+            d["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("[unreachable_state]")
+        })
+        .unwrap_or_else(|| panic!("expected unreachable_state lint in {rjson:#}"));
+    assert!(
+        rlint["file"].as_str().unwrap_or("").ends_with("src/lib.rs"),
+        "unexpected file: {rlint:#}"
+    );
+    assert_eq!(rlint["line"].as_u64(), Some(orphan_line), "{rlint:#}");
+    assert!(
+        rlint["fix"]
+            .as_str()
+            .unwrap_or("")
+            .contains("#[sysml::transition"),
+        "expected Rust-native fix, got: {rlint:#}"
+    );
+
+    // `--no-lint` hits BFS `FSM-UNREACHABLE` with exact `src/lib.rs:<orphan_line>`.
+    let bout = Command::new(bin_path())
+        .args(["check", rust_dir.to_str().unwrap(), "--no-lint"])
+        .output()
+        .expect("run rsysdsl check --no-lint on rust crate");
+    let bjson: serde_json::Value = serde_json::from_slice(&bout.stdout).unwrap();
+    let bdiags = bjson["diagnostics"].as_array().expect("diagnostics array");
+    let rfsm = bdiags
+        .iter()
+        .find(|d| d["code"] == "FSM-UNREACHABLE")
+        .unwrap_or_else(|| panic!("expected FSM-UNREACHABLE in {bjson:#}"));
+    assert!(
+        rfsm["file"].as_str().unwrap_or("").ends_with("src/lib.rs"),
+        "unexpected file: {rfsm:#}"
+    );
+    assert_eq!(rfsm["line"].as_u64(), Some(orphan_line), "{rfsm:#}");
+    assert!(
+        !rfsm["fix"].as_str().unwrap_or("").trim().is_empty(),
+        "{rfsm:#}"
+    );
+}
+
+#[test]
+fn cli_run_rejects_tbd_in_requirement_and_accepts_snake_and_camel_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("tbd_req.msysml");
+    std::fs::write(
+        &model,
+        r#"
+pkg TbdPkg {
+  item CmdStart { attr flow_ratio = 1.0 [1] }
+  part Tank {
+    attr temp_k = 300.0 [K]
+    attr max_limit = TBD("pending thermal limit") [K]
+    exhibit Mode
+  }
+  state Mode on Tank {
+    initial Idle
+    mode Idle
+    mode Active
+    on CmdStart from Idle -> Active when event.flow_ratio > 0.2
+  }
+  req LimitCheck "LIM-001" @rationale("TBD test") {
+    attr actual = 0.0 [K]
+    attr limit = 0.0 [K]
+    require actual <= limit
+  }
+  part Sys {
+    part tank : Tank
+    satisfy LimitCheck id: "LIM-001" by tank (bind actual = tank.temp_k, bind limit = tank.max_limit)
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Without --set, TBD-fed requirement must fail loudly.
+    let out = Command::new(bin_path())
+        .args([
+            "run",
+            model.to_str().unwrap(),
+            "--steps",
+            "5",
+            "--dt",
+            "0.1",
+            "--no-stdlib",
+        ])
+        .output()
+        .expect("run rsysdsl run with TBD");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["requirements"]["LimitCheck"], false);
+    assert!(json["tbd_required"]["LimitCheck"].is_array(), "{json:#}");
+    assert!(json["tbd_fix"].is_string(), "{json:#}");
+
+    // 2. Overriding with camelCase (`maxLimit`) and snake_case event payload succeeds.
+    let out_ok = Command::new(bin_path())
+        .args([
+            "run",
+            model.to_str().unwrap(),
+            "--steps",
+            "5",
+            "--dt",
+            "0.1",
+            "--set",
+            "Tank::maxLimit=350",
+            "--event",
+            "0.1:cmd_start(flowRatio=0.8)",
+            "--no-stdlib",
+        ])
+        .output()
+        .expect("run rsysdsl run with camelCase override");
+    assert_eq!(
+        out_ok.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_ok.stdout),
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
+    let json_ok: serde_json::Value = serde_json::from_slice(&out_ok.stdout).unwrap();
+    assert_eq!(json_ok["ok"], true);
+    assert!(json_ok.get("tbd_required").is_none(), "{json_ok:#}");
+    assert_eq!(json_ok["requirements"]["LimitCheck"], true);
+
+    // 3. Unknown --set and --event suggest the closest match.
+    let bad_set = Command::new(bin_path())
+        .args([
+            "run",
+            model.to_str().unwrap(),
+            "--steps",
+            "1",
+            "--set",
+            "max_lim=350",
+            "--no-stdlib",
+        ])
+        .output()
+        .expect("run rsysdsl run with bad --set");
+    assert_ne!(bad_set.status.code(), Some(0));
+    let bad_set_msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&bad_set.stdout),
+        String::from_utf8_lossy(&bad_set.stderr)
+    );
+    assert!(bad_set_msg.contains("did you mean"), "got: {bad_set_msg}");
+
+    let bad_ev = Command::new(bin_path())
+        .args([
+            "run",
+            model.to_str().unwrap(),
+            "--steps",
+            "2",
+            "--dt",
+            "0.1",
+            "--event",
+            "0.1:CmdStrt",
+            "--no-stdlib",
+        ])
+        .output()
+        .expect("run rsysdsl run with bad --event");
+    assert_ne!(bad_ev.status.code(), Some(0));
+    let bad_ev_msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&bad_ev.stdout),
+        String::from_utf8_lossy(&bad_ev.stderr)
+    );
+    // "CmdStrt" has no exact normalized match; test substring hint with "Start".
+    let bad_ev2 = Command::new(bin_path())
+        .args([
+            "run",
+            model.to_str().unwrap(),
+            "--steps",
+            "2",
+            "--dt",
+            "0.1",
+            "--event",
+            "0.1:Start",
+            "--no-stdlib",
+        ])
+        .output()
+        .expect("run rsysdsl run with substring --event");
+    let bad_ev2_msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&bad_ev2.stdout),
+        String::from_utf8_lossy(&bad_ev2.stderr)
+    );
+    assert!(
+        bad_ev2_msg.contains("did you mean `CmdStart`"),
+        "got: {bad_ev2_msg} (bad_ev was: {bad_ev_msg})"
+    );
+}

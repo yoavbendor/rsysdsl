@@ -33,8 +33,22 @@ impl SourceMap {
         }
     }
 
+    /// The line where `pkg <name>` (including `upsert pkg` / `in pkg`) begins.
+    pub fn pkg_line(&self, name: &str) -> Option<usize> {
+        self.tokens
+            .windows(2)
+            .find_map(|w| match (&w[0].kind, &w[1].kind) {
+                (Tok::Ident(kw), Tok::Ident(n)) if kw == "pkg" && n == name => Some(w[0].line),
+                _ => None,
+            })
+    }
+
     fn line_of(&self, element: &str, problem: &str) -> Option<usize> {
-        let path: Vec<&str> = element.split("::").collect();
+        let path: Vec<&str> = element
+            .split("::")
+            .flat_map(|seg| seg.split('.'))
+            .filter(|seg| !seg.is_empty())
+            .collect();
         let (span, used) = (1..=path.len())
             .rev()
             .find_map(|n| Some((self.definition(&path[..n].join("::"))?, n)))?;

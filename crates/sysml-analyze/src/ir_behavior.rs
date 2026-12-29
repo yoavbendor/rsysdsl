@@ -379,7 +379,7 @@ fn check_connection_ports(
             "bad_port_mismatch",
             elem,
             from_p,
-            format!("incompatible port types `{lt}` and `{rt}`"),
+            format!("incompatible port types on `{from_p} -> {to_p}`: `{lt}` and `{rt}`"),
             "connect matching port types (one plain `MyPort`, one `~MyPort`), or mark `@tbd(\"reason\")`".into(),
         ));
         return;
@@ -391,7 +391,7 @@ fn check_connection_ports(
             "bad_port_polarity",
             elem,
             from_p,
-            format!("port polarity mismatch: both ends are {tilde}`{lt}`"),
+            format!("port polarity mismatch on `{from_p} -> {to_p}`: both ends are {tilde}`{lt}`"),
             "make the receiving port conjugated (`~MyPort`), swap `from`/`to`, or mark the port `symmetric`".into(),
         ));
     }
