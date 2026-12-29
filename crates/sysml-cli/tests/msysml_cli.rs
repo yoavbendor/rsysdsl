@@ -434,22 +434,16 @@ pkg DiagPkg {
         "expected .msysml-native fix, got: {fix}"
     );
 
-    // Rust crate check: verify file:line resolution on an unreachable state and missing rationale.
+    // Rust crate check: use a fake `CARGO` script (like `check_line_cli.rs`) so CI does not
+    // invoke `rustup` or re-compile crates concurrently, while still exercising lift -> audit ->
+    // lint -> BFS -> `locate::attach_rust_locations`.
     let rust_dir = dir.path().join("rust_diag");
-    std::fs::create_dir_all(rust_dir.join("src")).unwrap();
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dsl_path = repo_root.join("crates/sysml-dsl");
-    let emit_path = repo_root.join("crates/sysml-emit");
+    std::fs::create_dir_all(rust_dir.join("src/bin")).unwrap();
     std::fs::write(
         rust_dir.join("Cargo.toml"),
-        format!(
-            "[workspace]\n[package]\nname = \"rust-diag\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
-             [dependencies]\nsysml-dsl = {{ path = {:?} }}\nsysml-emit = {{ path = {:?} }}\n",
-            dsl_path, emit_path
-        ),
+        "[package]\nname = \"rust-diag\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
-    std::fs::create_dir_all(rust_dir.join("src/bin")).unwrap();
     std::fs::write(
         rust_dir.join("src/lib.rs"),
         r#"use sysml_dsl::prelude::*;
@@ -492,6 +486,41 @@ sysml_emit::sysml_checks!(build_model);
         "fn main() -> std::process::ExitCode {\n    rust_diag::emit_sysml()\n}\n",
     )
     .unwrap();
+    std::fs::write(
+        rust_dir.join("rust_diag.sysml"),
+        "package RustDiagPkg {\n\
+           private import ScalarValues::*;\n\
+           private import SI::*;\n\
+           item def Go {}\n\
+           state def LampMode {\n\
+             ref part target : Lamp;\n\
+             entry; then off;\n\
+             state off {}\n\
+             state on {}\n\
+             state orphan {}\n\
+             transition first off accept Go then on;\n\
+           }\n\
+           part def Lamp { exhibit state mode : LampMode; }\n\
+         }\n",
+    )
+    .unwrap();
+    let here = rust_dir.display();
+    let fake_cargo = rust_dir.join("cargo");
+    std::fs::write(
+        &fake_cargo,
+        format!(
+            "#!/bin/sh\n\
+             [ \"$1\" = check ] && exit 0\n\
+             case \"$*\" in *--allowed*) exit 0;; esac\n\
+             while [ \"$1\" != -o ]; do shift; done\n\
+             cp {here}/rust_diag.sysml \"$2\"\n"
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let src_text = std::fs::read_to_string(rust_dir.join("src/lib.rs")).unwrap();
     let orphan_line = src_text
         .lines()
@@ -502,6 +531,7 @@ sysml_emit::sysml_checks!(build_model);
     // Default run hits `lint` (`unreachable_state`) with exact `src/lib.rs:<orphan_line>`.
     let rout = Command::new(bin_path())
         .args(["check", rust_dir.to_str().unwrap()])
+        .env("CARGO", &fake_cargo)
         .output()
         .expect("run rsysdsl check on rust crate");
     let rjson: serde_json::Value = serde_json::from_slice(&rout.stdout).unwrap();
@@ -531,6 +561,7 @@ sysml_emit::sysml_checks!(build_model);
     // `--no-lint` hits BFS `FSM-UNREACHABLE` with exact `src/lib.rs:<orphan_line>`.
     let bout = Command::new(bin_path())
         .args(["check", rust_dir.to_str().unwrap(), "--no-lint"])
+        .env("CARGO", &fake_cargo)
         .output()
         .expect("run rsysdsl check --no-lint on rust crate");
     let bjson: serde_json::Value = serde_json::from_slice(&bout.stdout).unwrap();
