@@ -335,7 +335,10 @@ impl<'m, 'a> Objects<'m, 'a> {
         let mut open = BTreeSet::new();
         let out = self.total_below(object, role, &mut open)?;
         match out.is_empty() {
-            true => Err(format!("no part has a value with the role {role:?}")),
+            true => Err(format!(
+                "no part has a value with the role {role:?}: mark them, `@role({name})` or in Rust `budget = \"{name}\"`",
+                name = role.as_str()
+            )),
             false => Ok(out),
         }
     }

@@ -389,6 +389,7 @@ impl<'m, 'a> Compiler<'m, 'a> {
             req_missing: self.readable_req_missing(scoped, reqs.missing),
             not_linked: reqs.not_linked,
             checked_elsewhere: reqs.checked_elsewhere,
+            by_place: by_place(objects, scoped),
             ..WasmLayout::default()
         };
         debug_assert!(self.memory >= Slot::offset(objects.slots.len()));
@@ -419,10 +420,6 @@ impl<'m, 'a> Compiler<'m, 'a> {
                 &mut out.attrs
             };
             of_kind.insert(key, Slot::offset(slot));
-        }
-        for (place, slot) in objects.only_ones() {
-            let key = scoped.readable(&objects.slots[slot].key);
-            out.by_place.insert(scoped.readable(&place), key);
         }
         for m in &self.machines {
             out.states.insert(m.name.clone(), m.mode_at);
@@ -555,6 +552,14 @@ fn changed_by_behavior(gen: &Gen<'_, '_>) -> BTreeSet<usize> {
         }
     }
     out
+}
+
+/// [`WasmLayout::by_place`].
+fn by_place(objects: &Objects<'_, '_>, scoped: &Scoped<'_>) -> BTreeMap<String, String> {
+    let key = |slot: usize| scoped.readable(&objects.slots[slot].key);
+    let all = objects.only_ones().into_iter();
+    all.map(|(place, slot)| (scoped.readable(&place), key(slot)))
+        .collect()
 }
 
 fn events_of(idx: &SymIndex<'_>) -> BTreeMap<String, i32> {
