@@ -25,14 +25,11 @@ fn usage() -> &'static str {
   asysdsl emit-sysml <file.msysml> [-o <out.sysml>] [--no-stdlib]
   asysdsl view <file.msysml> -o <out.html> [--title <t>] [--no-stdlib]
   asysdsl paint <file.msysml> -o <out.html> [--css <style.css>] [--title <t>] [--no-stdlib]
-  asysdsl net-check <file.net|file.json>
-  asysdsl net-sim <file.net|file.json> [--out <run.jsonl>]
   asysdsl net-run <file.net|file.json> [--ticks <N>] [--burst <idx>] [--fuel <F>]
-  asysdsl net-query <run.jsonl> <glob> [--at <time>]
   asysdsl net-emit-wasm <file.net|file.json> -o <out.wasm> [--layout <out.json>]
   asysdsl net-emit-sysml <file.net|file.json> [-o <out.sysml>]
-  asysdsl net-view <file.net|file.json> -o <out.html>
-  asysdsl net-paint <file.net|file.json> -o <out.html> [--css <style.css>] [--title <t>]"
+  asysdsl net-paint <file.net|file.json> -o <out.html> [--css <style.css>] [--title <t>]
+  (use `rsysdsl net-check|net-sim|net-query|net-view` for full network simulation, pcapng & replay)"
 }
 
 fn flag_val(args: &[String], short: &str, long: &str) -> Option<String> {
@@ -309,13 +306,9 @@ fn main() -> ExitCode {
         "emit-sysml" => cmd_emit_sysml(&args[1..]),
         "view" => cmd_view(&args[1..]),
         "paint" => paint_cmd::cmd_paint(&args[1..]),
-        "net-check" => net_cmd::cmd_net_check(&args[1..]),
-        "net-sim" => net_cmd::cmd_net_sim(&args[1..]),
         "net-run" => run_cmd::cmd_net_run(&args[1..]),
-        "net-query" => net_cmd::cmd_net_query(&args[1..]),
         "net-emit-wasm" => net_cmd::cmd_net_emit_wasm(&args[1..]),
         "net-emit-sysml" => net_cmd::cmd_net_emit_sysml(&args[1..]),
-        "net-view" => net_cmd::cmd_net_view(&args[1..]),
         "net-paint" => paint_cmd::cmd_net_paint(&args[1..]),
         "-h" | "--help" | "help" => {
             println!("{}", usage());

@@ -272,10 +272,6 @@ impl GptpDomainSpec {
     pub fn sync_interval_s(&self) -> f64 {
         2.0_f64.powi(self.log_sync_interval)
     }
-
-    pub fn pdelay_interval_s(&self) -> f64 {
-        2.0_f64.powi(self.log_pdelay_req_interval)
-    }
 }
 
 impl Default for GptpDomainSpec {
@@ -572,10 +568,6 @@ impl NodeSpec {
         }
     }
 
-    pub fn ready_at_s(&self) -> f64 {
-        self.power_on_s + self.boot_time_s
-    }
-
     pub fn port(&self, name: &str) -> Option<(usize, &PortSpec)> {
         self.ports.iter().enumerate().find(|(_, p)| p.name == name)
     }
@@ -608,23 +600,6 @@ pub struct LinkSpec {
     pub link_up_time_s: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Allow>,
-}
-
-impl LinkSpec {
-    pub fn is_up_at(&self, t_s: f64) -> bool {
-        if t_s < self.connected_at_s + self.link_up_time_s {
-            return false;
-        }
-        if let Some(disc) = self.disconnected_at_s {
-            if t_s >= disc {
-                match self.reconnected_at_s {
-                    Some(rec) => return t_s >= rec + self.link_up_time_s,
-                    None => return false,
-                }
-            }
-        }
-        true
-    }
 }
 
 fn default_link_delay() -> f64 {
@@ -853,14 +828,6 @@ impl NetSpec {
             services: Vec::new(),
             requirements: Vec::new(),
             metadata: BTreeMap::new(),
-        }
-    }
-
-    pub fn active_domains(&self) -> Vec<&GptpDomainSpec> {
-        if self.gptp_domains.is_empty() {
-            vec![&self.gptp]
-        } else {
-            self.gptp_domains.iter().collect()
         }
     }
 
