@@ -10,6 +10,8 @@ pub struct WasmRunner {
     store: Store<()>,
     instance: Instance,
     initial_fuel: u64,
+    /// What was used before the last [`Self::refuel`].
+    used: u64,
 }
 
 impl WasmRunner {
@@ -32,6 +34,7 @@ impl WasmRunner {
             store,
             instance,
             initial_fuel: fuel,
+            used: 0,
         })
     }
 
@@ -42,7 +45,13 @@ impl WasmRunner {
 
     /// Total fuel consumed since instantiation.
     pub fn fuel_consumed(&self) -> u64 {
-        self.initial_fuel.saturating_sub(self.fuel_remaining())
+        self.used + self.initial_fuel.saturating_sub(self.fuel_remaining())
+    }
+
+    /// The whole budget again, for the next step of a long run.
+    pub fn refuel(&mut self) -> Result<(), String> {
+        self.used = self.fuel_consumed();
+        (self.store.set_fuel(self.initial_fuel)).map_err(|e| format!("wasmi set_fuel error: {e}"))
     }
 
     /// Check whether an exported function exists.

@@ -57,7 +57,8 @@ pub(crate) struct RunArgs {
     #[arg(long = "event", value_name = "TIME:EVENT")]
     events: Vec<String>,
 
-    /// Deterministic `wasmi` instruction fuel limit.
+    /// The most instructions (`wasmi` fuel) that one step may take: a step that never ends is stopped.
+    /// The length of the run has no limit.
     #[arg(long, default_value_t = 50_000_000)]
     fuel: u64,
 
@@ -347,6 +348,7 @@ fn step_loop(
             limits.sample(vm, now)?;
         }
         if step < cfg.steps {
+            vm.refuel()?;
             vm.call_f64_void("rk4_step", cfg.dt)?;
             record_mode_changes(vm, layout, now + cfg.dt, modes, history)?;
             limits.sample(vm, now + cfg.dt)?;

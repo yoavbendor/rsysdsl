@@ -112,9 +112,12 @@ fn a_goal_may_be_reached_later() {
     assert!(!run_text(&goal, &press("30")).0, "reached, then lost");
 }
 
-/// A run ends when its fuel does, and says so.
+/// The fuel is there to end a step that never does, not a run that is long.
 #[test]
-fn a_run_without_enough_fuel_fails() {
+fn a_step_without_enough_fuel_fails_and_a_long_run_does_not() {
+    let (is_ok, result, errors) = run_lamp(&["--steps", "5000", "--fuel", "20000"]);
+    assert!(is_ok, "{errors}");
+    assert!(result["fuel_consumed"].as_u64().unwrap() > 20000);
     let (is_ok, _, errors) = run_lamp(&["--steps", "50", "--fuel", "10"]);
     assert!(!is_ok && errors.contains("fuel"), "{errors}");
 }
