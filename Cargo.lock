@@ -413,6 +413,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "msysml-playground"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysml-ir",
+ "sysml-micro",
+ "sysml-paint",
+ "sysml-sim",
+ "sysml-view",
+]
+
+[[package]]
 name = "network-live"
 version = "0.1.0"
 dependencies = [
@@ -933,7 +946,9 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sysml-analyze",
  "sysml-ir",
+ "sysml-lift",
  "sysml-micro",
  "tempfile",
 ]

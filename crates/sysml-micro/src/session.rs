@@ -4,7 +4,32 @@
 //! (and optional strict OMG `sysml.library` audit), and rolls back automatically on any error.
 
 use std::collections::BTreeSet;
-use std::time::Instant;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Clock(std::time::Instant);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Clock {
+    fn now() -> Self {
+        Self(std::time::Instant::now())
+    }
+    fn elapsed_us(&self) -> u64 {
+        self.0.elapsed().as_micros() as u64
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct Clock;
+
+#[cfg(target_arch = "wasm32")]
+impl Clock {
+    fn now() -> Self {
+        Self
+    }
+    fn elapsed_us(&self) -> u64 {
+        0
+    }
+}
 
 use sysml_analyze::lint_model;
 use sysml_analyze::model_checks::{audit_problems, gap_problems, lint_problems, product_problems};
@@ -48,22 +73,22 @@ impl MicroSession {
     /// Apply a full `.msysml` declaration or incremental patch transactionally.
     /// Rolls back cleanly if any error diagnostic is reported or if a frozen package is targeted.
     pub fn apply_patch(&mut self, source: &str, audit_stdlib: bool) -> MicroReport {
-        let t0 = Instant::now();
+        let t0 = Clock::now();
         let script = match parse_script(source) {
             Ok(s) => s,
             Err(diags) => {
                 let mut timings = MicroTimings::default();
-                timings.parse_us = t0.elapsed().as_micros() as u64;
+                timings.parse_us = t0.elapsed_us();
                 timings.total_us = timings.parse_us;
                 return MicroReport::from_diagnostics(diags, timings, false, 0, true);
             }
         };
-        let parse_us = t0.elapsed().as_micros() as u64;
+        let parse_us = t0.elapsed_us();
         let frozen_hits = self.check_frozen_targets(&script);
         if !frozen_hits.is_empty() {
             let timings = MicroTimings {
                 parse_us,
-                total_us: t0.elapsed().as_micros() as u64,
+                total_us: t0.elapsed_us(),
                 ..Default::default()
             };
             return MicroReport::from_diagnostics(frozen_hits, timings, false, 0, true);
@@ -83,7 +108,11 @@ impl MicroSession {
                     format!("package `{}` is frozen and cannot be modified", p.name),
                     "put design changes in an unlocked package instead of editing frozen requirements or physics",
                 );
-                d.line = script.source.pkg_line(&p.name);
+                if let Some((line, cs, ce)) = script.source.pkg_span(&p.name) {
+                    d.line = Some(line);
+                    d.col_start = Some(cs);
+                    d.col_end = Some(ce);
+                }
                 d
             })
             .collect()
@@ -94,26 +123,26 @@ impl MicroSession {
         script: &crate::ast::MicroScript,
         audit_stdlib: bool,
         parse_us: u64,
-        t0: Instant,
+        t0: Clock,
     ) -> MicroReport {
-        let t1 = Instant::now();
+        let t1 = Clock::now();
         let mut next = self.program.clone();
         let mut diags = check_names(script);
         diags.extend(next.apply_script(script));
         let model = next.build_model();
-        let lower_us = t1.elapsed().as_micros() as u64;
+        let lower_us = t1.elapsed_us();
 
-        let t2 = Instant::now();
+        let t2 = Clock::now();
         diags.extend(check_program(&model, &next.meta));
-        let check_us = t2.elapsed().as_micros() as u64;
+        let check_us = t2.elapsed_us();
         if !diags.iter().any(|d| d.severity == Severity::Error) {
             diags.extend(simulation_problems(&model, &next));
         }
 
-        let t3 = Instant::now();
+        let t3 = Clock::now();
         let spelled = in_sysml(model.clone());
         run_lint_and_gaps(&spelled, &mut diags);
-        let lint_us = t3.elapsed().as_micros() as u64;
+        let lint_us = t3.elapsed_us();
         let has_static_errors = diags.iter().any(|d| d.severity == Severity::Error);
         let (stdlib_audit_us, product_count) = if audit_stdlib && !has_static_errors {
             run_stdlib_audit(&spelled, &mut diags)
@@ -139,7 +168,7 @@ impl MicroSession {
             check_us,
             lint_us,
             stdlib_audit_us,
-            total_us: t0.elapsed().as_micros() as u64,
+            total_us: t0.elapsed_us(),
         };
         let audited = audit_stdlib && !has_static_errors;
         MicroReport::from_diagnostics(diags, timings, audited, product_count, has_errors)
@@ -203,7 +232,7 @@ fn run_lint_and_gaps(model: &Model, diags: &mut Vec<MicroDiagnostic>) {
 }
 
 fn run_stdlib_audit(model: &Model, diags: &mut Vec<MicroDiagnostic>) -> (u64, usize) {
-    let t4 = Instant::now();
+    let t4 = Clock::now();
     for p in audit_problems(FILE, model, &[]) {
         diags.push(MicroDiagnostic::error("audit", FILE, p.what, p.fix));
     }
@@ -214,5 +243,5 @@ fn run_stdlib_audit(model: &Model, diags: &mut Vec<MicroDiagnostic>) -> (u64, us
             diags.push(MicroDiagnostic::error("product_audit", FILE, p.what, p.fix));
         }
     }
-    (t4.elapsed().as_micros() as u64, product_count)
+    (t4.elapsed_us(), product_count)
 }

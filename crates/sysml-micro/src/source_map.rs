@@ -25,25 +25,35 @@ const DECLARES: [&str; 10] = [
 ];
 
 impl SourceMap {
-    /// Gives `diag` its line, if the script has what it is about. What an earlier script of the
-    /// session declared has none.
+    /// Gives `diag` its line and character column span, if the script has what it is about.
     pub fn locate(&self, diag: &mut MicroDiagnostic) {
         if diag.line.is_none() {
-            diag.line = self.line_of(&diag.element, &diag.problem);
+            if let Some((line, cs, ce)) = self.span_of(&diag.element, &diag.problem) {
+                diag.line = Some(line);
+                diag.col_start = Some(cs);
+                diag.col_end = Some(ce);
+            }
         }
     }
 
-    /// The line where `pkg <name>` (including `upsert pkg` / `in pkg`) begins.
-    pub fn pkg_line(&self, name: &str) -> Option<usize> {
+    /// The `(line, col_start, col_end)` span where `pkg <name>` begins.
+    pub fn pkg_span(&self, name: &str) -> Option<(usize, usize, usize)> {
         self.tokens
             .windows(2)
             .find_map(|w| match (&w[0].kind, &w[1].kind) {
-                (Tok::Ident(kw), Tok::Ident(n)) if kw == "pkg" && n == name => Some(w[0].line),
+                (Tok::Ident(kw), Tok::Ident(n)) if kw == "pkg" && n == name => {
+                    let end = if w[1].line == w[0].line {
+                        w[1].col_end
+                    } else {
+                        w[0].col_end
+                    };
+                    Some((w[0].line, w[0].col_start, end))
+                }
                 _ => None,
             })
     }
 
-    fn line_of(&self, element: &str, problem: &str) -> Option<usize> {
+    fn span_of(&self, element: &str, problem: &str) -> Option<(usize, usize, usize)> {
         let path: Vec<&str> = element
             .split("::")
             .flat_map(|seg| seg.split('.'))
@@ -58,9 +68,10 @@ impl SourceMap {
         // A whole formula tells more than a name in it.
         quoted.sort_by_key(|text| std::cmp::Reverse(text.len()));
         let mut words = inner.chain(quoted).filter(|w| *w != own_name);
-        words
-            .find_map(|w| self.find(span, w))
-            .or_else(|| Some(self.tokens.get(span.start)?.line))
+        words.find_map(|w| self.find(span, w)).or_else(|| {
+            let t = self.tokens.get(span.start)?;
+            Some((t.line, t.col_start, t.col_end))
+        })
     }
 
     /// The line of the second declaration of `name` in the definition `path` of `line`.
@@ -83,17 +94,28 @@ impl SourceMap {
         self.defs.iter().rev().find(is_it)
     }
 
-    /// The line in `span` where `text` stands: where it is declared, if it is a name.
-    fn find(&self, span: &DefSpan, text: &str) -> Option<usize> {
+    /// The `(line, col_start, col_end)` in `span` where `text` stands: declaration first.
+    fn find(&self, span: &DefSpan, text: &str) -> Option<(usize, usize, usize)> {
         let wanted: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         if !wanted.contains(|c: char| c.is_alphanumeric()) {
             return None;
         }
         let tokens = &self.tokens[span.start..span.end];
-        let declared = (1..tokens.len()).find(|&i| declares(tokens, i, &wanted));
-        let at =
-            declared.or_else(|| (0..tokens.len()).find(|&i| starts_with(&tokens[i..], &wanted)));
-        at.map(|i| tokens[i].line)
+        if let Some(i) = (1..tokens.len()).find(|&i| declares(tokens, i, &wanted)) {
+            let t = &tokens[i];
+            return Some((t.line, t.col_start, t.col_end));
+        }
+        (0..tokens.len()).find_map(|i| {
+            let end_idx = match_end(&tokens[i..], &wanted)?;
+            let first = &tokens[i];
+            let last = &tokens[i + end_idx];
+            let col_end = if last.line == first.line {
+                last.col_end
+            } else {
+                first.col_end
+            };
+            Some((first.line, first.col_start, col_end))
+        })
     }
 }
 
@@ -106,18 +128,18 @@ fn declares(tokens: &[Token], at: usize, name: &str) -> bool {
     after && matches!(&tokens[at].kind, Tok::Ident(n) if n == name)
 }
 
-/// Whether `tokens`, written without spaces, start with `text`, up to the end of a token.
-fn starts_with(tokens: &[Token], text: &str) -> bool {
+/// If `tokens`, written without spaces, start with `text`, return the index of the last matched token.
+fn match_end(tokens: &[Token], text: &str) -> Option<usize> {
     let mut rest = text;
-    for token in tokens {
+    for (idx, token) in tokens.iter().enumerate() {
         let word: String = tok_text(&token.kind).split_whitespace().collect();
         match rest.strip_prefix(word.as_str()) {
-            Some("") => return true,
+            Some("") => return Some(idx),
             Some(more) if !word.is_empty() => rest = more,
-            _ => return false,
+            _ => return None,
         }
     }
-    false
+    None
 }
 
 /// `R` of `satisfy(R)`, and any other text as it is.

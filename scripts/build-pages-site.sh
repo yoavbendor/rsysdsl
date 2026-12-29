@@ -492,6 +492,7 @@ index_html = f"""<!doctype html>
         <a class="badge ok" href="verification-dial.html">Interactive Verification Dial →</a>
         <a class="badge ok" href="simulation-ladder.html">Simulation Ladder: RK4 → BFS → ns Networks →</a>
         <a class="badge ok" href="sims/index.html">Live Simulations: every model, animated →</a>
+        <a class="badge ok" href="msysml-playground.html">Learn .msysml: live two-panel SysML v2 playground →</a>
       </div>
     </header>
     <main class="grid">
