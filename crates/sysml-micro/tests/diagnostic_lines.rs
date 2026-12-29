@@ -150,3 +150,40 @@ fn lint_and_freeze_diagnostics_report_exact_lines_and_fixes() {
     assert!(!frozen.element.contains("<micro>"), "{frozen:#?}");
     assert!(!frozen.problem.contains("micro.sysml"), "{frozen:#?}");
 }
+
+#[test]
+fn diagnostics_report_exact_column_spans() {
+    let cases = [
+        (
+            "pkg P {\n  part A {\n    attr m = 5.0\n  }\n}",
+            "missing_unit",
+            "m",
+        ),
+        (
+            "pkg P {\n  part A {}\n  part B {\n    part g : Ghost\n  }\n}",
+            "unknown_type",
+            "Ghost",
+        ),
+        (
+            "pkg P {\n  req R \"R1\" {\n    attr p = 1.0 [W]\n    attr t = 1.0 [s]\n    require p <= t\n  }\n}",
+            "mixed_units_constraint",
+            "p <= t",
+        ),
+        (
+            "pkg P {\n  port Sig { out v: Real }\n  part A { port p: Sig }\n  part B { port p: Sig }\n  part Sys {\n    part a : A\n    part b : B\n    connect a.p -> b.p\n  }\n}",
+            "bad_port_polarity",
+            "a.p -> b.p",
+        ),
+    ];
+    for (src, code, expected_slice) in cases {
+        let found = problems(src, false);
+        let d = found
+            .iter()
+            .find(|d| d.code == code)
+            .unwrap_or_else(|| panic!("no `{code}` in {found:#?}"));
+        let line_text = src.lines().nth(d.line.unwrap() - 1).unwrap();
+        let (cs, ce) = (d.col_start.unwrap(), d.col_end.unwrap());
+        let actual: String = line_text.chars().skip(cs - 1).take(ce - cs).collect();
+        assert_eq!(actual, expected_slice, "code={code} diag={d:#?}");
+    }
+}

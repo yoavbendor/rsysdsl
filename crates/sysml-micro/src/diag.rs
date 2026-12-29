@@ -14,6 +14,12 @@ pub struct MicroDiagnostic {
     /// The line in the `.msysml` text that was checked, counted from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// Start column (1-indexed character offset, inclusive) in `line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_start: Option<usize>,
+    /// End column (1-indexed character offset, exclusive) in `line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_end: Option<usize>,
 }
 
 impl MicroDiagnostic {
@@ -30,6 +36,8 @@ impl MicroDiagnostic {
             problem: problem.into(),
             fix: fix.into(),
             line: None,
+            col_start: None,
+            col_end: None,
         }
     }
 
@@ -46,6 +54,8 @@ impl MicroDiagnostic {
             problem: problem.into(),
             fix: fix.into(),
             line: None,
+            col_start: None,
+            col_end: None,
         }
     }
 }

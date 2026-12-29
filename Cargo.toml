@@ -19,6 +19,7 @@ members = [
     "crates/sysml-paint",
     "examples/networked_sensors",
     "examples/network_live",
+    "examples/msysml_playground",
     "examples/showcase",
     "examples/apollo11_model",
     "examples/apollo11_sim",

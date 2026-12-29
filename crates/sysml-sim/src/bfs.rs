@@ -14,7 +14,33 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Timer(std::time::Instant);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Timer {
+    fn now() -> Self {
+        Self(std::time::Instant::now())
+    }
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct Timer;
+
+#[cfg(target_arch = "wasm32")]
+impl Timer {
+    fn now() -> Self {
+        Self
+    }
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+}
 
 use serde::{Deserialize, Serialize};
 use sysml_ir::safety_goals::Goal;
@@ -459,7 +485,7 @@ impl<St> WorkerAcc<St> {
 
 /// Run multi-core level-synchronous explicit-state BFS on `model`.
 pub fn check_bfs<M: BfsModel>(model: &M, config: &BfsConfig) -> BfsReport {
-    let t0 = Instant::now();
+    let t0 = Timer::now();
     let threads = config.threads.max(1);
     let visited = FingerprintTable::new(config.slots);
 
@@ -781,7 +807,7 @@ type Path<St, Act> = Vec<(Option<Act>, St)>;
 /// invariant or deadlock violation with a guaranteed shortest counterexample directly
 /// from the DFS stack.
 pub fn check_dfid<M: BfsModel>(model: &M, max_depth: usize, check_deadlocks: bool) -> BfsReport {
-    let t0 = Instant::now();
+    let t0 = Timer::now();
     // Map fingerprint -> shortest depth at which it was discovered.
     let mut best_depth: HashMap<u64, usize> = HashMap::new();
     let mut generated_states: u64 = 0;

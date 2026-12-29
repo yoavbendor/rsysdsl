@@ -1,10 +1,14 @@
 //! Tokenizer for the `.msysml` Hybrid Declarative + Incremental Patch Micro-DSL.
 
-/// One token emitted by [`tokenize`] with its 1-based line number.
+/// One token emitted by [`tokenize`] with its 1-based line and character column span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Token {
     pub kind: Tok,
     pub line: usize,
+    /// 1-indexed inclusive start column in `line`.
+    pub col_start: usize,
+    /// 1-indexed exclusive end column in `line`.
+    pub col_end: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,9 +41,12 @@ pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, (usize, String)> {
     while let Some(tok) = lexer.next_token()? {
         out.push(tok);
     }
+    let col = lexer.col_at(lexer.pos);
     out.push(Token {
         kind: Tok::Eof,
         line: lexer.line,
+        col_start: col,
+        col_end: col,
     });
     Ok(out)
 }
@@ -49,6 +56,7 @@ struct Lexer<'a> {
     bytes: &'a [u8],
     pos: usize,
     line: usize,
+    line_start: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -58,24 +66,34 @@ impl<'a> Lexer<'a> {
             bytes: src.as_bytes(),
             pos: 0,
             line: 1,
+            line_start: 0,
         }
+    }
+
+    fn col_at(&self, byte_pos: usize) -> usize {
+        let start = self.line_start.min(byte_pos);
+        self.src[start..byte_pos].chars().count() + 1
     }
 
     fn peek(&self, offset: usize) -> Option<u8> {
         self.bytes.get(self.pos + offset).copied()
     }
 
-    fn skip_ws_and_comments(&mut self, out_doc: &mut Option<String>) {
+    fn skip_ws_and_comments(&mut self, out_doc: &mut Option<(String, usize, usize)>) {
         while let Some(b) = self.peek(0) {
             if b == b'\n' {
                 self.line += 1;
                 self.pos += 1;
+                self.line_start = self.pos;
             } else if b.is_ascii_whitespace() {
                 self.pos += 1;
             } else if b == b'/' && self.peek(1) == Some(b'/') {
                 if self.peek(2) == Some(b'/') {
+                    let col_start = self.col_at(self.pos);
                     self.pos += 3;
-                    *out_doc = Some(self.read_to_eol().trim().to_string());
+                    let text = self.read_to_eol().trim().to_string();
+                    let col_end = self.col_at(self.pos);
+                    *out_doc = Some((text, col_start, col_end));
                     return;
                 }
                 self.pos += 2;
@@ -103,16 +121,18 @@ impl<'a> Lexer<'a> {
     fn next_token(&mut self) -> Result<Option<Token>, (usize, String)> {
         let mut doc = None;
         self.skip_ws_and_comments(&mut doc);
-        if let Some(text) = doc {
+        if let Some((text, col_start, col_end)) = doc {
             return Ok(Some(Token {
                 kind: Tok::Doc(text),
                 line: self.line,
+                col_start,
+                col_end,
             }));
         }
         let Some(b) = self.peek(0) else {
             return Ok(None);
         };
-        let line = self.line;
+        let (line, col_start) = (self.line, self.col_at(self.pos));
         let kind = match b {
             b'"' => Tok::Str(self.read_string()?),
             b'[' => Tok::Bracket(self.read_bracket()?),
@@ -135,7 +155,17 @@ impl<'a> Lexer<'a> {
                 Tok::Sym(c as char)
             }
         };
-        Ok(Some(Token { kind, line }))
+        let col_end = if self.line == line {
+            self.col_at(self.pos)
+        } else {
+            col_start + 1
+        };
+        Ok(Some(Token {
+            kind,
+            line,
+            col_start,
+            col_end,
+        }))
     }
 
     fn read_string(&mut self) -> Result<String, (usize, String)> {
@@ -149,6 +179,7 @@ impl<'a> Lexer<'a> {
                 b'\\' => out.push(self.read_escape(start_line)?),
                 b'\n' => {
                     self.line += 1;
+                    self.line_start = self.pos;
                     out.push('\n');
                 }
                 _ => {
@@ -186,6 +217,7 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
             if b == b'\n' {
                 self.line += 1;
+                self.line_start = self.pos;
             } else if b == b'"' {
                 in_str = !in_str;
             } else if !in_str && b == b'[' {

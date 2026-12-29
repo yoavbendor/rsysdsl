@@ -1,0 +1,261 @@
+//! Browser-side WebAssembly compiler for the two-panel `.msysml` learning playground.
+//!
+//! Exports a minimal C ABI (`alloc`, `dealloc`, `compile`, `output_ptr`, `output_len`) so the
+//! static GitHub Pages site runs `sysml-micro`, `sysml-sim::bfs`, `sysml-emit`, `sysml-view`, and
+//! `sysml-paint` entirely in the browser with zero server and zero CDN dependencies.
+
+use std::cell::{Cell, RefCell};
+
+use serde::Serialize;
+use sysml_micro::{MicroDiagnostic, MicroSession};
+use sysml_paint::paint_model_html;
+use sysml_sim::bfs::check_ir_state_machines;
+use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView};
+
+/// JSON payload returned by [`compile_playground`] and the WASM `compile` export.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaygroundOutput {
+    pub ok: bool,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub diagnostics: Vec<MicroDiagnostic>,
+    pub sysml_text: Option<String>,
+    pub view_html: Option<String>,
+    pub paint_html: Option<String>,
+}
+
+/// Check `.msysml` source, run BFS reachability, and emit SysML v2 text, diagram HTML, and live
+/// self-painting simulation HTML when error-free.
+pub fn compile_playground(src: &str) -> PlaygroundOutput {
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(src, false);
+    let mut diagnostics = report.diagnostics;
+    let mut error_count = report.error_count;
+    let warning_count = report.warning_count;
+
+    if report.ok {
+        let model = session.model();
+        let bfs_diags = unreachable_mode_diags(src, &model);
+        error_count += bfs_diags.len();
+        diagnostics.extend(bfs_diags);
+    }
+
+    let ok = error_count == 0;
+    let (sysml_text, view_html, paint_html) = if ok {
+        let sysml_model = session.sysml_model();
+        let text = session.emit_sysml();
+        let opts = ViewerOptions {
+            title: "SysML v2 View".into(),
+            initial_view: ViewerView::Interconnection,
+            theme: ViewerTheme::Light,
+            trace_json: None,
+        };
+        let view = render_standalone_html(&sysml_model, &opts);
+        let paint = paint_model_html(&session, "Live Paint", None).ok();
+        (Some(text), Some(view), paint)
+    } else {
+        (None, None, None)
+    };
+
+    PlaygroundOutput {
+        ok,
+        error_count,
+        warning_count,
+        diagnostics,
+        sysml_text,
+        view_html,
+        paint_html,
+    }
+}
+
+fn unreachable_mode_diags(src: &str, model: &sysml_ir::Model) -> Vec<MicroDiagnostic> {
+    let mut out = Vec::new();
+    for machine in check_ir_state_machines(model) {
+        let name = &machine.state_machine;
+        let start = machine.initial_state.as_deref().unwrap_or("<initial>");
+        for state in &machine.unreachable_states {
+            let (line, cs, ce) = find_mode_span(src, name, state)
+                .map(|(l, s, e)| (Some(l), Some(s), Some(e)))
+                .unwrap_or((None, None, None));
+            out.push(MicroDiagnostic {
+                code: "FSM-UNREACHABLE".into(),
+                severity: sysml_ir::Severity::Error,
+                element: format!("{}::{name}.{state}", machine.package),
+                problem: format!("state `{state}` is unreachable from `{start}`"),
+                fix: format!(
+                    "add a transition reaching `{state}` from `{start}` in `state {name}`, or remove `mode {state}`"
+                ),
+                line,
+                col_start: cs,
+                col_end: ce,
+            });
+        }
+    }
+    out
+}
+
+fn find_mode_span(src: &str, machine: &str, state: &str) -> Option<(usize, usize, usize)> {
+    let header = format!("state {machine}");
+    let mode_tok = format!("mode {state}");
+    let mut in_machine = false;
+    let mut fallback = None;
+    for (i, raw) in src.lines().enumerate() {
+        let code = raw.split("//").next().unwrap_or("");
+        let trimmed = code.trim();
+        let ln = i + 1;
+        if !in_machine {
+            if starts_with_word(trimmed, &header) {
+                in_machine = true;
+                let col = raw
+                    .find(&header)
+                    .map(|b| raw[..b].chars().count() + 1)
+                    .unwrap_or(1);
+                fallback = Some((ln, col, col + header.chars().count()));
+                if let Some(span) = token_span(raw, ln, &mode_tok) {
+                    return Some(span);
+                }
+            }
+            continue;
+        }
+        if let Some(span) = token_span(raw, ln, &mode_tok) {
+            return Some(span);
+        }
+        if trimmed == "}" {
+            in_machine = false;
+        }
+    }
+    fallback
+}
+
+fn token_span(raw: &str, line: usize, needle: &str) -> Option<(usize, usize, usize)> {
+    let code = raw.split("//").next().unwrap_or("");
+    let pos = code.find(needle)?;
+    let after = &code[pos + needle.len()..];
+    if after
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let cs = code[..pos].chars().count() + 1;
+    let ce = cs + needle.chars().count();
+    Some((line, cs, ce))
+}
+
+fn starts_with_word(line: &str, prefix: &str) -> bool {
+    let Some(rest) = line.strip_prefix(prefix) else {
+        return false;
+    };
+    rest.is_empty()
+        || !rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+thread_local! {
+    static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static OUT_LEN: Cell<usize> = const { Cell::new(0) };
+}
+
+#[no_mangle]
+pub extern "C" fn alloc(len: usize) -> *mut u8 {
+    let mut buf = Vec::with_capacity(len);
+    let ptr = buf.as_mut_ptr();
+    std::mem::forget(buf);
+    ptr
+}
+
+/// # Safety
+/// `ptr` must have been returned by [`alloc`] with the same `len`.
+#[no_mangle]
+pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() {
+        drop(Vec::from_raw_parts(ptr, 0, len));
+    }
+}
+
+/// Compile UTF-8 `.msysml` source at `(ptr, len)` and leave JSON output at `output_ptr`/`output_len`.
+/// Returns `0` when the model has no errors, `1` when diagnostics contain errors.
+///
+/// # Safety
+/// `ptr` must be valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn compile(ptr: *const u8, len: usize) -> i32 {
+    let bytes = if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    };
+    let src = std::str::from_utf8(bytes).unwrap_or("");
+    let out = compile_playground(src);
+    let json = serde_json::to_vec(&out).unwrap_or_else(|e| {
+        format!(r#"{{"ok":false,"error_count":1,"warning_count":0,"diagnostics":[{{"code":"internal","severity":"error","element":"","problem":"{e}","fix":""}}]}}"#).into_bytes()
+    });
+    let status = if out.ok { 0 } else { 1 };
+    OUT_LEN.with(|l| l.set(json.len()));
+    OUTPUT.with(|cell| *cell.borrow_mut() = json);
+    status
+}
+
+#[no_mangle]
+pub extern "C" fn output_ptr() -> *const u8 {
+    OUTPUT.with(|cell| cell.borrow().as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn output_len() -> usize {
+    OUT_LEN.with(Cell::get)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_cooler_guide_compiles_all_three_views() {
+        let guide = include_str!("../../../docs/MSYSML.md");
+        let (_, after) = guide.split_once("```msysml\n").unwrap();
+        let (model, _) = after.split_once("```").unwrap();
+        let out = compile_playground(model);
+        assert!(out.ok, "{:#?}", out.diagnostics);
+        assert_eq!(out.error_count, 0);
+        let sysml = out.sysml_text.expect("sysml_text");
+        assert!(sysml.contains("package Cooler"), "{sysml}");
+        let view = out.view_html.expect("view_html");
+        assert!(view.contains("<svg") || view.contains("Cooler"));
+        assert!(out
+            .paint_html
+            .expect("paint_html")
+            .contains("instantiateWasmVm"));
+    }
+
+    #[test]
+    fn unit_and_unreachable_errors_return_exact_spans_and_fixes() {
+        let bad_unit = "pkg P {\n  part A {\n    attr m = 5.0\n  }\n}";
+        let out = compile_playground(bad_unit);
+        assert!(!out.ok);
+        let d = out
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "missing_unit")
+            .expect("missing_unit");
+        assert_eq!(d.line, Some(3));
+        assert!(d.col_start.is_some() && d.col_end.is_some());
+        assert!(!d.fix.trim().is_empty());
+
+        let orphan = "pkg P {\n  item Go {}\n  part Lamp { exhibit Mode }\n  state Mode on Lamp {\n    initial Off\n    mode Off\n    mode On\n    mode Orphan\n    on Go from Off -> On\n  }\n}";
+        let out2 = compile_playground(orphan);
+        assert!(!out2.ok);
+        let f = out2
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "FSM-UNREACHABLE")
+            .expect("FSM-UNREACHABLE");
+        assert_eq!(f.line, Some(8));
+        assert_eq!(f.col_start, Some(5));
+        assert_eq!(f.col_end, Some(16));
+        assert!(!f.fix.trim().is_empty());
+    }
+}

@@ -64,6 +64,8 @@ fn bad_number(token: &Token) -> Option<MicroDiagnostic> {
         "write a number between 1e-300 and 1e300, or choose a larger or smaller unit",
     );
     d.line = Some(token.line);
+    d.col_start = Some(token.col_start);
+    d.col_end = Some(token.col_end);
     Some(d)
 }
 
