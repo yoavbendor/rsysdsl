@@ -23,7 +23,7 @@ const BASES: usize = 8;
 pub struct Dim(pub [i8; BASES]);
 
 impl Dim {
-    const ONE: Dim = Dim([0; BASES]);
+    pub const ONE: Dim = Dim([0; BASES]);
 
     pub const fn mul(self, o: Dim) -> Dim {
         let mut out = [0i8; BASES];

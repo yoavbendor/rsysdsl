@@ -83,23 +83,6 @@ pub enum TraceLevel {
     Full,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ServoState {
-    Unlocked = 0,
-    Locking = 1,
-    Locked = 2,
-    Holdover = 3,
-}
-
-impl ServoState {
-    pub const NAMES: [&'static str; 4] = ["unlocked", "locking", "locked", "holdover"];
-
-    pub fn as_str(self) -> &'static str {
-        Self::NAMES[self as usize]
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Allow {
     pub check: String,
@@ -266,12 +249,6 @@ fn default_pdelay_thresh() -> f64 {
 }
 fn default_true() -> bool {
     true
-}
-
-impl GptpDomainSpec {
-    pub fn sync_interval_s(&self) -> f64 {
-        2.0_f64.powi(self.log_sync_interval)
-    }
 }
 
 impl Default for GptpDomainSpec {

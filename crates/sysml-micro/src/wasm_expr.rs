@@ -71,32 +71,35 @@ fn sides<'a>(l: DimVal<'a>, r: DimVal<'a>) -> (DimVal<'a>, DimVal<'a>) {
     (beside(l, r), beside(r, l))
 }
 
-/// The number on the stack, from one unit to another.
-pub(crate) fn convert(from: DimVal<'_>, to: DimVal<'_>, b: &mut Body) {
+/// What a number in `from` is multiplied with and then divided by to be one in `to`; `None` if it is
+/// the same, or if one of the units is not known.
+pub(crate) fn factor(from: DimVal<'_>, to: DimVal<'_>) -> Option<(f64, f64)> {
     let are_known = from.kind == DimKind::Known && to.kind == DimKind::Known;
-    let (Some(f), Some(t)) = (from.unit.scale, to.unit.scale) else {
-        return;
-    };
+    let (f, t) = (from.unit.scale?, to.unit.scale?);
     if !are_known || from.unit.dim != to.unit.dim || from.unit.same_scale(to.unit) {
-        return;
+        return None;
     }
     // As `sysml_core::units::rescale`: whole factors are rounded once.
     let whole = |x: f64| Some(x.round()).filter(|n| (x - n).abs() <= 1e-12 * x);
-    match (whole(f / t), whole(t / f)) {
-        (Some(factor), _) => {
-            b.f64_const(factor);
-            b.f64_mul();
-        }
-        (_, Some(factor)) => {
-            b.f64_const(factor);
-            b.f64_div();
-        }
-        _ => {
-            b.f64_const(f);
-            b.f64_mul();
-            b.f64_const(t);
-            b.f64_div();
-        }
+    Some(match (whole(f / t), whole(t / f)) {
+        (Some(times), _) => (times, 1.0),
+        (_, Some(per)) => (1.0, per),
+        _ => (f, t),
+    })
+}
+
+/// The number on the stack, from one unit to another.
+pub(crate) fn convert(from: DimVal<'_>, to: DimVal<'_>, b: &mut Body) {
+    let Some((times, per)) = factor(from, to) else {
+        return;
+    };
+    if times != 1.0 {
+        b.f64_const(times);
+        b.f64_mul();
+    }
+    if per != 1.0 {
+        b.f64_const(per);
+        b.f64_div();
     }
 }
 
@@ -168,7 +171,7 @@ impl<'a> Gen<'_, 'a> {
     /// Whether `formula` holds: 1 or 0. One that cannot be computed does not.
     pub fn condition(&self, scope: &Scope<'a>, formula: &'a Formula, b: &mut Body) {
         match formula.tree() {
-            Ok(tree) => self.truth(scope, tree, b),
+            Ok(tree) => self.truth(scope, tree, true, b),
             Err(e) => {
                 self.problem(scope, format!("`{}`: {e}", formula.as_str()));
                 b.i32_const(0);
@@ -193,7 +196,7 @@ impl<'a> Gen<'_, 'a> {
             Expr::Ref(path) => self.name(scope, path, b),
             Expr::Call(name, args) => self.call(scope, name, args, b),
             Expr::If(cond, then, other) => {
-                self.truth(scope, cond, b);
+                self.truth(scope, cond, true, b);
                 let (left, right) = sides(self.unit(scope, then), self.unit(scope, other));
                 b.if_f64();
                 self.number(scope, then, b);
@@ -218,7 +221,7 @@ impl<'a> Gen<'_, 'a> {
                 }
             }
             Expr::Bool(_) | Expr::Not(_) | Expr::Bin(..) => {
-                self.truth(scope, expr, b);
+                self.truth(scope, expr, true, b);
                 b.f64_convert_i32_s();
             }
             _ => self.nothing(scope, format!("`{}` is no number", text_of(expr)), b),
@@ -233,43 +236,71 @@ impl<'a> Gen<'_, 'a> {
         convert(right, left, b);
     }
 
-    fn truth(&self, scope: &Scope<'a>, expr: &'a Expr, b: &mut Body) {
+    /// Whether `expr` is `wanted`: 1 or 0. What is not a number is neither true nor false, so that
+    /// `not (a > b)` is asked as `a <= b`.
+    fn truth(&self, scope: &Scope<'a>, expr: &'a Expr, wanted: bool, b: &mut Body) {
         match expr {
-            Expr::Bool(v) => b.i32_const(i32::from(*v)),
-            Expr::Not(inner) => {
-                self.truth(scope, inner, b);
-                b.i32_eqz();
-            }
+            Expr::Bool(v) => b.i32_const(i32::from(*v == wanted)),
+            Expr::Not(inner) => self.truth(scope, inner, !wanted, b),
             Expr::Bin(op @ (BinOp::And | BinOp::Or), l, r) => {
-                self.truth(scope, l, b);
-                self.truth(scope, r, b);
-                match op {
-                    BinOp::And => b.i32_and(),
-                    _ => b.i32_or(),
+                self.truth(scope, l, wanted, b);
+                self.truth(scope, r, wanted, b);
+                match (*op == BinOp::And) == wanted {
+                    true => b.i32_and(),
+                    false => b.i32_or(),
                 }
             }
             Expr::Bin(
                 op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
                 l,
                 r,
-            ) => {
-                self.both(scope, l, r, b);
-                match op {
-                    BinOp::Lt => b.f64_lt(),
-                    BinOp::Le => b.f64_le(),
-                    BinOp::Gt => b.f64_gt(),
-                    BinOp::Ge => b.f64_ge(),
-                    BinOp::Eq => b.f64_eq(),
-                    _ => b.f64_ne(),
-                }
-            }
+            ) => self.compare(scope, (*op, l, r), wanted, b),
             other => {
                 // Not `!= 0`, which also holds for what is not a number.
                 self.number(scope, other, b);
                 b.f64_abs();
                 b.f64_const(0.0);
+                match wanted {
+                    true => b.f64_gt(),
+                    false => b.f64_le(),
+                }
+            }
+        }
+    }
+
+    fn compare(
+        &self,
+        scope: &Scope<'a>,
+        (op, l, r): (BinOp, &'a Expr, &'a Expr),
+        wanted: bool,
+        b: &mut Body,
+    ) {
+        let (left, right) = sides(self.unit(scope, l), self.unit(scope, r));
+        self.finite(scope, l, b);
+        self.finite(scope, r, b);
+        convert(right, left, b);
+        match (op, wanted) {
+            (BinOp::Lt, true) | (BinOp::Ge, false) => b.f64_lt(),
+            (BinOp::Le, true) | (BinOp::Gt, false) => b.f64_le(),
+            (BinOp::Gt, true) | (BinOp::Le, false) => b.f64_gt(),
+            (BinOp::Ge, true) | (BinOp::Lt, false) => b.f64_ge(),
+            (BinOp::Eq, true) | (BinOp::Ne, false) => b.f64_eq(),
+            // Not `!=`, which holds for what is not a number.
+            _ => {
+                b.f64_sub();
+                b.f64_abs();
+                b.f64_const(0.0);
                 b.f64_gt();
             }
+        }
+    }
+
+    /// The value of `expr`; not a number if it is infinite, as after a division by zero.
+    fn finite(&self, scope: &Scope<'a>, expr: &'a Expr, b: &mut Body) {
+        self.number(scope, expr, b);
+        if !matches!(expr, Expr::Num { .. } | Expr::WithUnit(..)) {
+            let function = self.math.index(MathFn::Finite);
+            b.call(function.expect("`require_math` asks for it with each comparison"));
         }
     }
 
@@ -392,7 +423,13 @@ fn argument_units<'a>(name: &str, args: &[Expr], units: &[DimVal<'a>]) -> Vec<Di
 pub(crate) fn require_math(expr: &Expr, math: &mut MathLib) {
     match expr {
         Expr::WithUnit(e, _) | Expr::Neg(e) | Expr::Not(e) => require_math(e, math),
-        Expr::Bin(_, l, r) => {
+        Expr::Bin(op, l, r) => {
+            if matches!(
+                op,
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne
+            ) {
+                math.require(MathFn::Finite);
+            }
             require_math(l, math);
             require_math(r, math);
         }

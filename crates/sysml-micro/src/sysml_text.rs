@@ -2,31 +2,40 @@
 //! alone (`temp > 3.0`), a function has no package (`sqrt(x)`), and a value can be named like a
 //! word of SysML (`exit`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sysml_core::keywords::is_plain_name;
 use sysml_core::units::DimVal;
 use sysml_ir::names::{escape_sysml_name, last, quoted_len};
-use sysml_ir::{Formula, Model, Package, PackageMember, StateDef, TriggerKind};
+use sysml_ir::{
+    ActionUsage, Argument, Direction, Formula, Model, Package, PackageMember, StateDef, TriggerKind,
+};
 
+use crate::infer::CalcSigs;
+use crate::law_of_part;
 use crate::lower::typed_action;
+use crate::safety_labels;
 use crate::wasm_expr::names_in;
 
 /// The name of what comes with an event, as in the models that Rust builds.
 const PAYLOAD: &str = "payload";
 
 /// `model` with its formulas in SysML. Everything that writes or reads SysML text takes this one.
-pub(crate) fn in_sysml(mut model: Model) -> Model {
+pub(crate) fn in_sysml(mut model: Model, calc_units: &CalcSigs) -> Model {
+    safety_labels::rename(&mut model);
+    law_of_part::put_on_parts(&mut model, calc_units);
     let mut calcs = BTreeSet::new();
     let mut times = BTreeSet::new();
+    let mut subjects = Subjects::new();
     for package in &model.packages {
+        subjects_of(package, &mut subjects);
         calcs_of(package, &mut calcs);
         times_of(package, &mut times);
     }
     let own = |p: &&mut Package| !p.comes_with_the_tool();
     for package in model.packages.iter_mut().filter(own) {
         durations(package, &times);
-        conditions(package);
+        states(package, &subjects);
         package.for_each_formula(&mut |_, f| {
             *f = Formula::from(rewritten(f, |path, is_call| match is_call {
                 true if !calcs.contains(last(path)) => function(path),
@@ -35,6 +44,22 @@ pub(crate) fn in_sysml(mut model: Model) -> Model {
         });
     }
     model
+}
+
+/// The name that each action has for the part it changes.
+type Subjects = BTreeMap<String, String>;
+
+fn subjects_of(package: &Package, out: &mut Subjects) {
+    for member in &package.members {
+        match member {
+            PackageMember::Package(inner) => subjects_of(inner, out),
+            PackageMember::ActionDef(action) => {
+                let subject = action.params.first().and_then(|p| p.known_as());
+                out.extend(subject.map(|s| (action.name.clone(), s.to_string())));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn calcs_of(package: &Package, out: &mut BTreeSet<String>) {
@@ -88,12 +113,56 @@ fn durations(package: &mut Package, times: &BTreeSet<String>) {
     }
 }
 
-fn conditions(package: &mut Package) {
+fn states(package: &mut Package, subjects: &Subjects) {
     for member in &mut package.members {
         match member {
-            PackageMember::Package(inner) => conditions(inner),
-            PackageMember::StateDef(state) => name_the_owners(state),
+            PackageMember::Package(inner) => states(inner, subjects),
+            PackageMember::StateDef(state) => {
+                uses_of_actions(state, subjects);
+                name_the_owners(state);
+            }
             _ => {}
+        }
+    }
+}
+
+/// `entry: TurnOn` is `entry action turnOn : TurnOn { inout heater = target; }`, as in the models that
+/// Rust builds: only so does it say which part it changes.
+fn uses_of_actions(state: &mut StateDef, subjects: &Subjects) {
+    let has_target = state.subject_type.is_some();
+    let complete = |action: &mut ActionUsage, used: &mut BTreeSet<String>| {
+        let name = name_of_use(action);
+        if action.name.is_empty() && used.insert(name.clone()) {
+            action.name = name;
+        }
+        let def = last(action.type_name.as_deref().unwrap_or_default());
+        let subject = subjects.get(def).filter(|_| has_target);
+        if let (Some(subject), true) = (subject, action.arguments.is_empty()) {
+            action.arguments.push(Argument {
+                name: subject.clone(),
+                value: "target".into(),
+                direction: Direction::InOut,
+            });
+        }
+    };
+    for mode in &mut state.states {
+        let actions = [
+            &mut mode.entry_action,
+            &mut mode.do_action,
+            &mut mode.exit_action,
+        ];
+        let mut used = BTreeSet::new();
+        let actions = actions.into_iter().flatten();
+        actions.for_each(|action| complete(action, &mut used));
+    }
+    for tr in &mut state.transitions {
+        // `do action : Heat`: an action definition is performed by an action of its type.
+        tr.effect_action = tr
+            .effect_action
+            .take()
+            .or_else(|| typed_action(tr.effect.take()?));
+        if let Some(action) = &mut tr.effect_action {
+            complete(action, &mut BTreeSet::new());
         }
     }
 }
@@ -104,11 +173,6 @@ fn name_the_owners(state: &mut StateDef) {
         if tr.trigger.is_some() {
             tr.trigger_payload_name = Some(PAYLOAD.into());
         }
-        // `do action : Heat`: an action definition is performed by an action of its type.
-        tr.effect_action = tr
-            .effect_action
-            .take()
-            .or_else(|| typed_action(tr.effect.take()?));
         let timing = tr.timing.iter_mut().map(|t| &mut t.expr);
         for f in timing.chain(&mut tr.guard) {
             *f = Formula::from(rewritten(f, |path, is_call| {
@@ -122,6 +186,17 @@ fn name_the_owners(state: &mut StateDef) {
             }));
         }
     }
+}
+
+/// `turnOn` for a use of `TurnOn`, as in the models that Rust builds.
+fn name_of_use(action: &ActionUsage) -> String {
+    lower_first(last(action.type_name.as_deref().unwrap_or_default()))
+}
+
+pub(crate) fn lower_first(name: &str) -> String {
+    let mut rest = name.chars();
+    let first = rest.next().map(|c| c.to_ascii_lowercase());
+    first.into_iter().chain(rest).collect()
 }
 
 fn function(name: &str) -> String {

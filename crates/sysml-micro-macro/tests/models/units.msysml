@@ -1,0 +1,19 @@
+pkg Units {
+  part Tank {
+    attr power = 1.0 [kW]
+    attr loss = 400.0 [W]
+    attr cap = 2.0 [kJ/K]
+    attr temp = 300.0 [K]
+    attr mass = 500.0 [g]
+    attr inflow = 0.25 [kg/s]
+  }
+  part Sys {
+    part tank : Tank
+    satisfy M id: "M-1" by tank (bind m = tank.mass)
+  }
+  calc warm(power: W, loss: W, cap: J/K, temp: K) -> K/s (rate_of: Tank::temp) { (power - loss + min(power, 100.0) * 2.0 - 200.0 - (temp - temp / 1.0) * 3.0 [W/K]) / cap }
+  calc fill(inflow: kg/s) -> kg/s (rate_of: Tank::mass) { inflow }
+  req M "M-1" { attr m = 0.0 [kg]
+    attr lim = 0.6 [kg]
+    require m <= lim }
+}

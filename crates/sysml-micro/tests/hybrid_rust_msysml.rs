@@ -53,7 +53,8 @@ fn emit_rust_produces_nonempty_hybrid_bridge_source() {
     let src = include_str!("fixtures/dual_pumps.msysml");
     let mut session = MicroSession::new();
     assert!(session.apply_patch(src, false).ok);
-    let rust_src = session.emit_rust();
+    let (rust_src, dropped) = session.emit_rust();
+    assert!(dropped.is_empty(), "{dropped:#?}");
     assert!(rust_src.contains("Pump"), "{rust_src}");
     assert!(rust_src.contains("Station"), "{rust_src}");
 }

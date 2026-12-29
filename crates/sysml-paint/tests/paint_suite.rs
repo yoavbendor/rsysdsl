@@ -1,14 +1,12 @@
 //! Tests for `sysml-paint`:
 //! - Safe CSS graphical style sheet parser (valid rules + XSS/unsafe rejection)
-//! - Auto-generated scenes for both `.msysml` models and `.net` networks
+//! - Auto-generated scenes for `.msysml` models
 //! - Bit-exact differential parity between native V8 WebAssembly and the embedded zero-eval VM fallback
 
 use std::process::Command;
-use sysml_micro::net_dsl::parse_network;
 use sysml_micro::MicroSession;
 use sysml_paint::{
-    generate_default_css, paint_model_html, paint_net_html, parse_paint_css, scene_from_micro,
-    scene_from_net, CondOp, PaintCond,
+    generate_default_css, paint_model_html, parse_paint_css, scene_from_micro, CondOp, PaintCond,
 };
 
 const THERMAL_MSYSML: &str = r#"
@@ -50,33 +48,6 @@ pkg ThermalPaint {
     on Fault from Heating -> Overtemp
     on Cool from Overtemp -> Off
   }
-}
-"#;
-
-const ADAS_NET: &str = r#"
-net ADASNet {
-  duration 1.0 [s]
-  seed 7
-  gptp grandmaster ecu1 sync_interval 125 [ms] kp 0.7 ki 0.4
-  sensor cam1 [eth: 100 Mbps, vlan 10] {
-    drift_ppm 12.0
-    start_offset 20 [us]
-  }
-  bridge sw1 [p1, p2: 1 Gbps, vlan 10] {
-    shared_buffer 64000
-    queue_capacity 32000
-  }
-  ecu ecu1 [eth: 1 Gbps, vlan 10]
-  link c1: cam1.eth <-> sw1.p1 delay 50 [ns]
-  link c2: sw1.p2 <-> ecu1.eth delay 50 [ns]
-  stream video: cam1.eth -> ecu1.eth vlan 10 pcp 5 {
-    bytes 9000
-    period 33.333 [ms]
-    pattern paced
-    deadline 5 [ms]
-  }
-  req sync_ok: sync_accuracy max_offset 1 [us] settle 500 [ms]
-  req vid_ok: stream_deadline video max_loss 0.0
 }
 "#;
 
@@ -130,7 +101,7 @@ fn css_parser_accepts_safe_rules_and_rejects_unsafe_values() {
 }
 
 #[test]
-fn micro_and_net_scenes_paint_all_four_facets_and_validate_css() {
+fn a_scene_paints_all_four_facets_and_validate_css() {
     let mut session = MicroSession::new();
     let rep = session.apply_patch(THERMAL_MSYSML, false);
     assert!(rep.ok, "{:#?}", rep.diagnostics);
@@ -161,30 +132,17 @@ fn micro_and_net_scenes_paint_all_four_facets_and_validate_css() {
         Some("part Heater { background: url(https://bad.example/x); }")
     )
     .is_err());
-
-    let spec = parse_network(ADAS_NET).expect("parse ADAS");
-    let nscene = scene_from_net(&spec, "ADAS Paint").expect("net scene");
-    assert!(nscene.parts.iter().any(|p| p.id == "cam1"));
-    assert!(nscene.parts.iter().any(|p| p.id == "video"));
-    assert!(!nscene.wires.is_empty());
-    let nhtml = paint_net_html(&spec, "ADAS Paint", None).expect("net html");
-    assert!(nhtml.contains("step_sync") && nhtml.contains("inject_burst"));
 }
 
 #[test]
-fn embedded_zero_eval_vm_matches_native_v8_bit_exact_on_net_and_micro() {
-    let spec = parse_network(ADAS_NET).expect("parse ADAS");
-    let nhtml = paint_net_html(&spec, "ADAS Paint", None).expect("net html");
-
+fn embedded_zero_eval_vm_matches_native_v8_bit_exact() {
     let mut session = MicroSession::new();
     let rep = session.apply_patch(THERMAL_MSYSML, false);
     assert!(rep.ok, "{:#?}", rep.diagnostics);
     let mhtml = paint_model_html(&session, "Thermal Paint", None).expect("model html");
 
     let dir = tempfile::tempdir().unwrap();
-    let np = dir.path().join("net.html");
     let mp = dir.path().join("micro.html");
-    std::fs::write(&np, &nhtml).unwrap();
     std::fs::write(&mp, &mhtml).unwrap();
 
     let js = r#"
@@ -205,24 +163,9 @@ function decodeB64(b64) {
   return Uint8Array.from(Buffer.from(b64, 'base64'));
 }
 (async () => {
-  // 1) Network WASM parity (exercises 0x99 f64.abs, 0xA4 f64.min, 0xA5 f64.max)
-  const nHtml = fs.readFileSync(process.argv[1], 'utf8');
-  const nScene = extractPayload(nHtml).scene;
-  const nBytes = decodeB64(nScene.wasm_base64);
-  const vmFn = extractVm(nHtml);
-  const natN = (await WebAssembly.instantiate(nBytes)).instance.exports;
-  const vmN = vmFn(nBytes).instance.exports;
-  natN.init(); vmN.init();
-  for (let i = 0; i < 10; i++) { natN.step_sync(); vmN.step_sync(); }
-  natN.inject_burst(0); vmN.inject_burst(0);
-  const nf = new Float64Array(natN.memory.buffer);
-  const vf = new Float64Array(vmN.memory.buffer);
-  for (let i = 0; i < 64; i++) assert.strictEqual(nf[i], vf[i], `net f64[${i}] mismatch`);
-  assert.strictEqual(natN.run_verdict(), vmN.run_verdict());
-  assert.strictEqual(natN.run_verdict(), 1);
-
-  // 2) Micro thermal WASM parity (exercises rk4_step + state transitions)
-  const mHtml = fs.readFileSync(process.argv[2], 'utf8');
+  // Exercises rk4_step and state transitions.
+  const mHtml = fs.readFileSync(process.argv[1], 'utf8');
+  const vmFn = extractVm(mHtml);
   const mScene = extractPayload(mHtml).scene;
   const mBytes = decodeB64(mScene.wasm_base64);
   const natM = (await WebAssembly.instantiate(mBytes)).instance.exports;
@@ -233,7 +176,7 @@ function decodeB64(b64) {
   const mvf = new Float64Array(vmM.memory.buffer);
   for (let i = 0; i < 16; i++) assert.strictEqual(mf[i], mvf[i], `micro f64[${i}] mismatch`);
   assert.strictEqual(natM.step_state_HeaterMode(1), vmM.step_state_HeaterMode(1));
-  console.log('VM_PARITY_BIT_EXACT_OK', nBytes.length, mBytes.length);
+  console.log('VM_PARITY_BIT_EXACT_OK', mBytes.length);
 })().catch(e => { console.error(e); process.exit(1); });
 "#;
     let node_bin = if Command::new("node").arg("--version").output().is_ok() {
@@ -244,7 +187,6 @@ function decodeB64(b64) {
     let out = Command::new(node_bin)
         .arg("-e")
         .arg(js)
-        .arg(&np)
         .arg(&mp)
         .output()
         .unwrap();

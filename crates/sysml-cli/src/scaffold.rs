@@ -466,6 +466,35 @@ fn write_files(files: &[(PathBuf, String)]) -> Result<(), String> {
     Ok(())
 }
 
+/// The model of the guide in the file `name`, to be changed: it passes the check and runs.
+pub fn scaffold_msysml(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldReport, String> {
+    let guide = include_str!("../../../docs/MSYSML.md");
+    let model = guide.split("```msysml\n").nth(1);
+    let model = model.and_then(|rest| rest.split("```").next());
+    let file = dir.unwrap_or_default().join(name);
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let names = derive_names(&stem)?;
+    let model = model.unwrap_or_default();
+    let model = model.replacen("pkg Cooler", &format!("pkg {}", names.pascal), 1);
+    let file = free(file)?;
+    write_files(&[(file.clone(), model)])?;
+    let file = file.display().to_string();
+    Ok(ScaffoldReport {
+        ok: true,
+        package: names.pascal.clone(),
+        crate_name: String::new(),
+        dir: file.clone(),
+        sysml_packages: vec![names.pascal],
+        workspace_member: None,
+        next_steps: vec![
+            format!("rsysdsl check {file}"),
+            format!("rsysdsl run {file} --steps 100 --dt 0.1 --event 1:Start"),
+            format!("rsysdsl paint {file}"),
+        ],
+        files: vec![file],
+    })
+}
+
 /// Scaffold a network: a crate with a camera, a switch and an ECU, and the two binaries that
 /// `net-watch` and `net-sim` need.
 pub fn scaffold_network(name: &str, dir: Option<PathBuf>) -> Result<ScaffoldReport, String> {

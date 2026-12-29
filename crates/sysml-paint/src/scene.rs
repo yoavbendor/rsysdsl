@@ -6,13 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::{Model, PackageMember};
 use sysml_micro::{CompiledWasm, MicroSession, WasmRunner};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SceneKind {
-    Micro,
-    Network,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaintAttr {
     pub name: String,
@@ -86,7 +79,6 @@ pub struct PaintWire {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaintScene {
     pub title: String,
-    pub kind: SceneKind,
     pub wasm_base64: String,
     pub wasm_bytes: usize,
     pub has_init: bool,
@@ -381,7 +373,6 @@ fn finalize_scene(
     }
     PaintScene {
         title: title.to_string(),
-        kind: SceneKind::Micro,
         wasm_base64: base64_encode(&compiled.bytes),
         wasm_bytes: compiled.bytes.len(),
         has_init: export_set.contains("init_defaults"),

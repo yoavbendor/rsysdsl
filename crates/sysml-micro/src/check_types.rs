@@ -60,6 +60,8 @@ pub(crate) struct SymIndex<'a> {
     pub user_items: Vec<(String, &'a ItemDef)>,
     pub user_calcs: Vec<(String, &'a CalcDef)>,
     pub user_actions: Vec<(String, &'a ActionDef)>,
+    /// Requirements that a verification case or another part of the model says to verify.
+    pub verified: BTreeSet<&'a str>,
 }
 
 impl<'a> SymIndex<'a> {
@@ -86,6 +88,13 @@ impl<'a> SymIndex<'a> {
 
     fn insert_user_member(&mut self, path: &str, m: &'a PackageMember) {
         let path = path.to_string();
+        let verifies = match m {
+            PackageMember::PartDef(d) => &d.verifies[..],
+            PackageMember::VerificationDef(d) => &d.verifies,
+            _ => &[],
+        };
+        let names = verifies.iter().map(|v| last(&v.requirement));
+        self.verified.extend(names);
         match m {
             PackageMember::PartDef(d) => self.user_parts.push((path, d)),
             PackageMember::RequirementDef(d) => self.user_reqs.push((path, d)),

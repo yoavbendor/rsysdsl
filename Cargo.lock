@@ -910,7 +910,11 @@ version = "0.1.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
+ "sysml-analyze",
+ "sysml-dsl",
+ "sysml-emit",
  "sysml-ir",
+ "sysml-lift",
  "sysml-micro",
 ]
 

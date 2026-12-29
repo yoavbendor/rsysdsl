@@ -20,7 +20,7 @@ use sysml_view::{
 
 use super::{report_unclassified, CliAspect, CliViewerTheme, CliViewerView};
 use crate::output::{exit, print_json, show, write_file, Format, Outcome};
-use crate::source::{read_units, Source};
+use crate::source::{read_as_sysml, Source};
 use crate::tool::Tool;
 use crate::{check, scaffold, trace_log};
 
@@ -341,7 +341,7 @@ pub(crate) fn cmd_lift(a: LiftArgs, tool: &Tool) -> Outcome {
         rust_bytes: usize,
         rust_source: String,
     }
-    let mut report = lift_sysml_units(&read_units(&a.files)?);
+    let mut report = lift_sysml_units(&read_as_sysml(&a.files)?);
     if !report.parse_errors.is_empty() {
         return Err(report.parse_errors.join("\nerror: "));
     }
@@ -401,7 +401,7 @@ pub(crate) fn cmd_roundtrip_check(a: RoundtripCheckArgs, tool: &Tool) -> Outcome
         roundtrip: sysml_lift::RoundTripDiff,
         unsupported_logged: usize,
     }
-    let units = read_units(&a.files)?;
+    let units = read_as_sysml(&a.files)?;
     let lifted = lift_sysml_units(&units);
     if !lifted.parse_errors.is_empty() {
         return Err(lifted.parse_errors.join("\nerror: "));
@@ -431,6 +431,7 @@ pub(crate) fn cmd_roundtrip_check(a: RoundtripCheckArgs, tool: &Tool) -> Outcome
 #[derive(clap::Args)]
 pub(crate) struct NewArgs {
     /// System name in any case (`my_system`, `my-system`, `MySystem`); package name becomes kebab-case.
+    /// With `.msysml` at the end: one file with a model to change, and no crate.
     name: String,
 
     /// Target directory (default: `~/my_sys/<snake_name>` when standalone, or `<repo>/examples/<snake_name>` with `--in-repo-example`). Must not exist.
@@ -459,7 +460,12 @@ pub(crate) struct NewArgs {
 }
 
 pub(crate) fn cmd_new(a: NewArgs, tool: &Tool) -> Outcome {
+    let is_msysml = crate::source::is_msysml(std::path::Path::new(&a.name));
+    if is_msysml && (a.in_repo_example || a.split || a.product_line || a.network) {
+        return Err("the options are for a crate: a `.msysml` model is one file".into());
+    }
     let report = match a.network {
+        _ if is_msysml => scaffold::scaffold_msysml(&a.name, a.dir)?,
         true => scaffold::scaffold_network(&a.name, a.dir)?,
         false => {
             scaffold::scaffold_with(&a.name, a.dir, a.in_repo_example, a.split, a.product_line)?
@@ -502,8 +508,20 @@ pub(crate) struct CheckArgs {
 }
 
 pub(crate) fn cmd_check(a: CheckArgs, tool: &Tool) -> Outcome {
-    let done = if crate::source::is_msysml(&a.dir) {
-        check::run_check_msysml(&a.dir, &a.patch, &a.freeze, a.no_lint, a.no_stdlib)
+    let is_msysml = crate::source::is_msysml(&a.dir);
+    let done = if a.baseline.is_some() && a.freeze.is_empty() {
+        Err("`--baseline` compares nothing without `--freeze <PACKAGE>`".into())
+    } else if is_msysml && !a.freeze.is_empty() && a.baseline.is_none() && a.patch.is_empty() {
+        Err("`--freeze` needs a `--baseline <FILE>` to compare with, or a `--patch`".into())
+    } else if is_msysml {
+        let options = check::MsysmlOptions {
+            patches: &a.patch,
+            baseline: a.baseline.as_deref(),
+            freezes: &a.freeze,
+            skip_lint: a.no_lint,
+            no_stdlib: a.no_stdlib,
+        };
+        check::run_check_msysml(&a.dir, &options)
     } else if !a.patch.is_empty() || a.no_stdlib {
         Err("`--patch` and `--no-stdlib` currently require a `.msysml` file".into())
     } else if !a.freeze.is_empty() && a.baseline.is_none() {

@@ -571,6 +571,36 @@ fn net_sim(a: &NetSimArgs, pretty: bool) -> Result<bool, String> {
     Ok(!a.strict || !summary.status.is_problem())
 }
 
+/// The page of `net-view` for a run of the network in `file`.
+pub(crate) fn page_of_run(file: &Path, title: &str) -> Result<String, String> {
+    let units = net_units(&[file.to_path_buf()])?;
+    let spec = through_model(elaborate_units(&units, &ElaborateOptions::default())?);
+    let name = format!("rsysdsl-paint-{}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
+    let html = run_into(&dir, spec, title);
+    // Only this function writes there. What is left of it harms nothing.
+    let _ = fs::remove_dir_all(&dir);
+    html
+}
+
+fn run_into(dir: &Path, spec: sysml_net::spec::NetSpec, title: &str) -> Result<String, String> {
+    let header = serde_json::json!({
+        "system": spec.system,
+        "duration_s": spec.sim.duration_s,
+        "spec": serde_json::to_value(&spec).unwrap_or_default(),
+    });
+    let format = Some((dir, RunFormat::best()));
+    let (summary, mut obs, _) = sysml_net::sim::simulate_with_capture(spec, format, None)?;
+    explain_failures(&summary, None);
+    let extra = serde_json::to_value(&summary).unwrap_or_default();
+    let written = obs.finish_run(&header, &extra);
+    let bundle = written.and_then(|_| sysml_net::view::extract(dir, sysml_net::view::BUCKETS));
+    let mut bundle =
+        bundle.map_err(|e| format!("failed to keep the run in '{}': {e}", dir.display()))?;
+    bundle.system = title.to_string();
+    Ok(sysml_net::view::html(&bundle))
+}
+
 /// The network to simulate, with the values of `--set`.
 fn sim_spec(a: &NetSimArgs) -> Result<sysml_net::spec::NetSpec, String> {
     let units = net_units(&a.files)?;

@@ -1,13 +1,14 @@
 # `rsysdsl`: start here
 
-You write a **system model in Rust** (`struct`, `enum`, `#[sysml::*]`). The compiler checks ports, connections, units and
+You write a **system model in Rust** (`struct`, `enum`, `#[sysml::*]`), or as text in a `.msysml` file. The compiler checks ports, connections, units and
 requirement ids; `rsysdsl` checks the rest and writes valid SysML v2 for any SysML viewer.
 
 **Keep your context small:** read the one page for your job, then a topic page when you reach that topic.
 
 | Your job | Read |
 | --- | --- |
-| model a system | [`MINI_SKILL.md`](.agents/skills/rsysdsl-modeling/MINI_SKILL.md): the whole method on one page, with a list of topic pages (power, mechanics, communication, requirements, behaviour, simulation, software, safety, product lines) |
+| model a system in one text file, without Rust | [`docs/MSYSML.md`](docs/MSYSML.md): the whole language and method on one page; `rsysdsl new m.msysml`, then `check` and `run` |
+| model a system in Rust | [`MINI_SKILL.md`](.agents/skills/rsysdsl-modeling/MINI_SKILL.md): the whole method on one page, with a list of topic pages (power, mechanics, communication, requirements, behaviour, simulation, software, safety, product lines) |
 | model from a wiki or a folder of documents | [`LIFECYCLE.md`](.agents/skills/rsysdsl-modeling/LIFECYCLE.md); `python3 tools/modeling_loop/next.py <PROJ> --wiki <WIKI>` says the next step |
 | a network of cameras, switches and ECUs | [`rsysdsl-network`](.agents/skills/rsysdsl-network/SKILL.md): do not model packets or queues yourself |
 | a simulation program or its live page | [`rsysdsl-simulation`](.agents/skills/rsysdsl-simulation/SKILL.md) |

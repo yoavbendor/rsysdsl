@@ -40,12 +40,16 @@ pub mod kitchen {
 A wrong unit, a requirement that does not exist or a cable to a missing port does not compile. That
 gives people and AI agents the same quick and strict feedback.
 
+Or write it as text, in one `.msysml` file, and need no Rust: `rsysdsl` checks and runs it in a fraction of
+a second. See [`docs/MSYSML.md`](docs/MSYSML.md).
+
 ## Start
 
 ```sh
 cargo install --path crates/sysml-cli        # the `rsysdsl` command; again after pulling
 rsysdsl new my_system                        # a model crate in ~/my_sys/my_system
 rsysdsl new my_net --network                 # or a network
+rsysdsl new my_system.msysml                 # or a model as text, in one file
 cargo install --path examples/showcase       # `rsysdsl-examples`: the same commands, with the examples built in
 ```
 
@@ -138,7 +142,7 @@ what is not: [`crates/sysml-net/README.md`](crates/sysml-net/README.md).
 
 ## How far you can trust it
 
-<!-- count tests -->1,213<!-- end --> tests run on every change (`cargo test --workspace`). Among them:
+<!-- count tests -->1,250<!-- end --> tests run on every change (`cargo test --workspace`). Among them:
 <!-- count refusals -->94<!-- end --> wrong models that the compiler must refuse with the right message,
 an independent SysML parser over everything that is written, a round trip of the 28 files of Airbus'
 Apollo 11 model, and <!-- count golden -->135<!-- end --> recorded outputs that may not change unnoticed.

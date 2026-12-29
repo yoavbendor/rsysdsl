@@ -358,5 +358,13 @@ fn parse_patch_op(c: &mut Cursor) -> Result<PkgItem, (usize, String)> {
         };
         return Ok(PkgItem::Remove(RemovePatch { target_def, member }));
     }
+    if let Some(word) = ["satisfy", "exhibit", "connect", "attr"]
+        .into_iter()
+        .find(|w| c.eat_kw(w))
+    {
+        return c.err(format!(
+            "`{word}` stands inside a part: `part Unit {{ {word} ... }}`"
+        ));
+    }
     c.err(format!("unexpected item keyword {:?}", c.peek().kind))
 }

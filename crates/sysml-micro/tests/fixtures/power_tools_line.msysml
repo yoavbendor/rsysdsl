@@ -1,0 +1,139 @@
+pkg PowerToolsModules (layer: modules) {
+  port DcPowerPort {}
+  port ShaftPort {}
+  port SignalPort {}
+
+  module BatteryPack {
+    attr mass = 0.40 [kg] @role(mass)
+    attr energyCapacity = 129600.0 [J]
+    port power_out : DcPowerPort
+  }
+  module BatteryPack5Ah (variant_of: BatteryPack) {
+    attr :>> mass = 0.65 [kg]
+    attr :>> energyCapacity = 324000.0 [J]
+  }
+  module MotorController {
+    attr mass = 0.08 [kg] @role(mass)
+    attr overcurrentLimit = 30.0 [A]
+    port power_in : ~DcPowerPort
+    port motor_drive : DcPowerPort
+    port trigger_in : ~SignalPort
+    port sensor_in : ~SignalPort
+    port guard_in : ~SignalPort
+  }
+  module BrushlessMotor {
+    attr mass = 0.45 [kg] @role(mass)
+    attr ratedPower = 500.0 [W]
+    port power_in : ~DcPowerPort
+    port shaft_out : ShaftPort
+  }
+  module BrushlessMotorHighPower (variant_of: BrushlessMotor) {
+    attr :>> mass = 0.62 [kg]
+    attr :>> ratedPower = 1100.0 [W]
+  }
+  module TriggerSwitch {
+    attr mass = 0.03 [kg] @role(mass)
+    port cmd_out : SignalPort
+  }
+  module TemperatureSensor {
+    attr mass = 0.005 [kg] @role(mass)
+    attr maxMeasurableTemp = 423.15 [K]
+    port reading_out : SignalPort
+  }
+  module PlanetaryGearbox {
+    attr mass = 0.30 [kg] @role(mass)
+    attr gearRatio = 18.0 [1]
+    port shaft_in : ~ShaftPort
+    port shaft_out : ShaftPort
+  }
+  module PlanetaryGearboxMetal (variant_of: PlanetaryGearbox) {
+    attr :>> mass = 0.42 [kg]
+  }
+  module KeylessChuck {
+    attr mass = 0.25 [kg] @role(mass)
+    attr capacity = 0.013 [m]
+    port shaft_in : ~ShaftPort
+  }
+  module HammerClutch {
+    attr mass = 0.12 [kg] @role(mass)
+    attr impactEnergy = 0.0003 [J]
+  }
+  module ImpactAnvil {
+    attr mass = 0.42 [kg] @role(mass)
+    attr impactRate = 55.0 [Hz]
+    port shaft_in : ~ShaftPort
+  }
+  module BladeArbor {
+    attr mass = 0.48 [kg] @role(mass)
+    attr bladeDiameter = 0.165 [m]
+    port shaft_in : ~ShaftPort
+  }
+  module GuardInterlock {
+    attr mass = 0.04 [kg] @role(mass)
+    attr cutoffLatency = 0.012 [s]
+    port status_out : SignalPort
+  }
+  module LedWorkLight {
+    attr mass = 0.01 [kg] @role(mass)
+    port power_in : ~DcPowerPort
+  }
+}
+
+pkg PowerToolsCore (layer: core) {
+  import PowerToolsModules::*
+  core CordlessPlatform {
+    part battery : BatteryPack
+    part controller : MotorController
+    part motor : BrushlessMotor
+    part trigger : TriggerSwitch
+    part temp_sensor : TemperatureSensor
+    connect battery.power_out -> controller.power_in
+    connect controller.motor_drive -> motor.power_in
+    connect trigger.cmd_out -> controller.trigger_in
+    connect temp_sensor.reading_out -> controller.sensor_in
+  }
+}
+
+pkg PowerToolsFeatures (layer: features) {
+  import PowerToolsModules::*
+  import PowerToolsCore::*
+  feature Drilling (core: CordlessPlatform, excludes: [Impact, Cutting]) {
+    part gearbox : PlanetaryGearbox
+    part chuck : KeylessChuck
+    connect core.motor.shaft_out -> gearbox.shaft_in
+    connect gearbox.shaft_out -> chuck.shaft_in
+  }
+  feature DrillingHeavyDuty (variant_of: Drilling, adapt: { gearbox = PlanetaryGearboxMetal }) {}
+  feature Hammer (core: CordlessPlatform, requires: [Drilling]) {
+    part hammer_clutch : HammerClutch
+  }
+  feature Impact (core: CordlessPlatform, excludes: [Cutting]) {
+    part anvil : ImpactAnvil
+    connect core.motor.shaft_out -> anvil.shaft_in
+  }
+  feature Cutting (core: CordlessPlatform) {
+    part arbor : BladeArbor
+    part guard : GuardInterlock
+    connect core.motor.shaft_out -> arbor.shaft_in
+    connect guard.status_out -> core.controller.guard_in
+  }
+  feature WorkLight (core: CordlessPlatform) {
+    part work_light : LedWorkLight
+    connect core.battery.power_out -> work_light.power_in
+  }
+}
+
+pkg PowerToolsProducts (layer: products) {
+  import PowerToolsModules::*
+  import PowerToolsCore::*
+  import PowerToolsFeatures::*
+  part FleetTrackingFirmware {
+    attr reportPeriod = 2.0 [s]
+  }
+  product Drill (core: CordlessPlatform, features: [Drilling, WorkLight]) {}
+  product HammerDrill (core: CordlessPlatform, features: [DrillingHeavyDuty, Hammer, WorkLight], adapt: { motor = BrushlessMotorHighPower }) {}
+  product ImpactDriver (core: CordlessPlatform, features: [Impact, WorkLight]) {
+    part fleet_firmware : FleetTrackingFirmware
+  }
+  product CircularSaw (core: CordlessPlatform, features: [Cutting], adapt: { motor = BrushlessMotorHighPower, battery = BatteryPack5Ah }) {}
+}

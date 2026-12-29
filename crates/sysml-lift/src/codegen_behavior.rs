@@ -311,6 +311,8 @@ impl<'a> Behaviors<'a> {
         {
             return Err("its result has a name or a kind of its own".into());
         }
+        let of_part = c.rate_of.as_deref().and_then(|f| self.law_of_part(c, f));
+        let c = of_part.as_ref().unwrap_or(c);
         let name = rust_name(&c.name)?;
         let mut code = Code::new(self, &c.name);
         let mut params = Vec::new();
@@ -353,6 +355,40 @@ impl<'a> Behaviors<'a> {
         let _ = writeln!(out, "{}        {value}\n    }}", code.out);
         alias(&c.name, "calc", &name, &mut out);
         Ok(out)
+    }
+
+    /// A law on numbers (`in power; in cap; power / cap`) as Rust writes it, on the part that has them:
+    /// `in heater : Heater; heater.power / heater.cap`. `None` if it is one, or if the part lacks one.
+    fn law_of_part(&self, c: &CalcDef, feature: &str) -> Option<CalcDef> {
+        let (part, _) = owner_and_name(feature)?;
+        let of = self.attributes.get(self.types.key(part))?;
+        let is_there = |p: &CalcParam| of.iter().any(|a| a.known_as() == Some(&p.name));
+        if c.params.is_empty() || !c.params.iter().all(is_there) {
+            return None;
+        }
+        let names: BTreeSet<&str> = c.params.iter().map(|p| p.name.as_str()).collect();
+        let locals = c.locals.iter().map(|l| l.name.as_str());
+        let taken: BTreeSet<&str> = names.iter().copied().chain(locals).collect();
+        let mut subject = lower_first(last(part));
+        while taken.contains(subject.as_str()) {
+            subject.push('_');
+        }
+        let of_subject = |f: &Formula| {
+            let mut tree = f.tree().ok()?.clone();
+            put_in_front(&mut tree, &names, &subject);
+            Some(Formula::from(sysml_ir::expr::render(&tree)))
+        };
+        let mut out = c.clone();
+        for local in &mut out.locals {
+            local.expr = of_subject(&local.expr)?;
+        }
+        out.result_expr = of_subject(&c.result_expr)?;
+        out.params = vec![CalcParam {
+            name: subject.clone(),
+            type_name: part.to_string(),
+            ..CalcParam::default()
+        }];
+        Some(out)
     }
 
     /// `(rate_of = Tank::level)` for `Tank::level`.
@@ -853,7 +889,7 @@ impl<'b> Code<'b> {
             let want = self.all.attribute_type(field)?;
             fields.push(format!(
                 "{}: {}",
-                rust_name(name)?,
+                field_name(name, attributes)?,
                 self.value(value, &want)?
             ));
         }
@@ -1062,8 +1098,8 @@ impl<'b> Code<'b> {
         let Ty::Def(def) = &ty else {
             return Err(format!("`{base}` has no `{name}`"));
         };
-        let rust = format!("{base}.{}", rust_name(name)?);
         let attributes = self.all.attributes.get(def).unwrap_or_default();
+        let rust = format!("{base}.{}", field_name(name, attributes)?);
         if let Some(a) = attributes.iter().find(|a| a.name.as_deref() == Some(name)) {
             return Ok((rust, self.all.attribute_type(a)?));
         }
@@ -1182,6 +1218,17 @@ fn same_type(a: (String, Ty), b: (String, Ty)) -> Res<(String, String, Ty)> {
     Ok((x, y, Ty::Real))
 }
 
+/// The field of the attribute `name` of a definition with `attributes`. The macros know its SysML name
+/// from the definition, so that it can be any, as long as no other becomes the same field.
+fn field_name(name: &str, attributes: &[AttributeUsage]) -> Res<String> {
+    let rust = to_snake_ident(name);
+    let names = attributes.iter().filter_map(|a| a.name.as_deref());
+    match names.filter(|n| to_snake_ident(n) == rust).count() {
+        1 => Ok(rust),
+        _ => rust_name(name),
+    }
+}
+
 /// The Rust name that the macros turn back into this SysML name.
 pub(crate) fn rust_name(sysml: &str) -> Res<String> {
     let rust = to_snake_ident(sysml);
@@ -1200,6 +1247,21 @@ pub(crate) fn rust_name(sysml: &str) -> Res<String> {
     match back == sysml {
         true => Ok(rust),
         false => Err(format!("the name `{sysml}` would become `{back}`")),
+    }
+}
+
+/// `power` becomes `heater.power` for each name in `names`.
+fn put_in_front(tree: &mut Expr, names: &BTreeSet<&str>, subject: &str) {
+    let inside = |e: &mut Expr| put_in_front(e, names, subject);
+    match tree {
+        Expr::Ref(path) if path.len() == 1 && names.contains(path[0].as_str()) => {
+            path.insert(0, subject.to_string());
+        }
+        Expr::WithUnit(e, _) | Expr::Neg(e) | Expr::Not(e) => inside(e),
+        Expr::Bin(_, l, r) | Expr::Range(l, r) => [l, r].into_iter().for_each(|e| inside(e)),
+        Expr::If(c, t, e) => [c, t, e].into_iter().for_each(|e| inside(e)),
+        Expr::Call(_, args) => args.iter_mut().for_each(inside),
+        _ => {}
     }
 }
 

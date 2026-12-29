@@ -1,0 +1,37 @@
+pkg M {
+  item Start { attr level = 1.0 [1] }
+  part Heater {
+    attr rated = 100.0 [W]
+    attr power = 0.0 [W] @role(power)
+    attr temp = 300.0 [K]
+    attr cap = 100.0 [J/K]
+    attr least = 0.5 [1]
+    exhibit Mode
+  }
+  part Strong :> Heater { attr :>> rated = 200.0 [W] }
+  action TurnOn(h: &mut Heater) { h.power = h.rated }
+  action TurnOff(h: &mut Heater) { h.power = 0.0 [W] }
+  state Mode on Heater {
+    initial Idle
+    mode Idle entry: TurnOff
+    mode Run entry: TurnOn
+    on Start from Idle -> Run when event.level >= least
+  }
+  calc warm(power: W, cap: J/K) -> K/s (rate_of: Heater::temp) { power / cap }
+  req Cool "T-1" {
+    attr t = 0.0 [K]
+    attr lim = 306.0 [K]
+    require t <= lim
+  }
+  req Power "P-1" {
+    attr total = 0.0 [W]
+    attr lim = 250.0 [W]
+    require total <= lim
+  }
+  part Unit { 
+    part a : Heater
+    part b : Strong
+    satisfy Cool id: "T-1" by b (bind t = b.temp)
+    satisfy Power id: "P-1" (bind total = budget(power))
+  }
+}

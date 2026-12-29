@@ -275,11 +275,11 @@ fn emit_model_fn(model: &Model, out: &mut String) {
         out,
         "/// Builds the complete `sysml_ir::Model` from all lifted packages."
     );
-    let _ = writeln!(out, "pub fn sysml_model() -> ::sysml_ir::Model {{");
-    let _ = writeln!(out, "    ::sysml_ir::Model::new(vec![");
+    let _ = writeln!(out, "pub fn sysml_model() -> ::sysml_dsl::ir::Model {{");
+    let _ = writeln!(out, "    ::sysml_dsl::ir::Model::new(vec![");
     for pkg in &model.packages {
         let function = match safety::is_metadata_package(pkg) {
-            true => format!("::sysml_ir::{}", safety::METADATA_PACKAGE_FN),
+            true => format!("::sysml_dsl::ir::{}", safety::METADATA_PACKAGE_FN),
             false => format!("{}::sysml_package", to_snake_ident(&pkg.name)),
         };
         let _ = writeln!(out, "        {function}(),");

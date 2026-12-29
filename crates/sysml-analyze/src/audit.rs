@@ -408,6 +408,26 @@ fn audit_report(
     apply_maturity(&mut report, TbdPhase::Concept, strict);
     report
 }
+/// How far `model` is, without a look at its text.
+pub fn readiness_of(model: &Model) -> ReadinessSummary {
+    sysml_ir::scope::analyze(model, |model| {
+        let index = index_requirements(model);
+        let mut findings = Vec::new();
+        let gaps = Gaps {
+            orphans: &orphans(&index, &mut findings),
+            hollow: &hollow(&index, &mut findings),
+            has_twice: repeated_ids(&index, &mut findings),
+            tbd_ledger: &collect_tbd_ledger(model),
+        };
+        readiness(
+            model,
+            &index,
+            &gaps,
+            constrained(&index).map(label).collect(),
+        )
+    })
+}
+
 /// `REQ-1 (MaxMass)`
 fn label(e: &ReqDefEntry<'_>) -> String {
     format!("{} ({})", requirement_id(e.def), e.def.name)

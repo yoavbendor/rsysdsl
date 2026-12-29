@@ -117,6 +117,54 @@ impl<'m, 'a> Objects<'m, 'a> {
         (0..self.all.len()).filter(is_it).collect()
     }
 
+    /// The parts that the system has: whatever is in no other part, and all in it. A definition of
+    /// which each part has values of its own is none of them, nor is one that only others
+    /// specialize, nor another kind of a part that the system does not have.
+    pub fn in_use(&self) -> BTreeSet<usize> {
+        let user_parts = || self.idx.user_parts.iter().map(|(_, part)| *part);
+        let owned = |part: &&'a PartDef| part.parts.iter().filter(|p| !p.is_ref);
+        let kinds = user_parts().flat_map(|part| owned(&part));
+        let kinds: BTreeSet<&str> = kinds
+            .filter_map(|p| p.type_names.first().map(|t| last(t)))
+            .collect();
+        let is_a = |a: &str, b: &str| self.idx.specializes_or_eq(a, b);
+        let is_kind_of_part = |part: &PartDef| {
+            let related = |kind: &&str| is_a(kind, &part.name) || is_a(&part.name, kind);
+            part.is_abstract || kinds.iter().any(related)
+        };
+        let roots = user_parts().filter(|part| !is_kind_of_part(part));
+        let mut open: Vec<usize> = roots.filter_map(|part| self.of_def(&part.name)).collect();
+        let mut out = BTreeSet::new();
+        while let Some(object) = open.pop() {
+            if out.insert(object) {
+                let lineage = self.idx.lineage(self.all[object].def).into_iter();
+                let names = lineage.flat_map(|d| owned(&d)).filter_map(usage_name);
+                open.extend(names.filter_map(|name| self.child(object, name)));
+            }
+        }
+        out
+    }
+
+    /// The parts in use that are a `name` and have values of their own. Two that share all that a
+    /// `name` has are one and the same for its states.
+    pub fn apart(&self, name: &str) -> Vec<usize> {
+        let in_use = self.in_use();
+        let mut out: Vec<usize> = Vec::new();
+        let base = self.of_def(name);
+        let names: Vec<&str> =
+            base.map_or(Vec::new(), |b| self.all[b].values.keys().copied().collect());
+        let shared = |a: usize, b: usize| {
+            let same = |n: &&str| self.all[a].values.get(n) == self.all[b].values.get(n);
+            names.iter().all(same)
+        };
+        for object in self.that_are(name) {
+            if in_use.contains(&object) && !out.iter().any(|o| shared(*o, object)) {
+                out.push(object);
+            }
+        }
+        out
+    }
+
     /// Readable label for `object` (`Parent::child` for instances, otherwise the part def name).
     pub fn label(&self, object: usize) -> String {
         let obj = &self.all[object];
@@ -225,6 +273,27 @@ impl<'m, 'a> Objects<'m, 'a> {
         }
     }
 
+    /// Each value of a part that is the only one of its kind where it is, as `Unit::motor::power`.
+    pub fn only_ones(&self) -> Vec<(String, usize)> {
+        let mut out = Vec::new();
+        for (_, part) in &self.idx.user_parts {
+            for child in part.parts.iter().filter(|c| !c.is_ref) {
+                let Some(name) = usage_name(child) else {
+                    continue;
+                };
+                let known = self.instances.contains_key(&(part.name.as_str(), name));
+                let def = child.type_names.first().and_then(|t| self.of_def(t));
+                let Some(object) = def.filter(|_| !known) else {
+                    continue;
+                };
+                for (value, slot) in &self.all[object].values {
+                    out.push((format!("{}::{name}::{value}", part.name), *slot));
+                }
+            }
+        }
+        out
+    }
+
     /// One value for each name in `attrs`, which have the nearest declaration first.
     fn add_values(&mut self, object: usize, owner: &str, attrs: &[&'a AttributeUsage]) {
         for name in attrs.iter().filter_map(|a| a.known_as()) {
@@ -266,7 +335,10 @@ impl<'m, 'a> Objects<'m, 'a> {
         let mut open = BTreeSet::new();
         let out = self.total_below(object, role, &mut open)?;
         match out.is_empty() {
-            true => Err(format!("no part has a value with the role {role:?}")),
+            true => Err(format!(
+                "no part has a value with the role {role:?}: mark them, `@role({name})` or in Rust `budget = \"{name}\"`",
+                name = role.as_str()
+            )),
             false => Ok(out),
         }
     }

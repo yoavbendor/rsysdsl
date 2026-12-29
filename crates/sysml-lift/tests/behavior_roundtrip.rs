@@ -497,3 +497,28 @@ fn one_action_on_entry_and_exit_has_a_rust_form() {
         "a name that Rust cannot keep is reported"
     );
 }
+
+/// Another tool may write a law on plain numbers. Rust has it on the part, by whose values it goes.
+#[test]
+fn a_law_on_numbers_becomes_one_on_the_part() {
+    let (rust, dropped) = to_rust(
+        "package P {
+    part def Tank {
+        attribute level : Real = 1.0;
+        attribute inflow : Real = 0.5;
+        attribute area : Real = 2.0;
+    }
+    calc def rising {
+        @RateOf { feature = \"Tank::level\"; }
+        in inflow : Real;
+        in area : Real;
+        return result : Real = inflow / area;
+    }
+    metadata def RateOf { attribute feature : String; }
+}",
+    );
+    assert!(dropped.is_empty(), "{dropped:#?}");
+    assert!(rust.contains("(rate_of = Tank::level)"), "{rust}");
+    assert!(rust.contains("tank: &Tank"), "{rust}");
+    assert!(rust.contains("tank.inflow / tank.area"), "{rust}");
+}

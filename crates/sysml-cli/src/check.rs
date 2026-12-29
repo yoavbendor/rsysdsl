@@ -2,7 +2,7 @@
 //! designed to minimize cognitive load for small LLMs and human engineers.
 
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sysml_analyze::advice::audit_fix;
 use sysml_analyze::model_checks::{lint_problems, unused_allowances};
@@ -39,6 +39,8 @@ pub struct CheckReport {
     pub emitted_sysml: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<sysml_analyze::ReadinessSummary>,
+    /// How many gaps the model names (`TBD`): it can be right and still not finished.
+    pub open_tbds: usize,
     pub diagnostics: Vec<CheckDiagnostic>,
 }
 
@@ -51,6 +53,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
         stage_reached: "rustc".into(),
         emitted_sysml: None,
         readiness: None,
+        open_tbds: 0,
         diagnostics: model.compile()?,
     };
     let Some(emitter) = &model.emitter else {
@@ -74,6 +77,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     let audit = audit_units_with_lib(&units, &lifted, None, library.as_deref(), true);
     report.stage_reached = "audit".into();
     report.readiness = Some(audit.readiness.clone());
+    report.open_tbds = audit.tbd_count;
     report.diagnostics = audit.findings.iter().map(of_audit).collect();
     if !audit.ok {
         locate::attach_rust_locations(&model.dir, &mut report.diagnostics);
@@ -178,52 +182,111 @@ fn of_ir_diag(d: sysml_analyze::IrDiagnostic) -> CheckDiagnostic {
     }
 }
 
-/// Check a `.msysml` file (with optional frozen packages and patch overlay) without `rustc`.
-pub fn run_check_msysml(
+/// What `rsysdsl check` looks at beside the `.msysml` file itself.
+pub(crate) struct MsysmlOptions<'a> {
+    pub patches: &'a [PathBuf],
+    pub baseline: Option<&'a Path>,
+    pub freezes: &'a [String],
+    pub skip_lint: bool,
+    pub no_stdlib: bool,
+}
+
+/// Check a `.msysml` file, with patches on it and packages that must not change, without `rustc`.
+pub(crate) fn run_check_msysml(
     file: &Path,
-    patches: &[std::path::PathBuf],
-    freezes: &[String],
-    skip_lint: bool,
-    no_stdlib: bool,
+    options: &MsysmlOptions<'_>,
 ) -> Result<CheckReport, String> {
-    let src = std::fs::read_to_string(file)
-        .map_err(|e| format!("failed to read '{}': {e}", file.display()))?;
     let mut session = sysml_micro::MicroSession::new();
-    let mut micro = session.apply_patch(&src, !no_stdlib && patches.is_empty());
-    let mut stage = if micro.stdlib_audited {
-        "audit"
-    } else {
-        "micro"
-    };
-    if micro.ok {
-        for pkg in freezes {
-            session.freeze_package(pkg);
+    let mut sources: Vec<(&Path, String)> = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut stage = "micro";
+    let mut ok = true;
+    let files = std::iter::once(file).chain(options.patches.iter().map(PathBuf::as_path));
+    for (i, path) in files.enumerate() {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+        let is_last = i == options.patches.len();
+        let micro = session.apply_patch(&text, !options.no_stdlib && is_last);
+        sources.push((path, text));
+        diagnostics = micro_diagnostics_to_check(path, &micro, options.skip_lint);
+        if micro.stdlib_audited {
+            stage = "audit";
         }
-        for (idx, patch) in patches.iter().enumerate() {
-            let text = std::fs::read_to_string(patch)
-                .map_err(|e| format!("failed to read patch '{}': {e}", patch.display()))?;
-            micro = session.apply_patch(&text, !no_stdlib && idx + 1 == patches.len());
-            if micro.stdlib_audited {
-                stage = "audit";
-            }
-            if !micro.ok {
-                break;
-            }
+        ok = micro.ok;
+        if ok && i == 0 {
+            diagnostics.extend(is_empty(&session).then(|| nothing_in(path)));
+            diagnostics.extend(freeze(&mut session, options.freezes));
+            ok = diagnostics.iter().all(|d| d.severity != Severity::Error);
+        }
+        if !ok {
+            break;
         }
     }
-    let mut diagnostics = micro_diagnostics_to_check(file, &micro, skip_lint);
-    if micro.diagnostics.iter().any(|d| d.code == "frozen_package") {
+    if let (true, Some(baseline)) = (ok, options.baseline) {
+        let changed = changed_since(baseline, &session, options.freezes)?;
+        ok = changed.is_empty();
+        diagnostics.extend(changed);
+    }
+    if diagnostics.iter().any(|d| d.stage == "freeze") {
         stage = "freeze";
     }
-    let ok = micro.ok && run_msysml_bfs(file, &src, &session, &mut stage, &mut diagnostics);
+    let ok = ok && run_msysml_bfs(&sources, &session, &mut stage, &mut diagnostics);
+    let model = session.model();
     Ok(CheckReport {
         ok,
         crate_dir: file.display().to_string(),
         stage_reached: stage.into(),
         emitted_sysml: None,
-        readiness: None,
+        readiness: ok.then(|| sysml_analyze::readiness_of(&model)),
+        open_tbds: sysml_analyze::collect_tbd_ledger(&model).len(),
         diagnostics,
     })
+}
+
+fn is_empty(session: &sysml_micro::MicroSession) -> bool {
+    let packages = session.model().packages;
+    packages
+        .iter()
+        .all(|p| p.comes_with_the_tool() || p.members.is_empty())
+}
+
+fn nothing_in(file: &Path) -> CheckDiagnostic {
+    let mut out = CheckDiagnostic::new(
+        "micro",
+        Severity::Error,
+        "[empty_model] there is no model in the file".into(),
+        "fix: write a package: `pkg Name { part Thing { attr mass = 1.0 [kg] } }`".into(),
+    );
+    out.file = Some(file.display().to_string());
+    out
+}
+
+/// Locks the packages; what it returns are the names that no package has.
+fn freeze(session: &mut sysml_micro::MicroSession, names: &[String]) -> Vec<CheckDiagnostic> {
+    let model = session.model();
+    let is_there = |name: &&String| model.packages.iter().any(|p| p.name == **name);
+    names
+        .iter()
+        .filter(is_there)
+        .for_each(|n| session.freeze_package(n));
+    let unknown = names.iter().filter(|n| !is_there(n));
+    unknown
+        .map(|name| of_ir_diag(sysml_analyze::no_such_package(name, &model)))
+        .collect()
+}
+
+/// The packages of `names` that differ from those in the file `baseline`.
+fn changed_since(
+    baseline: &Path,
+    session: &sysml_micro::MicroSession,
+    names: &[String],
+) -> Result<Vec<CheckDiagnostic>, String> {
+    let units = crate::source::read_units_with_std(&[baseline.to_path_buf()])?;
+    let before = crate::source::lifted_model(&units)?;
+    // Both models from their text, as one written in SysML has no other form.
+    let now = lift_sysml_units(&[("now.sysml".into(), session.emit_sysml())]).model;
+    let changed = sysml_analyze::check_frozen_packages(&before, &now, names);
+    Ok(changed.into_iter().map(of_ir_diag).collect())
 }
 
 fn micro_diagnostics_to_check(
@@ -257,8 +320,7 @@ fn micro_diagnostics_to_check(
 }
 
 fn run_msysml_bfs(
-    file: &Path,
-    src: &str,
+    sources: &[(&Path, String)],
     session: &sysml_micro::MicroSession,
     stage: &mut &str,
     diagnostics: &mut Vec<CheckDiagnostic>,
@@ -269,7 +331,7 @@ fn run_msysml_bfs(
     }
     let unreachable: Vec<_> = machines
         .iter()
-        .flat_map(|m| unreachable_states_msysml(file, src, m))
+        .flat_map(|m| unreachable_states_msysml(sources, m))
         .collect();
     let ok = unreachable.is_empty();
     diagnostics.extend(unreachable);
@@ -277,25 +339,29 @@ fn run_msysml_bfs(
 }
 
 fn unreachable_states_msysml<'a>(
-    file: &'a Path,
-    src: &'a str,
+    sources: &'a [(&Path, String)],
     machine: &'a sysml_sim::bfs::IrStateMachineReport,
 ) -> impl Iterator<Item = CheckDiagnostic> + use<'a> {
     let (package, name) = (&machine.package, &machine.state_machine);
     let start = machine.initial_state.as_deref().unwrap_or("<initial>");
-    let fname = file.display().to_string();
-    machine.unreachable_states.iter().map(move |state| CheckDiagnostic {
-        stage: "model-check".into(),
-        severity: Severity::Error,
-        file: Some(fname.clone()),
-        line: locate::find_msysml_state_line(src, name, state),
-        code: Some("FSM-UNREACHABLE".into()),
-        message: format!(
-            "[FSM-UNREACHABLE] {package}::{name}: state `{state}` is unreachable from `{start}`"
-        ),
-        fix: format!(
-            "fix: add a transition reaching `{state}` from `{start}` in `state {name}`, or remove `mode {state}`."
-        ),
+    machine.unreachable_states.iter().map(move |state| {
+        // The last file that has the state: a patch says it anew.
+        let place = sources.iter().rev().find_map(|(file, text)| {
+            Some((*file, locate::find_msysml_state_line(text, name, state)?))
+        });
+        CheckDiagnostic {
+            stage: "model-check".into(),
+            severity: Severity::Error,
+            file: place.map(|(file, _)| file.display().to_string()),
+            line: place.map(|(_, line)| line),
+            code: Some("FSM-UNREACHABLE".into()),
+            message: format!(
+                "[FSM-UNREACHABLE] {package}::{name}: state `{state}` is unreachable from `{start}`"
+            ),
+            fix: format!(
+                "fix: add a transition reaching `{state}` from `{start}` in `state {name}`, or remove `mode {state}`."
+            ),
+        }
     })
 }
 
@@ -395,7 +461,11 @@ pub fn render_check_markdown(report: &CheckReport) -> String {
         if let Some(line) = readiness_line {
             out.push_str(&line);
         }
-        for d in report.diagnostics.iter().filter(|d| d.stage == "checks") {
+        if report.open_tbds > 0 {
+            out.push_str(&format!("Open: {} TBD(s)\n", report.open_tbds));
+        }
+        let to_show = |d: &&CheckDiagnostic| d.stage == "checks" || d.stage == "micro";
+        for d in report.diagnostics.iter().filter(to_show) {
             out.push_str(&format!("[{}] {}\n   {}\n", d.severity, d.message, d.fix));
         }
         return out;

@@ -188,9 +188,6 @@ impl Body {
     pub fn f64_eq(&mut self) {
         self.code.push(0x61);
     }
-    pub fn f64_ne(&mut self) {
-        self.code.push(0x62);
-    }
     pub fn f64_lt(&mut self) {
         self.code.push(0x63);
     }
