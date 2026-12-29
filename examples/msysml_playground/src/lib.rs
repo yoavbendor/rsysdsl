@@ -14,6 +14,7 @@ use sysml_sim::bfs::check_ir_state_machines;
 use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView};
 
 mod net_bridge;
+mod symbols;
 
 /// JSON payload returned by [`compile_playground`] and the WASM `compile` export.
 #[derive(Debug, Clone, Serialize)]
@@ -22,6 +23,7 @@ pub struct PlaygroundOutput {
     pub error_count: usize,
     pub warning_count: usize,
     pub diagnostics: Vec<MicroDiagnostic>,
+    pub symbols: Vec<symbols::SymbolSpan>,
     pub sysml_text: Option<String>,
     pub view_html: Option<String>,
     pub paint_html: Option<String>,
@@ -91,11 +93,13 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSessi
         (None, None, None)
     };
 
+    let symbols = symbols::extract_symbols(src);
     let out = PlaygroundOutput {
         ok,
         error_count,
         warning_count,
         diagnostics,
+        symbols,
         sysml_text,
         view_html,
         paint_html,
@@ -422,5 +426,29 @@ mod tests {
         );
         let reset = ns.reset().expect("reset");
         assert!(reset["bundle"]["nodes"].as_array().unwrap().len() >= 15);
+    }
+
+    #[test]
+    fn sdv_symbols_map_pkg_and_net_declarations() {
+        let src = include_str!("../../sdv/sdv.msysml");
+        let out = compile_playground(src);
+        assert!(out.ok, "{:#?}", out.diagnostics);
+        let find = |kind: &str, name: &str| {
+            out.symbols
+                .iter()
+                .find(|s| s.kind == kind && s.name == name)
+                .unwrap_or_else(|| panic!("missing symbol {kind} {name}"))
+        };
+        let sc = find("part", "SafetyController");
+        assert!(sc.end_line > sc.line);
+        let sw = find("bridge", "swFront");
+        assert!(sw.line > sc.line && sw.end_line >= sw.line);
+        let cam = find("sensor", "frontCamL");
+        assert!(cam.key.starts_with("SdvNetwork::"));
+        let stream = find("stream", "motionCmd");
+        assert!(stream.col_end > stream.col_start);
+        assert!(out.symbols.iter().any(|s| s.kind == "link"));
+        assert!(out.symbols.iter().any(|s| s.kind == "state"));
+        assert!(out.symbols.iter().any(|s| s.kind == "req"));
     }
 }

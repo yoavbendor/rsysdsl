@@ -118,6 +118,9 @@
   #editor { background: transparent; color: var(--ink); caret-color: var(--ink); z-index: 2; }
   .ed-line { display: block; min-height: var(--ed-lh); }
   .ed-line.pulse { background: rgba(220, 38, 38, 0.14); transition: background 0.6s ease; }
+  .ed-line.sym-hi { background: rgba(37, 99, 235, 0.13); border-left: 2px solid #2563eb; }
+  .ed-line.sym-hover { background: rgba(14, 165, 233, 0.10); }
+  .gutter-row.sym-hi { color: #2563eb; font-weight: 700; }
   .squiggle-err {
     text-decoration-line: underline; text-decoration-style: wavy;
     text-decoration-color: var(--err); text-decoration-thickness: 1.5px;
@@ -150,6 +153,9 @@
   }
   #sysml-wrap.active { visibility: visible; pointer-events: auto; z-index: 1; }
   #sysml-code { margin: 0; white-space: pre; }
+  .sysml-line { display: block; cursor: pointer; border-radius: 2px; }
+  .sysml-line:hover { background: rgba(14, 165, 233, 0.10); }
+  .sysml-line.sym-hi { background: rgba(37, 99, 235, 0.14); }
   .tok-kw { color: #0369a1; font-weight: 600; }
   .tok-str { color: #15803d; }
   .tok-com { color: #64748b; font-style: italic; }
@@ -639,6 +645,9 @@ const kpiMcuEl = document.getElementById("kpi-mcu");
 
 let wasmExports = null;
 let currentDiags = [];
+let currentSymbols = [];
+let activeSym = null;
+let hoverSym = null;
 let diagIdx = -1;
 let pulseLine = null;
 let lastSysmlText = "";
@@ -650,6 +659,11 @@ let netPlaying = true;
 let netOtaActive = false;
 let netFaultActive = false;
 let netSelected = null;
+let netSelectedLink = null;
+let netHoverNode = null;
+let netHoverLink = null;
+let netCursorNode = null;
+let netCursorLink = null;
 let netParticles = [];
 let netSparks = [];
 let netTraceLines = [];
@@ -680,7 +694,7 @@ function readWasmJson() {
 
 function highlightSysml(text) {
   const esc = escHtml(text);
-  return esc.replace(
+  const hl = esc.replace(
     /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\]|\\.)*"|\b(?:package|private|import|part|def|attribute|port|interface|end|connect|to|item|action|state|entry|then|transition|first|accept|if|requirement|require|constraint|satisfy|calc|in|out|return|exhibit|default|ref|flow|of|from|by)\b|\[[^\]]+\])/g,
     (m) => {
       if (m.startsWith("//") || m.startsWith("/*")) return `<span class="tok-com">${m}</span>`;
@@ -689,6 +703,49 @@ function highlightSysml(text) {
       return `<span class="tok-kw">${m}</span>`;
     }
   );
+  return hl.split("\n").map((lnHtml, i) => `<span class="sysml-line" data-idx="${i}">${lnHtml || " "}</span>`).join("");
+}
+
+function findSymbol(name, preferKinds) {
+  if (!name || !currentSymbols.length) return null;
+  const clean = String(name).trim().replace(/^'|'$/g, "").replace(/^"|"$/g, "");
+  const short = clean.includes("::") ? clean.split("::").pop() : clean.includes(".") ? clean.split(".").pop() : clean;
+  if (preferKinds && preferKinds.length) {
+    const exactKind = currentSymbols.find((s) => preferKinds.includes(s.kind) && (s.key === clean || s.name === short));
+    if (exactKind) return exactKind;
+  }
+  return (
+    currentSymbols.find((s) => s.key === clean) ||
+    currentSymbols.find((s) => s.name === clean) ||
+    currentSymbols.find((s) => s.name === short) ||
+    null
+  );
+}
+
+function highlightSymbol(sym, opts) {
+  const { scroll = true, focusEditor = false, selectName = true } = opts || {};
+  activeSym = sym || null;
+  renderOverlay();
+  if (!sym) return;
+  if (scroll) {
+    editor.scrollTop = Math.max(0, (sym.line - 1) * 20 - editor.clientHeight / 2 + 10);
+    syncScroll();
+  }
+  if (selectName) {
+    const start = lineColToOffset(editor.value, sym.line, sym.col_start || 1).offset;
+    const end = lineColToOffset(editor.value, sym.line, sym.col_end || (sym.col_start || 1) + sym.name.length).offset;
+    if (focusEditor) editor.focus();
+    editor.setSelectionRange(start, Math.max(start, end));
+    updateCursorPos(true);
+  }
+}
+
+function setHoverSymbol(sym) {
+  const prevKey = hoverSym ? `${hoverSym.key}:${hoverSym.line}` : "";
+  const nextKey = sym ? `${sym.key}:${sym.line}` : "";
+  if (prevKey === nextKey) return;
+  hoverSym = sym || null;
+  renderOverlay();
 }
 
 function syncScroll() {
@@ -697,10 +754,28 @@ function syncScroll() {
   gutter.scrollTop = editor.scrollTop;
 }
 
-function updateCursorPos() {
+function updateCursorPos(skipReverse) {
   const before = editor.value.slice(0, editor.selectionStart);
   const lines = before.split("\n");
-  cursorPos.textContent = `Ln ${lines.length}, Col ${lines[lines.length - 1].length + 1}`;
+  const curLn = lines.length;
+  cursorPos.textContent = `Ln ${curLn}, Col ${lines[lines.length - 1].length + 1}`;
+  if (skipReverse === true || !netState) return;
+  // Reverse sync: highlight matching node or link in the 2D network canvas.
+  const hit = currentSymbols
+    .filter((s) => curLn >= s.line && curLn <= s.end_line)
+    .sort((a, b) => (a.end_line - a.line) - (b.end_line - b.line))[0];
+  if (hit && ["sensor", "ecu", "mcu", "actuator", "station", "bridge"].includes(hit.kind)) {
+    const ni = netState.nodes.findIndex((n) => n.name === hit.name);
+    netCursorNode = ni >= 0 ? ni : null;
+    netCursorLink = null;
+  } else if (hit && hit.kind === "link") {
+    const li = netState.links.findIndex((l) => l.name === hit.name);
+    netCursorLink = li >= 0 ? li : null;
+    netCursorNode = null;
+  } else {
+    netCursorNode = null;
+    netCursorLink = null;
+  }
 }
 
 function renderOverlay() {
@@ -719,9 +794,15 @@ function renderOverlay() {
     const items = byLine.get(ln) || [];
     const hasErr = items.some((d) => String(d.severity).toLowerCase() === "error");
     const hasWarn = !hasErr && items.length > 0;
-    const cls = hasErr ? "err" : hasWarn ? "warn" : "";
-    gutterParts.push(`<div class="gutter-row ${cls}">${cls ? '<span class="gutter-dot"></span>' : ""}${ln}</div>`);
-    const lineCls = pulseLine === ln ? "ed-line pulse" : "ed-line";
+    const inActive = activeSym && ln >= activeSym.line && ln <= activeSym.end_line;
+    const inHover = !inActive && hoverSym && ln >= hoverSym.line && ln <= hoverSym.end_line;
+    const cls = hasErr ? "err" : hasWarn ? "warn" : inActive ? "sym-hi" : "";
+    gutterParts.push(`<div class="gutter-row ${cls}">${(hasErr || hasWarn) ? '<span class="gutter-dot"></span>' : ""}${ln}</div>`);
+    const lineClasses = ["ed-line"];
+    if (pulseLine === ln) lineClasses.push("pulse");
+    if (inActive) lineClasses.push("sym-hi");
+    else if (inHover) lineClasses.push("sym-hover");
+    const lineCls = lineClasses.join(" ");
     if (!items.length || text.length === 0) {
       codeParts.push(`<span class="${lineCls}">${escHtml(text) || " "}</span>`);
       continue;
@@ -1011,7 +1092,19 @@ function spawnDropSparks(src, peer) {
 }
 
 function updateInspector() {
-  if (!netState || netSelected === null) { netInspectorEl.hidden = true; return; }
+  if (!netState) { netInspectorEl.hidden = true; return; }
+  if (netSelected === null && netSelectedLink !== null) {
+    const lk = netState.links[netSelectedLink];
+    if (!lk) { netInspectorEl.hidden = true; return; }
+    const a = netState.nodes[lk.a]?.name || "a";
+    const b = netState.nodes[lk.b]?.name || "b";
+    const u = (netState.linkUtil[netSelectedLink] || 0) * 100;
+    const drops = Math.round(netState.linkDrops[netSelectedLink] || 0);
+    netInspectorEl.innerHTML = `<b>${escHtml(lk.name || "link")}</b> (link)<br>${escHtml(a)} &harr; ${escHtml(b)}<br>Util: ${u.toFixed(1)}% · Drops: ${drops}`;
+    netInspectorEl.hidden = false;
+    return;
+  }
+  if (netSelected === null) { netInspectorEl.hidden = true; return; }
   const n = netState.nodes[netSelected];
   if (!n) { netInspectorEl.hidden = true; return; }
   const clk = netState.nodeClock[netSelected] || {};
@@ -1103,8 +1196,11 @@ function drawNetFrame(dt) {
     const [bx, by] = nodeXY(lk.b);
     const u = netState.linkUtil[li] || 0;
     const drops = netState.linkDrops[li] || 0;
+    const lHi = netSelectedLink === li || netHoverLink === li || netCursorLink === li;
     ctx.save();
-    if (drops > 0 || u > 0.8) {
+    if (lHi) {
+      ctx.strokeStyle = "#f8fafc"; ctx.shadowColor = "#38bdf8"; ctx.shadowBlur = 14; ctx.lineWidth = 4.0;
+    } else if (drops > 0 || u > 0.8) {
       ctx.strokeStyle = "#ef4444"; ctx.shadowColor = "#ef4444"; ctx.shadowBlur = 10; ctx.lineWidth = 3.2;
     } else if (u > 0.45) {
       ctx.strokeStyle = "#f59e0b"; ctx.shadowColor = "#f59e0b"; ctx.shadowBlur = 6; ctx.lineWidth = 2.6;
@@ -1162,15 +1258,16 @@ function drawNetFrame(dt) {
     const clk = netState.nodeClock[i] || {};
     const mcu = netState.nodeMcu[i];
     const sel = netSelected === i;
+    const hov = netHoverNode === i || netCursorNode === i;
     const w = isBridge ? 82 : isSensor ? 76 : 90;
     const h = isBridge ? 42 : 34;
     const accent = isBridge ? "#38bdf8" : isSensor ? "#22d3ee" : clk.gm ? "#facc15" : n.name === "safetyController" ? "#34d399" : n.name === "connectivityCompute" ? "#fb7185" : "#818cf8";
 
     ctx.save();
     ctx.fillStyle = "#0f172a";
-    ctx.strokeStyle = sel ? "#f8fafc" : accent;
-    ctx.lineWidth = sel ? 2.5 : isBridge ? 2 : 1.4;
-    if (sel || clk.gm) { ctx.shadowColor = accent; ctx.shadowBlur = 10; }
+    ctx.strokeStyle = sel ? "#f8fafc" : hov ? "#7dd3fc" : accent;
+    ctx.lineWidth = sel ? 2.8 : hov ? 2.4 : isBridge ? 2 : 1.4;
+    if (sel || hov || clk.gm) { ctx.shadowColor = hov ? "#7dd3fc" : accent; ctx.shadowBlur = sel || hov ? 14 : 10; }
     ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, isBridge ? 6 : 8);
     ctx.fill(); ctx.stroke();
     ctx.restore();
@@ -1208,6 +1305,28 @@ function drawNetFrame(dt) {
   });
 }
 
+function hitTestNet(ev) {
+  if (!netState) return { node: null, link: null };
+  const r = netCanvas.getBoundingClientRect();
+  const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  let hitNode = null, bestN = 46;
+  netState.nodes.forEach((_, i) => {
+    const [x, y] = nodeXY(i);
+    const d = Math.hypot(mx - x, my - y);
+    if (d < bestN) { bestN = d; hitNode = i; }
+  });
+  if (hitNode !== null) return { node: hitNode, link: null };
+  let hitLink = null, bestL = 9;
+  netState.links.forEach((lk, li) => {
+    const [ax, ay] = nodeXY(lk.a), [bx, by] = nodeXY(lk.b);
+    const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((mx - ax) * dx + (my - ay) * dy) / len2)) : 0;
+    const d = Math.hypot(mx - (ax + t * dx), my - (ay + t * dy));
+    if (d < bestL) { bestL = d; hitLink = li; }
+  });
+  return { node: null, link: hitLink };
+}
+
 function tickNet(ts) {
   if (!netLastFrameTs) netLastFrameTs = ts;
   const dt = Math.min(0.05, (ts - netLastFrameTs) / 1000);
@@ -1225,19 +1344,89 @@ function tickNet(ts) {
   requestAnimationFrame(tickNet);
 }
 
+netCanvas.addEventListener("mousemove", (ev) => {
+  const { node, link } = hitTestNet(ev);
+  netHoverNode = node;
+  netHoverLink = link;
+  netCanvas.style.cursor = (node !== null || link !== null) ? "pointer" : "default";
+  if (node !== null && netState) {
+    setHoverSymbol(findSymbol(netState.nodes[node].name, ["sensor", "ecu", "mcu", "actuator", "station", "bridge"]));
+  } else if (link !== null && netState && netState.links[link].name) {
+    setHoverSymbol(findSymbol(netState.links[link].name, ["link"]));
+  } else {
+    setHoverSymbol(null);
+  }
+});
+netCanvas.addEventListener("mouseleave", () => {
+  netHoverNode = null;
+  netHoverLink = null;
+  setHoverSymbol(null);
+});
 netCanvas.addEventListener("click", (ev) => {
   if (!netState) return;
-  const r = netCanvas.getBoundingClientRect();
-  const mx = ev.clientX - r.left, my = ev.clientY - r.top;
-  let hit = null, best = 48;
-  netState.nodes.forEach((_, i) => {
-    const [x, y] = nodeXY(i);
-    const d = Math.hypot(mx - x, my - y);
-    if (d < best) { best = d; hit = i; }
-  });
-  netSelected = hit;
+  const { node, link } = hitTestNet(ev);
+  netSelected = node;
+  netSelectedLink = link;
   updateInspector();
+  if (node !== null) {
+    const sym = findSymbol(netState.nodes[node].name, ["sensor", "ecu", "mcu", "actuator", "station", "bridge"]);
+    if (sym) highlightSymbol(sym, { scroll: true, selectName: true });
+  } else if (link !== null && netState.links[link].name) {
+    const sym = findSymbol(netState.links[link].name, ["link"]);
+    if (sym) highlightSymbol(sym, { scroll: true, selectName: true });
+  } else {
+    highlightSymbol(null);
+  }
 });
+
+function parseSysmlDeclName(rawLine) {
+  const s = String(rawLine || "").trim();
+  const m = s.match(/^(?:private\s+)?(?:abstract\s+)?(?:part\s+def|port\s+def|interface\s+def|item\s+def|action\s+def|calc\s+def|state\s+def|requirement\s+def|enum\s+def|part|port|interface|item|action|calc|state|requirement|package|connection|stream)\s+['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/);
+  return m ? m[1] : null;
+}
+sysmlCode.addEventListener("click", (ev) => {
+  const lineEl = ev.target.closest(".sysml-line");
+  if (!lineEl) return;
+  const idx = Number(lineEl.dataset.idx);
+  const raw = lastSysmlText.split("\n")[idx] || "";
+  const name = parseSysmlDeclName(raw);
+  if (!name) return;
+  sysmlCode.querySelectorAll(".sysml-line.sym-hi").forEach((el) => el.classList.remove("sym-hi"));
+  lineEl.classList.add("sym-hi");
+  const sym = findSymbol(name);
+  if (sym) highlightSymbol(sym, { scroll: true, selectName: true });
+});
+
+function wireDiagramFrameEvents() {
+  try {
+    const doc = viewFrame.contentDocument;
+    if (!doc) return;
+    const resolveTarget = (target) => {
+      const el = target && target.closest ? target.closest("[data-element-name]") : null;
+      if (el) return el.getAttribute("data-element-name");
+      const textEl = target && target.closest ? target.closest("text") : null;
+      if (textEl) {
+        const label = (textEl.textContent || "").trim().replace(/^«[^»]+»\s*/, "").split(/\s*[:(]/)[0].trim();
+        if (label) return label;
+      }
+      return null;
+    };
+    doc.addEventListener("mouseover", (ev) => {
+      const name = resolveTarget(ev.target);
+      setHoverSymbol(name ? findSymbol(name) : null);
+    });
+    doc.addEventListener("mouseout", () => setHoverSymbol(null));
+    doc.addEventListener("click", (ev) => {
+      const name = resolveTarget(ev.target);
+      if (!name) return;
+      const sym = findSymbol(name);
+      if (sym) highlightSymbol(sym, { scroll: true, selectName: true });
+    });
+  } catch (_err) {
+    // Ignore if browser blocks same-origin srcdoc access.
+  }
+}
+viewFrame.addEventListener("load", wireDiagramFrameEvents);
 
 netPlayBtn.addEventListener("click", () => {
   netPlaying = !netPlaying;
@@ -1265,6 +1454,7 @@ document.getElementById("load-sdv-btn").addEventListener("click", () => {
   lessonSelect.value = "sdv";
   editor.value = LESSONS[0].src;
   pulseLine = null;
+  activeSym = null;
   runCompile(false);
 });
 new ResizeObserver(() => resizeNetCanvas()).observe(netCanvas.parentElement);
@@ -1281,6 +1471,7 @@ function runCompile(autoJump) {
   wasmExports.dealloc(ptr, bytes.length || 1);
   const res = readWasmJson();
 
+  currentSymbols = res.symbols || [];
   renderDiagnostics(res, ms);
   renderOverlay();
 

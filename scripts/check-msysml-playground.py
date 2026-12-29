@@ -62,6 +62,32 @@ def main() -> int:
         trace_count = page.locator("#net-trace .tr-line").count()
         assert trace_count >= 1, f"expected live packet trace lines, got {trace_count}"
 
+        # Verify clicking a SysML v2 Text declaration highlights and jumps in .msysml editor.
+        page.locator("#sysml-code .sysml-line", has_text="part def SafetyController").first.click()
+        page.wait_for_function(
+            "() => document.querySelectorAll('#editor-backdrop .ed-line.sym-hi').length >= 1",
+            timeout=5000,
+        )
+        sym_line_pkg = page.eval_on_selector(
+            "#editor",
+            "el => el.value.slice(0, el.selectionStart).split('\\n').length",
+        )
+        assert sym_line_pkg > 1, f"expected SafetyController jump > 1, got {sym_line_pkg}"
+
+        # Verify clicking a node on the 2D network canvas highlights the net block in .msysml.
+        net_line = page.eval_on_selector(
+            "#net-canvas",
+            """canvas => {
+              const r = canvas.getBoundingClientRect();
+              const ev = new MouseEvent('click', { clientX: r.left + r.width * 0.5, clientY: r.top + r.height * 0.48, bubbles: true });
+              canvas.dispatchEvent(ev);
+              return document.getElementById('editor').value.slice(0, document.getElementById('editor').selectionStart).split('\\n').length;
+            }""",
+        )
+        assert net_line >= 1, f"unexpected net line: {net_line}"
+        hi_count = page.locator("#editor-backdrop .ed-line.sym-hi").count()
+        assert hi_count >= 1, f"expected .ed-line.sym-hi after click, got {hi_count}"
+
         # Trigger OTA Storm and verify zero console errors.
         page.click("#net-ota-btn")
         page.wait_for_timeout(450)
