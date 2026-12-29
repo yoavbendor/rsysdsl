@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless Chromium smoke check for the two-panel `.msysml` learning playground."""
+"""Headless Chromium smoke check for the 3-panel `.msysml` + live SDV network playground."""
 
 import os
 import sys
@@ -28,32 +28,46 @@ def main() -> int:
     with sync_playwright() as p:
         exe = chromium_executable()
         browser = p.chromium.launch(executable_path=exe) if exe else p.chromium.launch()
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page = browser.new_page(viewport={"width": 1600, "height": 960})
         page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
         page.on("console", lambda msg: errors.append(f"console.error: {msg.text}") if msg.type == "error" else None)
 
         page.goto(page_path.as_uri(), wait_until="load")
         page.wait_for_function(
             "() => document.getElementById('status-badge').textContent.includes('PASS')",
-            timeout=15000,
+            timeout=20000,
         )
 
-        # Verify SysML v2 Text tab emits package Cooler.
+        # Verify SysML v2 Text tab emits both SDV architecture and SdvNetworkPkg.
         page.click("#tab-sysml")
         sysml_text = page.locator("#sysml-code").inner_text()
-        assert "package Cooler" in sysml_text, f"missing package Cooler in SysML text: {sysml_text[:200]}"
+        assert "package SoftwareDefinedVehicle" in sysml_text, f"missing SDV package: {sysml_text[:200]}"
+        assert "package SdvNetworkPkg" in sysml_text, f"missing SdvNetworkPkg: {sysml_text[-300:]}"
 
-        # Verify Diagram iframe and Live Paint iframe have compiled srcdoc content.
+        # Verify Diagram and Live Paint iframes have compiled srcdoc content.
         view_len = page.eval_on_selector("#view-frame", "el => (el.srcdoc || '').length")
         paint_len = page.eval_on_selector("#paint-frame", "el => (el.srcdoc || '').length")
         assert view_len > 500, f"view-frame srcdoc too short: {view_len}"
         assert paint_len > 500, f"paint-frame srcdoc too short: {paint_len}"
 
-        # Click Live Paint tab cleanly.
-        page.click("#tab-paint")
-        assert "active" in (page.get_attribute("#paint-frame", "class") or "")
+        # Verify 2D network canvas is sized, advancing, and emitting traces.
+        box = page.locator("#net-canvas").bounding_box()
+        assert box and box["width"] > 200 and box["height"] > 200, f"invalid canvas box: {box}"
+        page.wait_for_function(
+            "() => parseFloat((document.getElementById('net-time').textContent || '').replace(/[^0-9.]/g,'')) > 0.05",
+            timeout=10000,
+        )
+        frames = int((page.locator("#kpi-frames").inner_text() or "0").replace(",", ""))
+        assert frames > 0, f"expected live network frames > 0, got {frames}"
+        trace_count = page.locator("#net-trace .tr-line").count()
+        assert trace_count >= 1, f"expected live packet trace lines, got {trace_count}"
 
-        # Break the model and assert status bar, red underline, and selection jump.
+        # Trigger OTA Storm and verify zero console errors.
+        page.click("#net-ota-btn")
+        page.wait_for_timeout(450)
+        assert "active-storm" in (page.get_attribute("#net-ota-btn", "class") or "")
+
+        # Switch back to Diagram tab, break the model, assert red underline & jump.
         page.click("#tab-diagram")
         page.click("#break-btn")
         page.wait_for_function(
@@ -71,12 +85,24 @@ def main() -> int:
         assert sel_line > 1, f"expected selection to jump to error line, got line {sel_line}"
         assert "stale" in (page.get_attribute("#right-body", "class") or ""), "expected stale indicator"
 
+        # Switch to non-networked Cooler lesson and assert clean empty overlay.
+        page.select_option("#lesson-select", "cooler")
+        page.wait_for_function(
+            "() => document.getElementById('status-badge').textContent.includes('PASS')",
+            timeout=10000,
+        )
+        assert page.locator("#net-empty").is_visible(), "expected #net-empty visible for cooler lesson"
+
         browser.close()
 
     if errors:
         print("browser errors:\n" + "\n".join(errors), file=sys.stderr)
         return 1
-    print(f"OK: {page_path} (view={view_len} B, paint={paint_len} B, squiggles={sq_count}, jumped_line={sel_line})")
+    print(
+        f"OK: {page_path} (view={view_len} B, paint={paint_len} B, "
+        f"net={int(box['width'])}x{int(box['height'])}, frames={frames}, "
+        f"traces={trace_count}, squiggles={sq_count}, jumped_line={sel_line})"
+    )
     return 0
 
 

@@ -46,7 +46,7 @@ def build_wasm(root: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path, required=True, help="output HTML path")
-    parser.add_argument("--max-kib", type=int, default=10000, help="maximum WASM size in KiB")
+    parser.add_argument("--max-kib", type=int, default=11500, help="maximum WASM size in KiB")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
@@ -56,9 +56,14 @@ def main() -> None:
     marker = "__MSYSML_PLAYGROUND_WASM_BASE64__"
     if template.count(marker) != 1:
         raise SystemExit(f"playground.html: expected exactly one {marker}")
+    sdv_marker = "__SDV_MSYSML_JSON__"
+    if template.count(sdv_marker) != 1:
+        raise SystemExit(f"playground.html: expected exactly one {sdv_marker}")
+    sdv_src = (root / "examples/sdv/sdv.msysml").read_text(encoding="utf-8")
     encoded = base64.b64encode(wasm.read_bytes()).decode("ascii")
+    out_html = template.replace(marker, encoded).replace(sdv_marker, json.dumps(sdv_src))
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(template.replace(marker, encoded), encoding="utf-8")
+    args.output.write_text(out_html, encoding="utf-8")
     print(f"wrote {args.output.resolve()} ({kib} KiB module)")
     if args.max_kib and kib > args.max_kib:
         raise SystemExit(f"error: module is {kib} KiB, exceeds limit of {args.max_kib} KiB")

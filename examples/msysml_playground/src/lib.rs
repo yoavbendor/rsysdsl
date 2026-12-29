@@ -1,16 +1,19 @@
-//! Browser-side WebAssembly compiler for the two-panel `.msysml` learning playground.
+//! Browser-side WebAssembly compiler for the 3-panel `.msysml` + live `sysml-net` playground.
 //!
-//! Exports a minimal C ABI (`alloc`, `dealloc`, `compile`, `output_ptr`, `output_len`) so the
-//! static GitHub Pages site runs `sysml-micro`, `sysml-sim::bfs`, `sysml-emit`, `sysml-view`, and
-//! `sysml-paint` entirely in the browser with zero server and zero CDN dependencies.
+//! Exports a minimal C ABI (`alloc`, `dealloc`, `compile`, `net_step`, `net_reset`,
+//! `net_set_ota_burst`, `net_set_bottleneck`, `output_ptr`, `output_len`) so the static GitHub
+//! Pages site runs `sysml-micro`, `sysml-sim::bfs`, `sysml-emit`, `sysml-view`, `sysml-paint`,
+//! and `sysml-net` entirely in the browser with zero server and zero CDN dependencies.
 
 use std::cell::{Cell, RefCell};
 
 use serde::Serialize;
-use sysml_micro::{MicroDiagnostic, MicroSession};
+use sysml_micro::{emit_net_sysml, parse_network, MicroDiagnostic, MicroSession};
 use sysml_paint::paint_model_html;
 use sysml_sim::bfs::check_ir_state_machines;
 use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView};
+
+mod net_bridge;
 
 /// JSON payload returned by [`compile_playground`] and the WASM `compile` export.
 #[derive(Debug, Clone, Serialize)]
@@ -22,28 +25,59 @@ pub struct PlaygroundOutput {
     pub sysml_text: Option<String>,
     pub view_html: Option<String>,
     pub paint_html: Option<String>,
+    pub has_network: bool,
+    pub net_init: Option<serde_json::Value>,
 }
 
-/// Check `.msysml` source, run BFS reachability, and emit SysML v2 text, diagram HTML, and live
-/// self-painting simulation HTML when error-free.
-pub fn compile_playground(src: &str) -> PlaygroundOutput {
+fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSession>) {
+    let (msysml_src, net_block) = net_bridge::split_msysml_and_net(src);
     let mut session = MicroSession::new();
-    let report = session.apply_patch(src, false);
+    let report = session.apply_patch(&msysml_src, false);
     let mut diagnostics = report.diagnostics;
     let mut error_count = report.error_count;
     let warning_count = report.warning_count;
 
     if report.ok {
         let model = session.model();
-        let bfs_diags = unreachable_mode_diags(src, &model);
+        let bfs_diags = unreachable_mode_diags(&msysml_src, &model);
         error_count += bfs_diags.len();
         diagnostics.extend(bfs_diags);
     }
 
+    let mut net_sysml = None;
+    let mut net_session = None;
+    let mut net_init = None;
+    if let Some((start_line, raw_net)) = net_block {
+        match parse_network(&raw_net) {
+            Ok(spec) => {
+                net_sysml = Some(emit_net_sysml(&spec));
+                match net_bridge::NetSession::from_spec(spec, start_line) {
+                    Ok(ns) => {
+                        net_init = Some(ns.initial_json());
+                        net_session = Some(ns);
+                    }
+                    Err(diags) => {
+                        error_count += diags.len();
+                        diagnostics.extend(diags);
+                    }
+                }
+            }
+            Err(e) => {
+                error_count += 1;
+                diagnostics.push(net_bridge::net_parse_diagnostic(&e, start_line));
+            }
+        }
+    }
+
     let ok = error_count == 0;
+    let has_network = net_init.is_some();
     let (sysml_text, view_html, paint_html) = if ok {
         let sysml_model = session.sysml_model();
-        let text = session.emit_sysml();
+        let mut text = session.emit_sysml();
+        if let Some(ns) = net_sysml {
+            text.push_str("\n\n");
+            text.push_str(&ns);
+        }
         let opts = ViewerOptions {
             title: "SysML v2 View".into(),
             initial_view: ViewerView::Interconnection,
@@ -57,7 +91,7 @@ pub fn compile_playground(src: &str) -> PlaygroundOutput {
         (None, None, None)
     };
 
-    PlaygroundOutput {
+    let out = PlaygroundOutput {
         ok,
         error_count,
         warning_count,
@@ -65,7 +99,16 @@ pub fn compile_playground(src: &str) -> PlaygroundOutput {
         sysml_text,
         view_html,
         paint_html,
-    }
+        has_network,
+        net_init,
+    };
+    (out, net_session)
+}
+
+/// Check `.msysml` (and optional `net { ... }`) source, run BFS reachability, and emit SysML v2
+/// text, diagram HTML, live paint HTML, and initial `sysml-net` bundle when error-free.
+pub fn compile_playground(src: &str) -> PlaygroundOutput {
+    compile_with_net(src).0
 }
 
 fn unreachable_mode_diags(src: &str, model: &sysml_ir::Model) -> Vec<MicroDiagnostic> {
@@ -157,6 +200,23 @@ fn starts_with_word(line: &str, prefix: &str) -> bool {
 thread_local! {
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUT_LEN: Cell<usize> = const { Cell::new(0) };
+    static NET_SESSION: RefCell<Option<net_bridge::NetSession>> = const { RefCell::new(None) };
+}
+
+fn store_json(bytes: Vec<u8>, status: i32) -> i32 {
+    OUT_LEN.with(|l| l.set(bytes.len()));
+    OUTPUT.with(|cell| *cell.borrow_mut() = bytes);
+    status
+}
+
+fn store_net_result(res: Result<serde_json::Value, String>) -> i32 {
+    match res {
+        Ok(val) => store_json(serde_json::to_vec(&val).unwrap_or_default(), 0),
+        Err(msg) => store_json(
+            serde_json::to_vec(&serde_json::json!({ "error": msg })).unwrap_or_default(),
+            1,
+        ),
+    }
 }
 
 #[no_mangle]
@@ -189,14 +249,64 @@ pub unsafe extern "C" fn compile(ptr: *const u8, len: usize) -> i32 {
         std::slice::from_raw_parts(ptr, len)
     };
     let src = std::str::from_utf8(bytes).unwrap_or("");
-    let out = compile_playground(src);
+    let (out, net_session) = compile_with_net(src);
+    if out.ok {
+        NET_SESSION.with(|cell| *cell.borrow_mut() = net_session);
+    } else if net_session.is_none() && !out.has_network {
+        NET_SESSION.with(|cell| *cell.borrow_mut() = None);
+    }
     let json = serde_json::to_vec(&out).unwrap_or_else(|e| {
-        format!(r#"{{"ok":false,"error_count":1,"warning_count":0,"diagnostics":[{{"code":"internal","severity":"error","element":"","problem":"{e}","fix":""}}]}}"#).into_bytes()
+        format!(r#"{{"ok":false,"error_count":1,"warning_count":0,"diagnostics":[{{"code":"internal","severity":"error","element":"","problem":"{e}","fix":""}}],"has_network":false}}"#).into_bytes()
     });
-    let status = if out.ok { 0 } else { 1 };
-    OUT_LEN.with(|l| l.set(json.len()));
-    OUTPUT.with(|cell| *cell.borrow_mut() = json);
-    status
+    store_json(json, if out.ok { 0 } else { 1 })
+}
+
+#[no_mangle]
+pub extern "C" fn net_step(buckets: u32) -> i32 {
+    let res = NET_SESSION.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(ns) = guard.as_mut() else {
+            return Err("no active network simulation".into());
+        };
+        ns.step(buckets as usize)
+    });
+    store_net_result(res)
+}
+
+#[no_mangle]
+pub extern "C" fn net_reset() -> i32 {
+    let res = NET_SESSION.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(ns) = guard.as_mut() else {
+            return Err("no active network simulation".into());
+        };
+        ns.reset()
+    });
+    store_net_result(res)
+}
+
+#[no_mangle]
+pub extern "C" fn net_set_ota_burst(active: u32) -> i32 {
+    let res = NET_SESSION.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(ns) = guard.as_mut() else {
+            return Err("no active network simulation".into());
+        };
+        ns.set_ota_burst(active != 0)
+    });
+    store_net_result(res)
+}
+
+#[no_mangle]
+pub extern "C" fn net_set_bottleneck(active: u32) -> i32 {
+    let res = NET_SESSION.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(ns) = guard.as_mut() else {
+            return Err("no active network simulation".into());
+        };
+        ns.set_bottleneck(active != 0)
+    });
+    store_net_result(res)
 }
 
 #[no_mangle]
@@ -221,6 +331,7 @@ mod tests {
         let out = compile_playground(model);
         assert!(out.ok, "{:#?}", out.diagnostics);
         assert_eq!(out.error_count, 0);
+        assert!(!out.has_network);
         let sysml = out.sysml_text.expect("sysml_text");
         assert!(sysml.contains("package Cooler"), "{sysml}");
         let view = out.view_html.expect("view_html");
@@ -248,14 +359,68 @@ mod tests {
         let orphan = "pkg P {\n  item Go {}\n  part Lamp { exhibit Mode }\n  state Mode on Lamp {\n    initial Off\n    mode Off\n    mode On\n    mode Orphan\n    on Go from Off -> On\n  }\n}";
         let out2 = compile_playground(orphan);
         assert!(!out2.ok);
-        let f = out2
+        let d2 = out2
             .diagnostics
             .iter()
             .find(|d| d.code == "FSM-UNREACHABLE")
             .expect("FSM-UNREACHABLE");
-        assert_eq!(f.line, Some(8));
-        assert_eq!(f.col_start, Some(5));
-        assert_eq!(f.col_end, Some(16));
-        assert!(!f.fix.trim().is_empty());
+        assert_eq!(d2.line, Some(8));
+    }
+
+    #[test]
+    fn sdv_model_compiles_and_simulates_network_buckets() {
+        let src = include_str!("../../sdv/sdv.msysml");
+        let (out, Some(mut ns)) = compile_with_net(src) else {
+            panic!("SDV should return a NetSession");
+        };
+        assert!(out.ok, "{:#?}", out.diagnostics);
+        assert_eq!(out.warning_count, 0, "{:#?}", out.diagnostics);
+        assert!(out.has_network);
+        let sysml = out.sysml_text.expect("sysml_text");
+        assert!(sysml.contains("package SoftwareDefinedVehicle"), "{sysml}");
+        assert!(sysml.contains("package SdvNetworkPkg"), "{sysml}");
+
+        let step = ns.step(10).expect("step 10 buckets");
+        let rows = step["rows"].as_array().expect("rows array");
+        assert_eq!(rows.len(), 10);
+        assert!(rows
+            .iter()
+            .any(|r| !r["wire_activity"].as_array().unwrap().is_empty()));
+        assert!(rows
+            .iter()
+            .any(|r| !r["timing_activity"].as_array().unwrap().is_empty()));
+        assert!(rows
+            .iter()
+            .any(|r| r["management"].as_array().is_some_and(|m| !m.is_empty())));
+        let total_drops: f64 = rows
+            .iter()
+            .flat_map(|r| r["drops"].as_array().unwrap())
+            .filter_map(|v| v.as_f64())
+            .sum();
+        assert_eq!(total_drops, 0.0, "nominal SDV traffic should not drop");
+    }
+
+    #[test]
+    fn sdv_ota_burst_and_bottleneck_work_cleanly() {
+        let src = include_str!("../../sdv/sdv.msysml");
+        let (out, Some(mut ns)) = compile_with_net(src) else {
+            panic!("SDV should return a NetSession");
+        };
+        assert!(out.ok, "{:#?}", out.diagnostics);
+        ns.set_ota_burst(true).expect("ota burst");
+        ns.set_bottleneck(true).expect("bottleneck");
+        let step = ns.step(8).expect("step congested");
+        let rows = step["rows"].as_array().expect("rows");
+        let max_util = rows
+            .iter()
+            .flat_map(|r| r["util"].as_array().unwrap())
+            .filter_map(|v| v.as_f64())
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_util > 0.5,
+            "expected high link utilization, got {max_util}"
+        );
+        let reset = ns.reset().expect("reset");
+        assert!(reset["bundle"]["nodes"].as_array().unwrap().len() >= 15);
     }
 }

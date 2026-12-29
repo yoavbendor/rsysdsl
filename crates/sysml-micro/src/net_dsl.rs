@@ -472,7 +472,7 @@ fn parse_node_block(
 
 fn apply_node_body_line(bt: &[String], node: &mut NodeSpec, ln: usize) -> Result<(), String> {
     match bt[0].as_str() {
-        "kind" | "forwarding" | "shared_buffer" | "loop_protection" | "rule" => {
+        "kind" | "forwarding" | "shared_buffer" | "loop_protection" | "rule" | "management" => {
             apply_bridge_line(bt, node, ln)?;
         }
         "queue_capacity" => {
@@ -532,6 +532,14 @@ fn apply_bridge_line(bt: &[String], node: &mut NodeSpec, ln: usize) -> Result<()
             };
         }
         "rule" => b.tcam_rules.push(parse_tcam_rule(bt, ln)?),
+        "management" => {
+            let cap = if bt.len() > 1 {
+                parse_num(bt, 1, ln)?
+            } else {
+                2000.0
+            };
+            b.management_capacity_mps = Some(cap);
+        }
         _ => {}
     }
     Ok(())
