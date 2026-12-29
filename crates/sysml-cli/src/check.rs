@@ -98,6 +98,25 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     Ok(report)
 }
 
+/// Compile a Rust model crate and emit its `.sysml` file, returning the emitted path.
+pub(crate) fn emit_crate_sysml(crate_dir: &Path) -> Result<std::path::PathBuf, String> {
+    let model = ModelCrate::open(crate_dir)?;
+    let diags = model.compile()?;
+    if !diags.is_empty() {
+        let msgs: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();
+        return Err(format!("crate failed to compile:\n{}", msgs.join("\n")));
+    }
+    let emitter = model
+        .emitter
+        .as_deref()
+        .ok_or_else(|| format!("crate '{}' has no emit binary", model.dir.display()))?;
+    let text = model.text_file();
+    if let Some(problem) = model.emit(emitter, &text)? {
+        return Err(format!("emit failed: {}", problem.message));
+    }
+    Ok(text)
+}
+
 /// Like [`run_check`], plus shared IR behavior checks and optional frozen-package governance
 /// against a baseline `.sysml` or `.msysml` model file.
 pub fn run_check_with_baseline(

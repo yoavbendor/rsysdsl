@@ -224,3 +224,43 @@ pkg HeaterSys {
     assert_eq!(json["ok"], false);
     assert_eq!(json["missed_first_at_s"]["StayCool"], 0.6);
 }
+
+#[test]
+fn cli_run_supports_parameterized_events_and_multi_instance_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = dir.path().join("dual.msysml");
+    std::fs::write(
+        &model,
+        include_str!("../../sysml-micro/tests/fixtures/dual_pumps.msysml"),
+    )
+    .unwrap();
+    let out = Command::new(bin_path())
+        .args([
+            "run",
+            model.to_str().unwrap(),
+            "--steps",
+            "5",
+            "--dt",
+            "0.1",
+            "--set",
+            "Station::right::rated=200",
+            "--event",
+            "0.1:Start(level=0.9)",
+            "--no-stdlib",
+        ])
+        .output()
+        .expect("run rsysdsl run dual");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let states = json["states"].as_object().unwrap();
+    assert_eq!(states.len(), 2, "states: {states:?}");
+    assert!(states.values().all(|v| v == "On"), "states: {states:?}");
+    assert_eq!(json["attrs"]["Station::left::power"], 100.0);
+    assert_eq!(json["attrs"]["Station::right::power"], 200.0);
+}

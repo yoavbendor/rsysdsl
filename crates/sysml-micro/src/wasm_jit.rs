@@ -95,11 +95,28 @@ struct Compiler<'m, 'a> {
 
 impl<'m, 'a> Compiler<'m, 'a> {
     fn new(idx: &'m SymIndex<'a>, objects: &'m Objects<'m, 'a>, calcs: &'a CalcSigs) -> Self {
-        let mut machines: Vec<_> = idx
-            .user_states
-            .iter()
-            .map(|(_, s)| Machine::new(s))
-            .collect();
+        let mut machines = Vec::new();
+        for (_, s) in &idx.user_states {
+            let insts: Vec<usize> = s
+                .subject_type
+                .as_deref()
+                .map(|sub| {
+                    objects
+                        .that_are(sub)
+                        .into_iter()
+                        .filter(|&o| objects.all[o].is_instance)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if insts.len() >= 2 {
+                for obj in insts {
+                    let label = objects.label(obj);
+                    machines.push(Machine::for_instance(s, &label, obj));
+                }
+            } else {
+                machines.push(Machine::new(s));
+            }
+        }
         let mut memory = Slot::offset(objects.slots.len());
         for m in machines.iter_mut().filter(|m| m.runs_by_itself()) {
             m.clock_at = Some(memory);
@@ -248,7 +265,7 @@ impl<'m, 'a> Compiler<'m, 'a> {
         let (mut steps, mut ticks) = (Vec::new(), Vec::new());
         for m in &self.machines {
             writer.begin(m, &mut begin);
-            steps.push((format!("step_state_{}", m.def.name), writer.on_event(m)));
+            steps.push((format!("step_state_{}", m.name), writer.on_event(m)));
             if m.runs_by_itself() {
                 ticks.push(writer.on_time(m));
             }
@@ -334,8 +351,8 @@ impl<'m, 'a> Compiler<'m, 'a> {
             of_kind.insert(key, Slot::offset(slot));
         }
         for m in &self.machines {
-            out.states.insert(m.def.name.clone(), m.mode_at);
-            out.state_modes.insert(m.def.name.clone(), m.modes.clone());
+            out.states.insert(m.name.clone(), m.mode_at);
+            out.state_modes.insert(m.name.clone(), m.modes.clone());
         }
         out
     }

@@ -170,11 +170,24 @@ fn compile_source_wasm(
     audit_stdlib: bool,
     tool: &Tool,
 ) -> Result<CompiledWasm, String> {
+    let files = source.files();
+    if files.len() == 1 && files[0].is_dir() && files[0].join("Cargo.toml").is_file() {
+        let sysml_path = crate::check::emit_crate_sysml(&files[0])?;
+        let units = crate::source::read_units_with_std(&[sysml_path])?;
+        let model = crate::source::lifted_model(&units)?;
+        return Ok(compile_ir_to_wasm(&model));
+    }
     if let Some((_, session)) = load_single_msysml(source, audit_stdlib)? {
         return Ok(session.emit_wasm());
     }
     let loaded = source.load(tool)?;
     Ok(compile_ir_to_wasm(&loaded.model))
+}
+
+struct ScheduledEvent {
+    time: f64,
+    name: String,
+    payload: Vec<(String, f64)>,
 }
 
 fn parse_sets(raw: &[String]) -> Result<Vec<(String, f64)>, String> {
@@ -192,21 +205,48 @@ fn parse_sets(raw: &[String]) -> Result<Vec<(String, f64)>, String> {
         .collect()
 }
 
-fn parse_events(raw: &[String]) -> Result<Vec<(f64, String)>, String> {
+fn parse_event_spec(spec: &str) -> Result<(String, Vec<(String, f64)>), String> {
+    let spec = spec.trim();
+    let Some((name, rest)) = spec.split_once('(') else {
+        return Ok((spec.to_string(), Vec::new()));
+    };
+    let inner = rest
+        .strip_suffix(')')
+        .ok_or_else(|| format!("`{spec}` is missing closing `)`"))?;
+    let mut payload = Vec::new();
+    for item in inner.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (k, v) = item
+            .split_once('=')
+            .ok_or_else(|| format!("payload `{item}` in `{spec}` has no `=`"))?;
+        let val = v
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("`{v}` in `{spec}` is not a number"))?;
+        payload.push((k.trim().to_string(), val));
+    }
+    Ok((name.trim().to_string(), payload))
+}
+
+fn parse_events(raw: &[String]) -> Result<Vec<ScheduledEvent>, String> {
     let mut events = raw
         .iter()
         .map(|entry| {
-            let (t, name) = entry
+            let (t, rest) = entry
                 .split_once(':')
                 .ok_or_else(|| format!("`--event {entry}` has no `:`"))?;
             let time = t
                 .trim()
                 .parse::<f64>()
                 .map_err(|_| format!("`{t}` in `--event {entry}` is not a number"))?;
-            Ok((time, name.trim().to_string()))
+            let (name, payload) = parse_event_spec(rest)?;
+            Ok(ScheduledEvent {
+                time,
+                name,
+                payload,
+            })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    events.sort_by(|a, b| a.time.total_cmp(&b.time));
     Ok(events)
 }
 
@@ -215,7 +255,7 @@ struct SimConfig {
     dt: f64,
     fuel: u64,
     set: Vec<(String, f64)>,
-    events: Vec<(f64, String)>,
+    events: Vec<ScheduledEvent>,
 }
 
 fn simulate_wasm(compiled: &CompiledWasm, cfg: &SimConfig) -> Result<(bool, Value), String> {
@@ -247,8 +287,8 @@ fn step_loop(
     let mut events = cfg.events.iter().peekable();
     for step in 0..=cfg.steps {
         let now = f64::from(step) * cfg.dt;
-        while let Some((_, event)) = events.next_if(|(t, _)| *t <= now + 1e-9) {
-            send_event(vm, layout, event)?;
+        while let Some(ev) = events.next_if(|e| e.time <= now + 1e-9) {
+            send_event(vm, layout, ev)?;
             record_mode_changes(vm, layout, now, modes, history)?;
             limits.sample(vm, now)?;
         }
@@ -258,9 +298,10 @@ fn step_loop(
             limits.sample(vm, now + cfg.dt)?;
         }
     }
-    if let Some((time, event)) = events.next() {
+    if let Some(ev) = events.next() {
         return Err(format!(
-            "`{event}` at {time} s comes after the end of the run"
+            "`{}` at {} s comes after the end of the run",
+            ev.name, ev.time
         ));
     }
     Ok(())
@@ -382,11 +423,19 @@ fn record_mode_changes(
     Ok(())
 }
 
-fn send_event(vm: &mut WasmRunner, layout: &WasmLayout, event: &str) -> Result<(), String> {
-    let id = layout.events.get(event).ok_or_else(|| {
+fn send_event(
+    vm: &mut WasmRunner,
+    layout: &WasmLayout,
+    event: &ScheduledEvent,
+) -> Result<(), String> {
+    let id = layout.events.get(&event.name).ok_or_else(|| {
         let all: Vec<_> = layout.events.keys().collect();
-        format!("no state waits for `{event}`, only for {all:?}")
+        format!("no state waits for `{}`, only for {all:?}", event.name)
     })?;
+    for (field, value) in &event.payload {
+        let key = format!("{}::{field}", event.name);
+        vm.write_f64(attr_offset(layout, &key)?, *value)?;
+    }
     for machine in layout.states.keys() {
         vm.call_i32_i32(&format!("step_state_{machine}"), *id)?;
     }

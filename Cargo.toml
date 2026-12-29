@@ -15,6 +15,7 @@ members = [
     "crates/sysml-net",
     "crates/sysml-net-check",
     "crates/sysml-micro",
+    "crates/sysml-micro-macro",
     "crates/sysml-paint",
     "examples/networked_sensors",
     "examples/network_live",
