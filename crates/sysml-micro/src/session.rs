@@ -77,12 +77,14 @@ impl MicroSession {
             .iter()
             .filter(|ScriptItem::Pkg(p)| self.frozen.contains(&p.name))
             .map(|ScriptItem::Pkg(p)| {
-                MicroDiagnostic::error(
+                let mut d = MicroDiagnostic::error(
                     "frozen_package",
                     &p.name,
                     format!("package `{}` is frozen and cannot be modified", p.name),
                     "put design changes in an unlocked package instead of editing frozen requirements or physics",
-                )
+                );
+                d.line = script.source.pkg_line(&p.name);
+                d
             })
             .collect()
     }
@@ -189,7 +191,11 @@ fn simulation_problems(model: &Model, program: &MicroProgram) -> Vec<MicroDiagno
 fn run_lint_and_gaps(model: &Model, diags: &mut Vec<MicroDiagnostic>) {
     let lint_report = lint_model(FILE, model);
     for p in lint_problems(&lint_report, &[]) {
-        diags.push(MicroDiagnostic::warning("lint", FILE, p.what, p.fix));
+        let fix = p.fix.replace(
+            "`#[sysml::transition(on = Evt, to = ThisState)]` on a source variant",
+            "`on Evt from <Src> -> <ThisMode>` inside the `state` block",
+        );
+        diags.push(MicroDiagnostic::warning("lint", FILE, p.what, fix));
     }
     for p in gap_problems(model) {
         diags.push(MicroDiagnostic::error("gap_no_reason", FILE, p.what, p.fix));

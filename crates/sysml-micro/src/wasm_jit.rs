@@ -57,6 +57,9 @@ pub struct WasmLayout {
     /// Values that are computed from themselves.
     #[serde(default)]
     pub cycles: Vec<SimProblem>,
+    /// Missing/TBD value keys actually read by each requirement (`req_name -> [keys]`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub req_missing: BTreeMap<String, Vec<String>>,
 }
 
 /// Compiled WebAssembly binary and its linear-memory layout metadata.
@@ -154,12 +157,12 @@ impl<'m, 'a> Compiler<'m, 'a> {
             formulas.live.iter().for_each(|s| self.compute(*s, &mut b));
             self.add(&[], &[], None, b)
         });
-        let (checks, bound) = self.requirements(refresh);
+        let (checks, bound, req_missing) = self.requirements(refresh);
         let check = emit_check_all_reqs(&mut self.module, &checks, &mut self.exports);
         let ticks = self.machines(refresh, init, &formulas);
         let step = self.rk4_step(refresh, &ticks);
         emit_run_steps(&mut self.module, step, check, &mut self.exports);
-        let layout = self.layout(scoped, bound, &formulas.cycles);
+        let layout = self.layout(scoped, bound, &formulas.cycles, req_missing);
         CompiledWasm {
             bytes: self.module.finish(),
             layout,
@@ -216,9 +219,13 @@ impl<'m, 'a> Compiler<'m, 'a> {
         b.f64_store(Slot::offset(slot));
     }
 
-    /// `req_X() -> 0 | 1` for each requirement, and the names of their bound attributes.
-    fn requirements(&mut self, refresh: Option<u32>) -> (Vec<u32>, BTreeSet<String>) {
+    /// `req_X() -> 0 | 1` for each requirement, bound attribute names, and missing slots read.
+    fn requirements(
+        &mut self,
+        refresh: Option<u32>,
+    ) -> (Vec<u32>, BTreeSet<String>, BTreeMap<String, Vec<usize>>) {
         let (mut functions, mut bound) = (Vec::new(), BTreeSet::new());
+        let mut req_missing: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let idx = self.gen.idx;
         for (_, req) in &idx.user_reqs {
             let scopes = requirement_scopes(&self.gen, req);
@@ -226,6 +233,7 @@ impl<'m, 'a> Compiler<'m, 'a> {
             if let Some(function) = refresh {
                 b.call(function);
             }
+            let saved_read = std::mem::take(&mut *self.gen.read.borrow_mut());
             b.i32_const(1);
             for scope in &scopes {
                 for constraint in &req.require_constraints {
@@ -237,10 +245,23 @@ impl<'m, 'a> Compiler<'m, 'a> {
                     _ => Some(format!("{}::{name}", req.name)),
                 }));
             }
+            let req_reads = std::mem::replace(&mut *self.gen.read.borrow_mut(), saved_read);
+            self.gen.read.borrow_mut().extend(req_reads.iter().copied());
+            let missing: Vec<usize> = req_reads
+                .into_iter()
+                .filter(|&slot| {
+                    let it = &self.gen.objects.slots[slot];
+                    matches!(it.start, Start::Missing)
+                        && self.gen.objects.all[it.owner].kind != Kind::Item
+                })
+                .collect();
+            if !missing.is_empty() {
+                req_missing.insert(req.name.clone(), missing);
+            }
             let name = format!("req_{}", req.name);
             functions.push(self.add(&[], &[ValType::I32], Some(&name), b));
         }
-        (functions, bound)
+        (functions, bound, req_missing)
     }
 
     /// The functions for events, `init_defaults`, and those that are called in each step.
@@ -317,6 +338,7 @@ impl<'m, 'a> Compiler<'m, 'a> {
         scoped: &Scoped<'_>,
         bound: BTreeSet<String>,
         cycles: &BTreeSet<usize>,
+        req_missing: BTreeMap<String, Vec<usize>>,
     ) -> WasmLayout {
         let objects = self.gen.objects;
         let readable = |p: SimProblem| SimProblem {
@@ -335,6 +357,7 @@ impl<'m, 'a> Compiler<'m, 'a> {
                 .cloned()
                 .map(readable)
                 .collect(),
+            req_missing: self.readable_req_missing(scoped, req_missing),
             ..WasmLayout::default()
         };
         debug_assert!(self.memory >= Slot::offset(objects.slots.len()));
@@ -356,9 +379,10 @@ impl<'m, 'a> Compiler<'m, 'a> {
             if !it.unit.is_empty() {
                 out.units.insert(key.clone(), it.unit.to_string());
             }
-            let of_kind = match owner.is_instance {
-                true => &mut out.instances,
-                false => &mut out.attrs,
+            let of_kind = if owner.is_instance {
+                &mut out.instances
+            } else {
+                &mut out.attrs
             };
             of_kind.insert(key, Slot::offset(slot));
         }
@@ -367,6 +391,22 @@ impl<'m, 'a> Compiler<'m, 'a> {
             out.state_modes.insert(m.name.clone(), m.modes.clone());
         }
         out
+    }
+
+    fn readable_req_missing(
+        &self,
+        scoped: &Scoped<'_>,
+        raw: BTreeMap<String, Vec<usize>>,
+    ) -> BTreeMap<String, Vec<String>> {
+        raw.into_iter()
+            .map(|(req, slots)| {
+                let keys = slots
+                    .into_iter()
+                    .map(|s| scoped.readable(&self.gen.objects.slots[s].key))
+                    .collect();
+                (req, keys)
+            })
+            .collect()
     }
 }
 

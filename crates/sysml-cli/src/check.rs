@@ -14,6 +14,7 @@ use sysml_emit::checks::Allowed;
 use sysml_lift::lift_sysml_units;
 
 mod compiler_advice;
+mod locate;
 mod model_crate;
 use model_crate::ModelCrate;
 
@@ -75,6 +76,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     report.readiness = Some(audit.readiness.clone());
     report.diagnostics = audit.findings.iter().map(of_audit).collect();
     if !audit.ok {
+        locate::attach_rust_locations(&model.dir, &mut report.diagnostics);
         return Ok(report);
     }
     if !skip_lint {
@@ -84,6 +86,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
         let shown = shown_of_lint(&lint, &allowed);
         report.diagnostics.extend(shown);
         if !lint_problems(&lint, &allowed).is_empty() {
+            locate::attach_rust_locations(&model.dir, &mut report.diagnostics);
             return Ok(report);
         }
     }
@@ -95,6 +98,7 @@ pub fn run_check(crate_dir: &Path, skip_lint: bool) -> Result<CheckReport, Strin
     report.ok = unreachable.is_empty();
     report.diagnostics.extend(unreachable);
     report.diagnostics.extend(model.missing_line());
+    locate::attach_rust_locations(&model.dir, &mut report.diagnostics);
     Ok(report)
 }
 
@@ -153,6 +157,7 @@ pub fn run_check_with_baseline(
             report.diagnostics.extend(frozen_diags);
         }
     }
+    locate::attach_rust_locations(crate_dir, &mut report.diagnostics);
     Ok(report)
 }
 
@@ -210,7 +215,7 @@ pub fn run_check_msysml(
     if micro.diagnostics.iter().any(|d| d.code == "frozen_package") {
         stage = "freeze";
     }
-    let ok = micro.ok && run_msysml_bfs(&session, &mut stage, &mut diagnostics);
+    let ok = micro.ok && run_msysml_bfs(file, &src, &session, &mut stage, &mut diagnostics);
     Ok(CheckReport {
         ok,
         crate_dir: file.display().to_string(),
@@ -252,6 +257,8 @@ fn micro_diagnostics_to_check(
 }
 
 fn run_msysml_bfs(
+    file: &Path,
+    src: &str,
     session: &sysml_micro::MicroSession,
     stage: &mut &str,
     diagnostics: &mut Vec<CheckDiagnostic>,
@@ -260,10 +267,36 @@ fn run_msysml_bfs(
     if !machines.is_empty() {
         *stage = "model-check";
     }
-    let unreachable: Vec<_> = machines.iter().flat_map(unreachable_states).collect();
+    let unreachable: Vec<_> = machines
+        .iter()
+        .flat_map(|m| unreachable_states_msysml(file, src, m))
+        .collect();
     let ok = unreachable.is_empty();
     diagnostics.extend(unreachable);
     ok
+}
+
+fn unreachable_states_msysml<'a>(
+    file: &'a Path,
+    src: &'a str,
+    machine: &'a sysml_sim::bfs::IrStateMachineReport,
+) -> impl Iterator<Item = CheckDiagnostic> + use<'a> {
+    let (package, name) = (&machine.package, &machine.state_machine);
+    let start = machine.initial_state.as_deref().unwrap_or("<initial>");
+    let fname = file.display().to_string();
+    machine.unreachable_states.iter().map(move |state| CheckDiagnostic {
+        stage: "model-check".into(),
+        severity: Severity::Error,
+        file: Some(fname.clone()),
+        line: locate::find_msysml_state_line(src, name, state),
+        code: Some("FSM-UNREACHABLE".into()),
+        message: format!(
+            "[FSM-UNREACHABLE] {package}::{name}: state `{state}` is unreachable from `{start}`"
+        ),
+        fix: format!(
+            "fix: add a transition reaching `{state}` from `{start}` in `state {name}`, or remove `mode {state}`."
+        ),
+    })
 }
 
 impl CheckDiagnostic {
@@ -334,7 +367,9 @@ fn unreachable_states(
         let fix = format!(
             "fix: add a `#[sysml::transition(..., to = {state})]` reaching `{state}` from `{start}` in `{name}`, or remove the unused state variant."
         );
-        CheckDiagnostic::new("model-check", Severity::Error, message, fix)
+        let mut d = CheckDiagnostic::new("model-check", Severity::Error, message, fix);
+        d.code = Some("FSM-UNREACHABLE".into());
+        d
     })
 }
 

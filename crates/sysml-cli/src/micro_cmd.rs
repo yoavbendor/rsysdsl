@@ -282,8 +282,11 @@ fn simulate_wasm(compiled: &CompiledWasm, cfg: &SimConfig) -> Result<(bool, Valu
     let layout = &compiled.layout;
     let mut vm = WasmRunner::new(&compiled.bytes, cfg.fuel)?;
     vm.call_void("init_defaults")?;
+    let mut overridden = std::collections::BTreeSet::new();
     for (key, value) in &cfg.set {
-        vm.write_f64(attr_offset(layout, key)?, *value)?;
+        let (canonical, off) = attr_offset(layout, key)?;
+        vm.write_f64(off, *value)?;
+        overridden.insert(canonical);
     }
     let mut modes = read_modes(&vm, layout)?;
     let mut history: Vec<Value> = modes
@@ -293,7 +296,7 @@ fn simulate_wasm(compiled: &CompiledWasm, cfg: &SimConfig) -> Result<(bool, Valu
     let mut limits = Limits::new(layout);
     limits.sample(&mut vm, 0.0)?;
     step_loop(&mut vm, layout, cfg, &mut modes, &mut history, &mut limits)?;
-    build_run_report(compiled, &vm, cfg, modes, history, limits)
+    build_run_report(compiled, &vm, cfg, modes, history, limits, &overridden)
 }
 
 fn step_loop(
@@ -327,6 +330,24 @@ fn step_loop(
     Ok(())
 }
 
+fn missing_by_req(
+    layout: &WasmLayout,
+    overridden: &std::collections::BTreeSet<String>,
+) -> BTreeMap<String, Vec<String>> {
+    layout
+        .req_missing
+        .iter()
+        .filter_map(|(req, keys)| {
+            let left: Vec<String> = keys
+                .iter()
+                .filter(|k| !overridden.contains(*k))
+                .cloned()
+                .collect();
+            (!left.is_empty()).then(|| (req.clone(), left))
+        })
+        .collect()
+}
+
 fn build_run_report(
     compiled: &CompiledWasm,
     vm: &WasmRunner,
@@ -334,16 +355,27 @@ fn build_run_report(
     modes: BTreeMap<String, String>,
     history: Vec<Value>,
     limits: Limits,
+    overridden: &std::collections::BTreeSet<String>,
 ) -> Result<(bool, Value), String> {
     let layout = &compiled.layout;
-    let requirements = limits.verdicts();
+    let tbd_required = missing_by_req(layout, overridden);
+    let mut requirements: BTreeMap<String, bool> = limits
+        .verdicts()
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    for req in tbd_required.keys() {
+        requirements.insert(req.clone(), false);
+    }
     let mut attrs = BTreeMap::new();
     for (key, off) in layout.attrs.iter().chain(&layout.instances) {
         if !layout.bound.contains(key) {
             attrs.insert(key.clone(), json!(vm.read_f64(*off)?));
         }
     }
-    let is_ok = requirements.values().all(|holds| *holds) && layout.problems.is_empty();
+    let is_ok = requirements.values().all(|holds| *holds)
+        && layout.problems.is_empty()
+        && tbd_required.is_empty();
     let mut result = json!({
         "ok": is_ok,
         "runtime": "wasmi",
@@ -364,6 +396,12 @@ fn build_run_report(
     }
     if !layout.no_value.is_empty() {
         result["began_with_0_as_the_model_gives_no_value"] = json!(layout.no_value);
+    }
+    if !tbd_required.is_empty() {
+        result["tbd_required"] = json!(tbd_required);
+        result["tbd_fix"] = json!(
+            "pass --set <Attr>=<value> to test a candidate value, or replace TBD(...) in the model"
+        );
     }
     Ok((is_ok, result))
 }
@@ -403,16 +441,58 @@ impl Limits {
     }
 }
 
-fn attr_offset(layout: &WasmLayout, key: &str) -> Result<u32, String> {
-    layout
-        .attrs
-        .get(key)
-        .or(layout.instances.get(key))
-        .copied()
-        .ok_or_else(|| {
-            let all: Vec<_> = layout.attrs.keys().chain(layout.instances.keys()).collect();
-            format!("the model has no value `{key}`, only {all:?}")
+fn norm_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn suggest_key<'a>(needle: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let n = norm_key(needle);
+    let list: Vec<&'a str> = candidates.collect();
+    list.iter().copied().find(|c| norm_key(c) == n).or_else(|| {
+        let tail = sysml_ir::names::last(needle);
+        let nt = norm_key(tail);
+        list.iter().copied().find(|c| {
+            let ct = sysml_ir::names::last(c);
+            norm_key(ct) == nt || (!nt.is_empty() && norm_key(c).contains(&nt))
         })
+    })
+}
+
+fn attr_offset(layout: &WasmLayout, key: &str) -> Result<(String, u32), String> {
+    let lookup = |k: &str| {
+        layout
+            .attrs
+            .get(k)
+            .or_else(|| layout.instances.get(k))
+            .copied()
+    };
+    if let Some(off) = lookup(key) {
+        return Ok((key.to_string(), off));
+    }
+    let norm = norm_key(key);
+    let mut norm_hits = layout
+        .attrs
+        .iter()
+        .chain(layout.instances.iter())
+        .filter(|(k, _)| norm_key(k) == norm);
+    if let (Some((k, off)), None) = (norm_hits.next(), norm_hits.next()) {
+        return Ok((k.clone(), *off));
+    }
+    let all: Vec<&str> = layout
+        .attrs
+        .keys()
+        .chain(layout.instances.keys())
+        .map(String::as_str)
+        .collect();
+    let hint = suggest_key(key, all.iter().copied())
+        .map(|s| format!("; did you mean `{s}`?"))
+        .unwrap_or_default();
+    Err(format!(
+        "the model has no value `{key}`{hint}; available: {all:?}"
+    ))
 }
 
 fn read_modes(vm: &WasmRunner, layout: &WasmLayout) -> Result<BTreeMap<String, String>, String> {
@@ -448,13 +528,28 @@ fn send_event(
     layout: &WasmLayout,
     event: &ScheduledEvent,
 ) -> Result<(), String> {
-    let id = layout.events.get(&event.name).ok_or_else(|| {
-        let all: Vec<_> = layout.events.keys().collect();
-        format!("no state waits for `{}`, only for {all:?}", event.name)
-    })?;
+    let resolved = layout
+        .events
+        .get_key_value(&event.name)
+        .or_else(|| {
+            let n = norm_key(&event.name);
+            layout.events.iter().find(|(k, _)| norm_key(k) == n)
+        })
+        .ok_or_else(|| {
+            let all: Vec<&str> = layout.events.keys().map(String::as_str).collect();
+            let hint = suggest_key(&event.name, all.iter().copied())
+                .map(|s| format!("; did you mean `{s}`?"))
+                .unwrap_or_default();
+            format!(
+                "no state waits for `{}`{hint}; available: {all:?}",
+                event.name
+            )
+        })?;
+    let (ev_name, id) = resolved;
     for (field, value) in &event.payload {
-        let key = format!("{}::{field}", event.name);
-        vm.write_f64(attr_offset(layout, &key)?, *value)?;
+        let key = format!("{ev_name}::{field}");
+        let (_, off) = attr_offset(layout, &key)?;
+        vm.write_f64(off, *value)?;
     }
     for machine in layout.states.keys() {
         vm.call_i32_i32(&format!("step_state_{machine}"), *id)?;
