@@ -889,7 +889,7 @@ impl<'b> Code<'b> {
             let want = self.all.attribute_type(field)?;
             fields.push(format!(
                 "{}: {}",
-                rust_name(name)?,
+                field_name(name, attributes)?,
                 self.value(value, &want)?
             ));
         }
@@ -1098,8 +1098,8 @@ impl<'b> Code<'b> {
         let Ty::Def(def) = &ty else {
             return Err(format!("`{base}` has no `{name}`"));
         };
-        let rust = format!("{base}.{}", rust_name(name)?);
         let attributes = self.all.attributes.get(def).unwrap_or_default();
+        let rust = format!("{base}.{}", field_name(name, attributes)?);
         if let Some(a) = attributes.iter().find(|a| a.name.as_deref() == Some(name)) {
             return Ok((rust, self.all.attribute_type(a)?));
         }
@@ -1216,6 +1216,17 @@ fn same_type(a: (String, Ty), b: (String, Ty)) -> Res<(String, String, Ty)> {
     }
     let (x, y) = (coerce(a.0, &a.1, &Ty::Real)?, coerce(b.0, &b.1, &Ty::Real)?);
     Ok((x, y, Ty::Real))
+}
+
+/// The field of the attribute `name` of a definition with `attributes`. The macros know its SysML name
+/// from the definition, so that it can be any, as long as no other becomes the same field.
+fn field_name(name: &str, attributes: &[AttributeUsage]) -> Res<String> {
+    let rust = to_snake_ident(name);
+    let names = attributes.iter().filter_map(|a| a.name.as_deref());
+    match names.filter(|n| to_snake_ident(n) == rust).count() {
+        1 => Ok(rust),
+        _ => rust_name(name),
+    }
 }
 
 /// The Rust name that the macros turn back into this SysML name.

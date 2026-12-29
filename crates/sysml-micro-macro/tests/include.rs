@@ -17,9 +17,23 @@ mod heaters {
     sysml_micro_macro::include_msysml!("tests/models/heaters.msysml");
 }
 
+/// Larger ones: they compile, pass the checks that come with each, and run alike.
+mod larger {
+    pub mod pumps {
+        sysml_micro_macro::include_msysml!("../sysml-micro/tests/fixtures/dual_pumps.msysml");
+    }
+    pub mod thermal {
+        sysml_micro_macro::include_msysml!("../sysml-micro/tests/fixtures/thermal_safety.msysml");
+    }
+    pub mod tools {
+        sysml_micro_macro::include_msysml!("../sysml-micro/tests/fixtures/power_tools_line.msysml");
+    }
+}
+
 type Values = BTreeMap<String, f64>;
 
-/// The values of the design, the modes and which requirements hold, after 8 s with a start at 1 s.
+/// The values of the design, the modes and which requirements hold, after 8 s with
+/// each event at 1 s.
 fn after_a_run(model: &Model) -> (Values, BTreeMap<String, i32>, Values) {
     let program = compile_ir_to_wasm(model);
     let layout: &WasmLayout = &program.layout;
@@ -28,9 +42,12 @@ fn after_a_run(model: &Model) -> (Values, BTreeMap<String, i32>, Values) {
     vm.call_void("init_defaults").unwrap();
     for step in 0..80 {
         if step == 10 {
-            for machine in layout.states.keys() {
-                let start = layout.events["Start"];
-                vm.call_i32_i32(&format!("step_state_{machine}"), start)
+            for (machine, event) in layout
+                .states
+                .keys()
+                .flat_map(|m| layout.events.values().map(move |e| (m, *e)))
+            {
+                vm.call_i32_i32(&format!("step_state_{machine}"), event)
                     .unwrap();
             }
         }
@@ -88,6 +105,18 @@ fn a_law_in_other_units_than_the_part_gives_the_same_in_both_forms() {
             (own.0[name] - rust.0[name]).abs() < 1e-9,
             "{name}: {rust:?}"
         );
+    }
+}
+
+#[test]
+fn the_larger_ones_run_alike_in_both_forms() {
+    let pumps = include_str!("../../sysml-micro/tests/fixtures/dual_pumps.msysml");
+    let thermal = include_str!("../../sysml-micro/tests/fixtures/thermal_safety.msysml");
+    for (text, rust) in [
+        (pumps, larger::pumps::sysml_model()),
+        (thermal, larger::thermal::sysml_model()),
+    ] {
+        assert_eq!(after_a_run(&read(text)), after_a_run(&rust));
     }
 }
 

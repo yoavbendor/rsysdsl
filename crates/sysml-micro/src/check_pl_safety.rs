@@ -339,8 +339,8 @@ fn check_iso26262(idx: &SymIndex<'_>, meta: &ProgramMeta, diags: &mut Vec<MicroD
     }
 }
 
-fn asil_rank(label: &str) -> Option<u8> {
-    match label.to_ascii_uppercase().as_str() {
+pub(crate) fn asil_rank(label: &str) -> Option<u8> {
+    match label.to_ascii_uppercase().replace(' ', "_").as_str() {
         "QM" => Some(0),
         "ASILA" | "ASIL_A" | "A" => Some(1),
         "ASILB" | "ASIL_B" | "B" => Some(2),

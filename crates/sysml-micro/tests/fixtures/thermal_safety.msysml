@@ -1,0 +1,84 @@
+use std
+
+pkg ThermalSystem {
+  item StartCmd { attr door_closed = 1.0 [1] }
+  item DoorEvent { attr door_open = 1.0 [1] }
+  port ThermalPort {}
+
+  part InterlockChA :> PhysicalComponent {
+    attr cutoffTime = 0.008 [s] @role(latency)
+  }
+  part InterlockChB :> PhysicalComponent {
+    attr cutoffTime = 0.009 [s] @role(latency)
+  }
+  part HeaterCore :> PowerElement {
+    attr :>> mass = 1.8 [kg] @role(mass)
+    attr temp = 300.0 [K]
+    attr cap = 1200.0 [J/K]
+    attr power = 900.0 [W] @role(power)
+    attr hv_enabled = 0.0 [1]
+    attr door_closed = 1.0 [1]
+    attr door_open = 0.0 [1]
+    port heat_out : ThermalPort
+    exhibit OvenMode
+  }
+  part CavitySink :> PhysicalComponent {
+    attr :>> mass = 2.2 [kg] @role(mass)
+    port heat_in : ~ThermalPort
+  }
+
+  req DoorSafety "SG-01" on OvenSystem
+    @rationale("Source: Safety §2.1")
+    @safety_goal(asil: AsilD, safe_state: "Cutoff", ftti_ms: 20)
+  {
+    attr maxCutoff = 0.020 [s]
+    attr actualCutoff = 0.009 [s] @evidence
+    require actualCutoff <= maxCutoff
+    logic "door(open) => cutoff(hv)"
+  }
+
+  req HeaterMass "TH-01" on HeaterCore
+    @rationale("Source: Mechanical §1.4")
+  {
+    attr maxMass = 2.5 [kg]
+    attr actualMass = 1.8 [kg]
+    require actualMass <= maxMass
+  }
+
+  calc warming(temp: K, power: W, cap: J/K) -> K/s (rate_of: HeaterCore::temp) {
+    (power - (temp - 293.15) * 20.0 [W/K]) / cap
+  }
+
+  action EnableHv(h: &mut HeaterCore) {
+    h.hv_enabled = 1.0
+  }
+  action CutHv(h: &mut HeaterCore) {
+    h.hv_enabled = 0.0
+  }
+
+  state OvenMode on HeaterCore {
+    initial Standby
+    mode Standby entry: CutHv
+    mode Cooking entry: EnableHv
+    mode Cutoff entry: CutHv
+    on StartCmd from Standby -> Cooking when subject.door_closed > 0.5
+    on DoorEvent from Cooking -> Cutoff when subject.door_open > 0.5
+    on DoorEvent from Cutoff -> Standby when subject.door_closed > 0.5
+  }
+
+  part OvenSystem
+    @independent(ch_a, ch_b)
+    @asil_decompose(goal: DoorSafety, left: ch_a(AsilB), right: ch_b(AsilB))
+    @fmea(mode: "welded_relay", effect: "hv_stuck_on", s: 9, o: 2, d: 3, asil: "ASIL D")
+  {
+    part ch_a : InterlockChA
+    part ch_b : InterlockChB
+    part heater : HeaterCore
+    part cavity : CavitySink
+    connect heater.heat_out -> cavity.heat_in
+    satisfy DoorSafety id: "SG-01"
+    satisfy HeaterMass id: "TH-01" by heater (bind actualMass = heater.mass)
+  }
+
+  logic_fact f_open "door(open)"
+}

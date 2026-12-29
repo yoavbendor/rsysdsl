@@ -51,7 +51,22 @@ pub fn include_msysml(input: TokenStream) -> TokenStream {
         );
         return quote::quote!(compile_error!(#msg);).into();
     }
-    let generated = as_items(&session.emit_rust(), &path);
+    let (generated, dropped) = session.emit_rust();
+    if !dropped.is_empty() {
+        let lost: Vec<String> = dropped
+            .iter()
+            .map(|d| {
+                let why = d.reason.as_deref().unwrap_or("it has no form in Rust");
+                format!("{} {} of {}: {why}", d.kind, d.name, d.owner)
+            })
+            .collect();
+        let msg = format!(
+            "include_msysml!('{rel}'): Rust cannot say all of this model, so it would not be the same:\n{}",
+            lost.join("\n")
+        );
+        return quote::quote!(compile_error!(#msg);).into();
+    }
+    let generated = as_items(&generated, &path);
     match generated.parse::<TokenStream>() {
         Ok(tokens) => tokens,
         Err(e) => {

@@ -10,7 +10,7 @@ use sysml_analyze::lint_model;
 use sysml_analyze::model_checks::{audit_problems, gap_problems, lint_problems, product_problems};
 use sysml_emit::emit_model;
 use sysml_ir::{Model, Severity};
-use sysml_lift::generate_rust_dsl;
+use sysml_lift::generate_rust_dsl_with_drops;
 
 use crate::ast::ScriptItem;
 use crate::check::check_program;
@@ -163,9 +163,10 @@ impl MicroSession {
         emit_model(&self.sysml_model())
     }
 
-    /// Emit deterministic `#[sysml::*]` Rust DSL source via `sysml-lift` codegen.
-    pub fn emit_rust(&self) -> String {
-        generate_rust_dsl(&self.sysml_model(), &sysml_lift::CodegenOptions::default())
+    /// The model as source of the Rust DSL, and what of it that cannot say.
+    pub fn emit_rust(&self) -> (String, Vec<sysml_lift::RustDropped>) {
+        let options = sysml_lift::CodegenOptions::default();
+        generate_rust_dsl_with_drops(&self.sysml_model(), &options)
     }
 
     /// Compile the committed model's behavior directly to WebAssembly 1.0 bytes in < 1 ms.

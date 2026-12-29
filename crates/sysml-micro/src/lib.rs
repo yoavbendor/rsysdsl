@@ -26,6 +26,7 @@ mod parse_ir_ext;
 mod parse_part;
 mod parse_util;
 mod parser;
+mod safety_labels;
 mod session;
 mod source_map;
 mod sysml_text;
@@ -41,7 +42,7 @@ mod wasm_validate;
 
 pub use diag::{MicroDiagnostic, MicroReport, MicroTimings};
 pub use net_dsl::parse_network;
-pub use net_spec::{NetSpec, NodeKind, ServoState};
+pub use net_spec::{NetSpec, NodeKind};
 pub use net_sysml::emit_net_sysml;
 pub use session::MicroSession;
 pub use to_msysml::emit_msysml;
