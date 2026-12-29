@@ -300,6 +300,16 @@ fn bind_states_and_calcs(
         let owner = state_owners
             .get(sname)
             .cloned()
+            .or_else(|| {
+                parts_by_id
+                    .keys()
+                    .filter(|pid| {
+                        let prefix = format!("{}_", pid.replace('.', "_").replace("::", "_"));
+                        sname.starts_with(&prefix)
+                    })
+                    .max_by_key(|pid| pid.len())
+                    .cloned()
+            })
             .unwrap_or_else(|| sname.clone());
         let mode_ids = layout.state_modes.get(sname).cloned().unwrap_or_default();
         let mut sorted: Vec<(i32, String)> =

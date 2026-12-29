@@ -333,3 +333,345 @@ fn shared_checks_allow_delegation_and_pass_all_golden_models() {
     }
     assert!(checked >= 10, "expected >= 10 golden models, got {checked}");
 }
+
+#[test]
+fn shared_checks_cover_scaled_rate_units_port_mismatch_and_conjugated_polarity() {
+    // Positive: compatible scaled rate unit (mK/s for K/s) passes both.
+    let scaled_msysml = r#"
+pkg P {
+  part T { attr temp = 300.0 [K]; attr p = 10.0 [W] }
+  calc r1(p: W) -> mK/s (rate_of: T::temp) { p }
+}
+"#;
+    let scaled_ir = Model::new(vec![Package {
+        name: "P".into(),
+        members: vec![
+            PackageMember::PartDef(PartDef {
+                name: "T".into(),
+                attributes: vec![AttributeUsage {
+                    name: Some("temp".into()),
+                    unit: Some("K".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            PackageMember::CalcDef(CalcDef {
+                name: "r1".into(),
+                rate_of: Some("T::temp".into()),
+                return_unit: Some("mK/s".into()),
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    }]);
+    let mut s = MicroSession::new();
+    let rep = s.apply_patch(scaled_msysml, false);
+    assert!(
+        !rep.diagnostics.iter().any(|d| d.code == "bad_rate_unit"),
+        "{:#?}",
+        rep.diagnostics
+    );
+    assert!(check_ir_behavior(&scaled_ir).is_empty());
+
+    // Negative: incompatible port types (`bad_port_mismatch`)
+    let mm_msysml = r#"
+pkg P {
+  port A {}
+  port B {}
+  part X { port p : A }
+  part Y { port q : ~B }
+  part Top { part x : X; part y : Y; connect x.p -> y.q }
+}
+"#;
+    let mm_ir = Model::new(vec![Package {
+        name: "P".into(),
+        members: vec![
+            PackageMember::PortDef(PortDef {
+                name: "A".into(),
+                ..Default::default()
+            }),
+            PackageMember::PortDef(PortDef {
+                name: "B".into(),
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "X".into(),
+                ports: vec![PortUsage {
+                    name: "p".into(),
+                    type_name: "A".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "Y".into(),
+                ports: vec![PortUsage {
+                    name: "q".into(),
+                    type_name: "B".into(),
+                    conjugated: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "Top".into(),
+                parts: vec![
+                    PartUsage {
+                        name: Some("x".into()),
+                        type_names: vec!["X".into()],
+                        ..Default::default()
+                    },
+                    PartUsage {
+                        name: Some("y".into()),
+                        type_names: vec!["Y".into()],
+                        ..Default::default()
+                    },
+                ],
+                connections: vec![ConnectionUsage {
+                    name: Some("c".into()),
+                    from: Some("x.p".into()),
+                    to: Some("y.q".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    }]);
+    assert_code_in_both("bad_port_mismatch", mm_msysml, &mm_ir);
+
+    // Negative: conjugated-to-conjugated (`~Cmd -> ~Cmd`)
+    let cc_msysml = r#"
+pkg P {
+  port Cmd {}
+  part X { port p : ~Cmd }
+  part Y { port q : ~Cmd }
+  part Top { part x : X; part y : Y; connect x.p -> y.q }
+}
+"#;
+    let cc_ir = Model::new(vec![Package {
+        name: "P".into(),
+        members: vec![
+            PackageMember::PortDef(PortDef {
+                name: "Cmd".into(),
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "X".into(),
+                ports: vec![PortUsage {
+                    name: "p".into(),
+                    type_name: "Cmd".into(),
+                    conjugated: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "Y".into(),
+                ports: vec![PortUsage {
+                    name: "q".into(),
+                    type_name: "Cmd".into(),
+                    conjugated: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "Top".into(),
+                parts: vec![
+                    PartUsage {
+                        name: Some("x".into()),
+                        type_names: vec!["X".into()],
+                        ..Default::default()
+                    },
+                    PartUsage {
+                        name: Some("y".into()),
+                        type_names: vec!["Y".into()],
+                        ..Default::default()
+                    },
+                ],
+                connections: vec![ConnectionUsage {
+                    name: Some("c".into()),
+                    from: Some("x.p".into()),
+                    to: Some("y.q".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    }]);
+    assert_code_in_both("bad_port_polarity", cc_msysml, &cc_ir);
+}
+
+#[test]
+fn shared_checks_allow_symmetric_and_tbd_channels_and_catch_all_fsm_action_slots() {
+    let ok_ir = Model::new(vec![Package {
+        name: "P".into(),
+        members: vec![
+            PackageMember::PortDef(PortDef {
+                name: "Bus".into(),
+                is_symmetric: true,
+                ..Default::default()
+            }),
+            PackageMember::PortDef(PortDef {
+                name: "Mismatch".into(),
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "N".into(),
+                ports: vec![
+                    PortUsage {
+                        name: "b".into(),
+                        type_name: "Bus".into(),
+                        ..Default::default()
+                    },
+                    PortUsage {
+                        name: "m".into(),
+                        type_name: "Mismatch".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "Top".into(),
+                parts: vec![
+                    PartUsage {
+                        name: Some("x".into()),
+                        type_names: vec!["N".into()],
+                        ..Default::default()
+                    },
+                    PartUsage {
+                        name: Some("y".into()),
+                        type_names: vec!["N".into()],
+                        ..Default::default()
+                    },
+                ],
+                connections: vec![
+                    ConnectionUsage {
+                        name: Some("sym".into()),
+                        from: Some("x.b".into()),
+                        to: Some("y.b".into()),
+                        ..Default::default()
+                    },
+                    ConnectionUsage {
+                        name: Some("tbd_ch".into()),
+                        from: Some("x.m".into()),
+                        to: Some("y.m".into()),
+                        tbd: vec![sysml_ir::TbdMark::new(sysml_ir::TbdKind::Channel, "open")],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    }]);
+    assert!(check_ir_behavior(&ok_ir).is_empty());
+
+    // All 4 FSM action slots (`entry`, `do`, `exit`, `effect`) + bad `from` state + inherited `after` duration.
+    let fsm_ir = Model::new(vec![Package {
+        name: "P".into(),
+        members: vec![
+            PackageMember::PartDef(PartDef {
+                name: "Base".into(),
+                attributes: vec![AttributeUsage {
+                    name: Some("timeout".into()),
+                    unit: Some("s".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            PackageMember::PartDef(PartDef {
+                name: "Sub".into(),
+                specializes: vec!["Base".into()],
+                ..Default::default()
+            }),
+            PackageMember::StateDef(StateDef {
+                name: "M".into(),
+                subject_type: Some("Sub".into()),
+                initial_state: Some("Idle".into()),
+                states: vec![StateUsage {
+                    name: "Idle".into(),
+                    entry_action: Some(ActionUsage {
+                        name: "en".into(),
+                        type_name: Some("BadEntry".into()),
+                        ..Default::default()
+                    }),
+                    do_action: Some(ActionUsage {
+                        name: "do".into(),
+                        type_name: Some("BadDo".into()),
+                        ..Default::default()
+                    }),
+                    exit_action: Some(ActionUsage {
+                        name: "ex".into(),
+                        type_name: Some("BadExit".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                transitions: vec![Transition {
+                    source: "NoSuchFrom".into(),
+                    target: "Idle".into(),
+                    effect: Some("BadEffect".into()),
+                    timing: Some(TimedTrigger {
+                        kind: TriggerKind::After,
+                        expr: Formula::from("timeout"),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    }]);
+    let diags = check_ir_behavior(&fsm_ir);
+    let action_hits = diags.iter().filter(|d| d.code == "unknown_action").count();
+    assert_eq!(action_hits, 4, "expected 4 unknown_action hits: {diags:#?}");
+    assert!(diags.iter().any(|d| d.code == "unknown_transition_state"));
+    assert!(
+        !diags.iter().any(|d| d.code == "unknown_after_duration"),
+        "inherited timeout rejected: {diags:#?}"
+    );
+}
+
+#[test]
+fn shared_freeze_detects_added_and_removed_parts_in_both_frontends() {
+    let base_src = "pkg Safety { part Limit { attr max_t = 350.0 [K] } }";
+    let add_src = "pkg Safety { part Limit { attr max_t = 350.0 [K] }\n part Extra {} }";
+    let mut s = MicroSession::new();
+    assert!(s.apply_patch(base_src, false).ok);
+    s.freeze_package("Safety");
+    let rep = s.apply_patch(add_src, false);
+    assert!(
+        rep.diagnostics.iter().any(|d| d.code == "frozen_package"),
+        "{:#?}",
+        rep.diagnostics
+    );
+
+    let base = Model::new(vec![Package {
+        name: "Safety".into(),
+        members: vec![PackageMember::PartDef(PartDef {
+            name: "Limit".into(),
+            ..Default::default()
+        })],
+        ..Default::default()
+    }]);
+    let mut added = base.clone();
+    added.packages[0]
+        .members
+        .push(PackageMember::PartDef(PartDef {
+            name: "Extra".into(),
+            ..Default::default()
+        }));
+    assert!(check_frozen_packages(&base, &added, &["Safety".into()])
+        .iter()
+        .any(|d| d.code == "frozen_package"));
+
+    let mut removed = base.clone();
+    removed.packages[0].members.clear();
+    assert!(check_frozen_packages(&base, &removed, &["Safety".into()])
+        .iter()
+        .any(|d| d.code == "frozen_package"));
+}

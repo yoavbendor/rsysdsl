@@ -72,14 +72,22 @@ pub(crate) struct RunArgs {
 
 fn default_paint_path(files: &[PathBuf], label: &str) -> PathBuf {
     match files.first() {
+        Some(f) if f.is_dir() => f.join(format!("{label}.paint.html")),
         Some(f) => f.with_extension("paint.html"),
         None => PathBuf::from(format!("{label}.paint.html")),
     }
 }
 
 fn default_title(files: &[PathBuf], label: &str) -> String {
-    match files.first().and_then(|f| f.file_stem()) {
-        Some(s) => s.to_string_lossy().into_owned(),
+    match files.first() {
+        Some(f) if f.is_dir() => f
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| label.to_string()),
+        Some(f) => f
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| label.to_string()),
         None => label.to_string(),
     }
 }
@@ -97,6 +105,10 @@ fn load_single_msysml(
     Ok(None)
 }
 
+fn is_rust_crate(files: &[PathBuf]) -> bool {
+    files.len() == 1 && files[0].is_dir() && files[0].join("Cargo.toml").is_file()
+}
+
 pub(crate) fn cmd_paint(a: PaintArgs, tool: &Tool) -> Outcome {
     let css = match &a.css {
         Some(path) => Some(
@@ -106,8 +118,16 @@ pub(crate) fn cmd_paint(a: PaintArgs, tool: &Tool) -> Outcome {
         None => None,
     };
     let files = a.source.files();
-    let (label, html) = if let Some((path, session)) = load_single_msysml(&a.source, !a.no_stdlib)?
-    {
+    let (label, html) = if is_rust_crate(&files) {
+        let sysml_path = crate::check::emit_crate_sysml(&files[0])?;
+        let units = crate::source::read_units_with_std(&[sysml_path])?;
+        let mut model = crate::source::lifted_model(&units)?;
+        model.packages.retain(|p| !p.comes_with_the_tool());
+        let label = files[0].display().to_string();
+        let title = a.title.unwrap_or_else(|| default_title(&files, &label));
+        let html = sysml_paint::paint_ir_html(&model, &title, css.as_deref())?;
+        (title, html)
+    } else if let Some((path, session)) = load_single_msysml(&a.source, !a.no_stdlib)? {
         let label = path.display().to_string();
         let title = a.title.unwrap_or_else(|| default_title(&files, &label));
         let html = sysml_paint::paint_model_html(&session, &title, css.as_deref())?;
