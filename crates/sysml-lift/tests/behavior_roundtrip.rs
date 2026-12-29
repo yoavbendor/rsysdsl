@@ -508,7 +508,7 @@ fn a_law_on_numbers_becomes_one_on_the_part() {
         attribute inflow : Real = 0.5;
         attribute area : Real = 2.0;
     }
-    calc def Rising {
+    calc def rising {
         @RateOf { feature = \"Tank::level\"; }
         in inflow : Real;
         in area : Real;
