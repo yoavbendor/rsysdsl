@@ -31,3 +31,4 @@ crates/sysml-core/src/units.rs: replace < with <= in check_unit  # a `^` at the 
 crates/sysml-net/src/net/text/node.rs: replace | with ^ in tag_match  # the two have no bit in common
 crates/sysml-net/src/sim/external.rs: replace < with <= in NetSim::inject_external_ptp  # a message of 34 bytes is only a header, and refused just after
 crates/sysml-net/src/sim/external.rs: replace == with != in NetSim::inject_external_ptp  # the delay of a link is measured the same way in every domain
+crates/sysml-micro/src/wasm_machine.rs: replace Machine<'a>::runs_by_itself -> bool with true  # a machine without times gets a clock that nothing reads

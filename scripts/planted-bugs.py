@@ -87,7 +87,10 @@ CORE = {
     ),
     "crates/sysml-micro/src/wasm_jit.rs": SIMULATED,
     "crates/sysml-micro/src/wasm_machine.rs": SIMULATED,
-    "crates/sysml-micro/src/parse_behavior.rs": SIMULATED,
+    "crates/sysml-micro/src/parse_behavior.rs": (
+        "sysml-micro",
+        [*SIMULATED[1], "analyze_via_msysml"],
+    ),
 }
 
 

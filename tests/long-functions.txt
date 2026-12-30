@@ -105,7 +105,7 @@ sysml-net/src/sim/classify.rs NetSim::classify 92
 sysml-net/src/sim/classify.rs validate 66
 sysml-net/src/sim/domains.rs build 81
 sysml-net/src/sim/external.rs NetSim::forward_external_without_l2 63
-sysml-net/src/sim/external.rs NetSim::inject_external_ptp 107
+sysml-net/src/sim/external.rs NetSim::inject_external_ptp 93
 sysml-net/src/sim/l2.rs L2Runtime::new 169
 sysml-net/src/sim/l2.rs NetSim::l2_copy 97
 sysml-net/src/sim/l2.rs NetSim::l2_forward 146
