@@ -784,3 +784,31 @@ fn only_the_open_values_of_the_user_are_asked_for() {
     assert_eq!(layout.no_value, ["Pack::own"], "{layout:#?}");
     assert!(layout.attrs.contains_key("Pack::own"), "{layout:#?}");
 }
+
+/// A plain number has the unit of what it stands beside, also where units have no dimension.
+#[test]
+fn a_plain_number_beside_an_angle_is_in_degrees() {
+    let sim = Sim::new(
+        "pkg P { part A { attr turn = 30.0 [°]; attr more = turn + 5.0 [°]
+          attr less = 90.0 - turn [°]; attr most = max(turn, 45.0) [°] } }",
+    );
+    sim.is_near("A::more", 35.0);
+    sim.is_near("A::less", 60.0);
+    sim.is_near("A::most", 45.0);
+}
+
+/// `sqrt` of a mass has no unit with a name; the number in it is in base units.
+#[test]
+fn a_root_without_a_unit_is_in_base_units() {
+    let sim = Sim::new(
+        "pkg P { part A { attr m = 4000.0 [g]; attr again = sqrt(m) * sqrt(m) [kg]
+          attr half = pow(m, 0.5) * pow(m, 0.5) [kg]
+          attr side = sqrt(m * m) [kg]; attr square = pow(m, 2.0) [kg*kg]
+          attr area = sqrt(pow(m, 2.0)) + m [kg] } }",
+    );
+    sim.is_near("A::again", 4.0);
+    sim.is_near("A::half", 4.0);
+    sim.is_near("A::side", 4.0);
+    sim.is_near("A::square", 16.0);
+    sim.is_near("A::area", 8.0);
+}
