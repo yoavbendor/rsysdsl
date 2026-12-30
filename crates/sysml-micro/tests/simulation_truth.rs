@@ -518,10 +518,10 @@ fn brackets_of_a_calculation_can_be_empty_or_nested() {
         "pkg P {
           calc one() -> 1 { 1.0 }
           calc half(a: 1,) -> 1 { a / 2.0 }
-          calc heat(c: J/(kg*K), m: kg, dt: K) -> J { c * m * dt }
+          calc heat(m: kg, dt: K, c: J/(kg*K)) -> J { c * m * dt }
         }",
     );
     assert_eq!(sim.calc("one", &[]), 1.0);
     assert_eq!(sim.calc("half", &[3.0]), 1.5);
-    assert_eq!(sim.calc("heat", &[4186.0, 2.0, 10.0]), 83720.0);
+    assert_eq!(sim.calc("heat", &[2.0, 10.0, 4186.0]), 83720.0);
 }
