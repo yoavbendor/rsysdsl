@@ -470,9 +470,12 @@ fn a_message_from_a_port_without_gptp_goes_to_the_other_end() {
       station x [p0 p1]
       station y [eth]
       station z [eth]
-      link l0 gm.eth <-> near.eth
+      switch sw [a b]
+      link l0 gm.eth <-> sw.a
+      link l3 sw.b <-> near.eth
       link l1 x.p0 <-> y.eth
       link l2 x.p1 <-> z.eth
+      stream elsewhere gm.eth -> near.eth
     }";
     let mut sim = NetSim::new(parse(net).unwrap().to_spec().unwrap()).unwrap();
     let seen = Ports::default();

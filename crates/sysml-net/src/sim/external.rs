@@ -181,17 +181,12 @@ impl NetSim {
                 (pd.peer, pd.r_out)
             } else {
                 let pnode = self.ports[peer_port].node;
-                let route = if let Some(ix) = self
-                    .routes
-                    .iter()
-                    .position(|r| r.len() == 1 && r[0] == global as u32)
-                {
-                    ix as u32
-                } else {
-                    let ix = self.routes.len() as u32;
-                    self.routes.push(vec![global as u32]);
-                    ix
-                };
+                let over = [global as u32];
+                let known = self.routes.iter().position(|r| *r == over);
+                let route = known.unwrap_or_else(|| {
+                    self.routes.push(over.to_vec());
+                    self.routes.len() - 1
+                }) as u32;
                 (pnode, route)
             };
         let seq = header.sequence_id as u32;
