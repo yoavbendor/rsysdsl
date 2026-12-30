@@ -82,10 +82,7 @@ impl NetSim {
         let bytes = u32::try_from(packet.wire_len() + 4)
             .map_err(|_| "external packet length exceeds u32".to_string())?;
         let id = self.external.next_id();
-        let frame = Frame {
-            switch_hops: self.nodes[ni].bridge.as_ref().map(|_| MAX_SWITCH_HOPS),
-            ..Frame::new(bytes, pcp.min(7), Some(packet), Payload::External { id })
-        };
+        let frame = Frame::new(bytes, pcp.min(7), Some(packet), Payload::External { id });
         let port = global as u32;
         self.time.add(at_ns, Ev::Enqueue { port, frame });
         Ok(id)

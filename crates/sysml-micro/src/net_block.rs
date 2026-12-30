@@ -122,6 +122,15 @@ mod tests {
     }
 
     #[test]
+    fn a_network_of_one_line_ends_there_and_a_slash_is_not_a_comment() {
+        for net in ["net N {}", "net N"] {
+            let (packages, found) = split_net(&format!("pkg A {{ a / b }}\n{net}\npkg B {{\n}}"));
+            assert_eq!(packages, "pkg A { a / b }\n\npkg B {\n}");
+            assert_eq!(found.unwrap(), format!("\n{net}"));
+        }
+    }
+
+    #[test]
     fn a_finding_has_the_line_and_the_words_of_the_network_reader() {
         let of = |e: &str| {
             let d = net_error(e);
