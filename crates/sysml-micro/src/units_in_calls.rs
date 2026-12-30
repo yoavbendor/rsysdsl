@@ -12,7 +12,7 @@ use sysml_ir::{AttributeUsage, CalcDef, Formula, Model, Package, PackageMember};
 use crate::check_types::{unit_said, SymIndex};
 use crate::expr_text::text_of;
 use crate::infer::{unit_named, CalcSig, CalcSigs, Env, Infer};
-use crate::wasm_expr::{argument_units, factor, sides};
+use crate::wasm_expr::{argument_units, factor};
 use crate::wasm_math::called_name;
 
 /// Writes the conversions in all but the laws, which are on their part. `calcs` have the full names.
@@ -189,7 +189,7 @@ impl<'a> Written<'_, 'a> {
             Expr::Bin(op, l, r)
                 if !matches!(op, BinOp::Mul | BinOp::Div | BinOp::And | BinOp::Or) =>
             {
-                let (left, _) = sides(self.unit(l), self.unit(r));
+                let left = self.unit(l);
                 Expr::Bin(
                     *op,
                     Box::new(self.number(l)),
@@ -197,7 +197,7 @@ impl<'a> Written<'_, 'a> {
                 )
             }
             Expr::If(c, t, e) => {
-                let (left, _) = sides(self.unit(t), self.unit(e));
+                let left = self.unit(t);
                 let (then, other) = (self.number(t), self.number_in(e, left));
                 Expr::If(Box::new(self.number(c)), Box::new(then), Box::new(other))
             }

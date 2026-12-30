@@ -61,17 +61,8 @@ fn plain<'a>() -> DimVal<'a> {
     DimVal::from_unit("1")
 }
 
-/// The units of two values that meet: a literal has that of the other one.
-pub(crate) fn sides<'a>(l: DimVal<'a>, r: DimVal<'a>) -> (DimVal<'a>, DimVal<'a>) {
-    let beside = |x: DimVal<'a>, other| match x.kind {
-        DimKind::Wildcard => x.add(other),
-        _ => x,
-    };
-    (beside(l, r), beside(r, l))
-}
-
 /// What a number in `from` is multiplied with and then divided by to be one in `to`; `None` if it is
-/// the same, or if one of the units is not known.
+/// the same, or if one of the units is not known: a plain number (`x + 5.0`) has the one of the other.
 pub(crate) fn factor(from: DimVal<'_>, to: DimVal<'_>) -> Option<(f64, f64)> {
     let are_known = from.kind == DimKind::Known && to.kind == DimKind::Known;
     let (f, t) = (from.unit.scale?, to.unit.scale?);
@@ -196,7 +187,7 @@ impl<'a> Gen<'_, 'a> {
             Expr::Call(name, args) => self.call(scope, name, args, b),
             Expr::If(cond, then, other) => {
                 self.truth(scope, cond, true, b);
-                let (left, right) = sides(self.unit(scope, then), self.unit(scope, other));
+                let (left, right) = (self.unit(scope, then), self.unit(scope, other));
                 b.if_f64();
                 self.number(scope, then, b);
                 b.else_op();
@@ -229,7 +220,7 @@ impl<'a> Gen<'_, 'a> {
 
     /// `l` and `r` in the unit of `l`.
     fn both(&self, scope: &Scope<'a>, l: &'a Expr, r: &'a Expr, b: &mut Body) {
-        let (left, right) = sides(self.unit(scope, l), self.unit(scope, r));
+        let (left, right) = (self.unit(scope, l), self.unit(scope, r));
         self.number(scope, l, b);
         self.number(scope, r, b);
         convert(right, left, b);
@@ -274,7 +265,7 @@ impl<'a> Gen<'_, 'a> {
         wanted: bool,
         b: &mut Body,
     ) {
-        let (left, right) = sides(self.unit(scope, l), self.unit(scope, r));
+        let (left, right) = (self.unit(scope, l), self.unit(scope, r));
         self.finite(scope, l, b);
         self.finite(scope, r, b);
         convert(right, left, b);

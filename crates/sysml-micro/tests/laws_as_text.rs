@@ -185,3 +185,74 @@ fn a_calc_without_conversions_stays() {
         assert!(text.contains(line), "{line} in\n{text}");
     }
 }
+
+/// Every model of this repository does the same as the SysML text made of it.
+#[test]
+fn the_models_run_the_same_as_their_text() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let mut files = Vec::new();
+    msysml_files(root.as_ref(), &mut files);
+    assert!(files.len() > 9, "{files:?}");
+    for file in files {
+        let src = std::fs::read_to_string(&file).unwrap();
+        let mut session = MicroSession::new();
+        if !session.apply_patch(&src, false).ok {
+            continue; // a patch of another file
+        }
+        let (model, text) = (session.emit_wasm(), session.emit_sysml());
+        let lifted = sysml_lift::lift_sysml_source("m.sysml", &text).model;
+        let (expected, got) = (
+            after_a_run(&model),
+            after_a_run(&compile_ir_to_wasm(&lifted)),
+        );
+        for (name, value) in &expected {
+            let read = got.get(name).copied().unwrap_or(f64::NAN);
+            let is_same = (value - read).abs() <= 1e-9 * value.abs() || value.is_nan();
+            assert!(is_same, "{file:?}: {name} = {value}, but {read}");
+        }
+    }
+}
+
+fn msysml_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let (path, name) = (entry.path(), entry.file_name());
+        let is_built = ["target", "node_modules"].iter().any(|n| name == *n);
+        if path.is_dir() && !is_built && !name.to_string_lossy().starts_with('.') {
+            msysml_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "msysml") {
+            out.push(path);
+        }
+    }
+}
+
+fn after_a_run(compiled: &CompiledWasm) -> std::collections::BTreeMap<String, f64> {
+    let mut vm = WasmRunner::new(&compiled.bytes, 100_000_000).expect("starts");
+    vm.call_void("init_defaults").unwrap();
+    for _ in 0..20 {
+        vm.call_f64_void("rk4_step", 0.1).unwrap();
+    }
+    let layout = &compiled.layout;
+    for (machine, id) in layout
+        .states
+        .keys()
+        .flat_map(|m| layout.events.values().map(move |id| (m, id)))
+    {
+        vm.call_i32_i32(&format!("step_state_{machine}"), *id)
+            .unwrap();
+        vm.call_f64_void("rk4_step", 0.1).unwrap();
+    }
+    let all = layout.attrs.iter().chain(&layout.instances);
+    let mut out: std::collections::BTreeMap<_, _> = all
+        .map(|(name, at)| (name.clone(), vm.read_f64(*at).unwrap()))
+        .collect();
+    for (machine, at) in &layout.states {
+        let now = vm.read_i32(*at).unwrap();
+        for (mode, id) in &layout.state_modes[machine] {
+            out.insert(
+                format!("{machine} is {mode}"),
+                f64::from(u8::from(*id == now)),
+            );
+        }
+    }
+    out
+}
