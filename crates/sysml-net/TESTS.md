@@ -1,9 +1,9 @@
 # `sysml-net` Test & Coverage Map
 
-Measured with LLVM source-based coverage (`rustup component add llvm-tools-preview` + `scripts/sysml-net-coverage.py`).
+Measured with LLVM source-based coverage (`rustup component add llvm-tools-preview` + `scripts/coverage.py`).
 
 - **Baseline snapshot (2026-12-23):** **91.6% lines** (`16,177 / 17,651`), **90.2% functions** (`1,797 / 1,993`), **90.9% regions** across 34 source files, 40 integration test files, 22 unit tests, and 6 doc-tests.
-- **CI ratchet:** `.github/workflows/ci-pages.yml` enforces `--min-line-coverage 88` on `sysml-net` via `scripts/sysml-net-coverage.py`.
+- **CI ratchet:** `.github/workflows/ci-pages.yml` runs `scripts/coverage.py -p sysml-net --min sysml-net=93` on `main` and every night.
 
 ## Running Coverage Locally
 
@@ -12,13 +12,13 @@ Measured with LLVM source-based coverage (`rustup component add llvm-tools-previ
 rustup component add llvm-tools-preview
 
 # Per-file summary + coldest files:
-python3 scripts/sysml-net-coverage.py
+python3 scripts/coverage.py -p sysml-net
 
-# With HTML line-by-line report and JSON export:
-python3 scripts/sysml-net-coverage.py --html target/llvm-cov/html --json target/llvm-cov/summary.json
+# With an HTML line-by-line report:
+python3 scripts/coverage.py -p sysml-net --html target/llvm-cov/html
 
 # Ratchet check (same as CI):
-python3 scripts/sysml-net-coverage.py --min-line-coverage 88
+python3 scripts/coverage.py -p sysml-net --min sysml-net=93
 ```
 
 ## Module → Coverage → Tests
