@@ -238,14 +238,21 @@ pub(crate) fn parse_action_decl(
         }
         c.expect_sym(')')?;
     }
+    let mut steps = Vec::new();
     let mut assigns = Vec::new();
     if c.eat_sym('{') {
         while !c.at_sym('}') && !c.at_eof() {
-            let lhs = crate::parse_part::parse_dotted(c)?;
-            c.expect_sym('=')?;
-            let rhs = parse_calc_let_expr(c, &[';', '}'])?;
-            c.eat_semi();
-            assigns.push((lhs, rhs));
+            let _ = c.take_docs();
+            if c.eat_kw("step") {
+                steps.push(c.expect_ident()?);
+                c.eat_semi();
+            } else {
+                let lhs = crate::parse_part::parse_dotted(c)?;
+                c.expect_sym('=')?;
+                let rhs = parse_calc_let_expr(c, &[';', '}'])?;
+                c.eat_semi();
+                assigns.push((lhs, rhs));
+            }
         }
         c.expect_sym('}')?;
     }
@@ -254,6 +261,7 @@ pub(crate) fn parse_action_decl(
         name,
         subject_param,
         doc,
+        steps,
         assigns,
     })
 }

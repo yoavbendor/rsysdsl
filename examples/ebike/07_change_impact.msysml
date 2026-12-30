@@ -1,0 +1,192 @@
+/// Progressive E-Bike Tutorial — Stage 7/7: Design Change & Margin Squeeze
+/// Source: MBEstudio tutorial 08-final.sysml and 09-final.sysml (geometry omitted).
+pkg EBikeStep7 {
+  item PowerFlow {
+    attr voltage = 36.0 [V]
+    attr maxCurrent = 15.0 [A]
+  }
+
+  item PedalPressed {}
+  item PedalReleased {}
+
+  port PowerPort {
+    out power : PowerFlow
+  }
+
+  interface PowerLink {
+    end source : PowerPort
+    end sink : ~PowerPort
+  }
+
+  part Tyre {
+    attr width = 0.048 [m]
+  }
+
+  part Rim {
+    attr outerDiameter = 0.65 [m]
+  }
+
+  abstract part Wheel {
+    attr diameter = 0.7 [m]
+    attr mass = 1.8 [kg]
+    part tyre : Tyre
+    part rim : Rim
+  }
+
+  part FrontWheel :> Wheel {}
+  part RearWheel :> Wheel {}
+
+  part Frame {
+    attr mass = 2.2 [kg]
+  }
+
+  part Drivetrain {
+    attr mass = 1.2 [kg]
+  }
+
+  part Saddle {
+    attr mass = 0.3 [kg]
+  }
+
+  part Handlebar {
+    attr mass = 0.45 [kg]
+  }
+
+  part Bicycle {
+    part mainFrame : Frame
+    part frontWheel : FrontWheel
+    part rearWheel : RearWheel
+    part drivetrain : Drivetrain
+    part saddle : Saddle
+    part handlebar : Handlebar
+  }
+
+  part Battery {
+    attr mass = 2.8 [kg] @role(mass)
+    attr capacity = 500.0 [W*h]
+    attr range = 50.0 [km]
+    port powerOut : PowerPort
+  }
+
+  part EverydayBattery :> Battery {
+    attr :>> mass = 2.8 [kg] @role(mass)
+    attr :>> capacity = 500.0 [W*h]
+    attr :>> range = 50.0 [km]
+  }
+
+  part MotorController {
+    attr mass = 0.4 [kg] @role(mass)
+    port powerIn : ~PowerPort
+    port motorOut : PowerPort
+  }
+
+  part HubMotor {
+    attr mass = 3.5 [kg] @role(mass)
+    port powerIn : ~PowerPort
+  }
+
+  /// Late design addition: handlebar display squeezes EB-R1 to 6.95 / 7.00 kg (0.7% margin).
+  part Display {
+    attr mass = 0.25 [kg] @role(mass)
+  }
+
+  action ProvideAssist {
+    step senseTorque
+    step computeCurrent
+    step supplyPower
+    step driveMotor
+  }
+
+  action StartAssist(d: &mut Drive) {
+    d.assistPower = d.assistTarget
+  }
+
+  action StopAssist(d: &mut Drive) {
+    d.assistPower = 0.0 [W]
+  }
+
+  calc assistRange(capacity: W*h) -> 1 {
+    capacity / 10.0 [W*h]
+  }
+
+  part Drive {
+    part battery : EverydayBattery
+    part controller : MotorController
+    part motor : HubMotor
+    part display : Display
+    attr assistPower = 0.0 [W]
+    attr assistTarget = 200.0 [W]
+    attr idleTimeout = 30.0 [s]
+    attr storedEnergy = 1800000.0 [J]
+    connect battery.powerOut -> controller.powerIn via PowerLink
+    connect controller.motorOut -> motor.powerIn via PowerLink
+    perform ProvideAssist
+    allocate ProvideAssist.senseTorque -> controller
+    allocate ProvideAssist.computeCurrent -> controller
+    allocate ProvideAssist.supplyPower -> battery
+    allocate ProvideAssist.driveMotor -> motor
+    exhibit DriveModes
+    satisfy DriveMass id: "EB-R1" (bind total = budget(mass))
+    satisfy BatteryMass id: "EB-R2" by battery (bind actual = battery.mass)
+    satisfy MotorMass id: "EB-R3" by motor (bind actual = motor.mass)
+    satisfy AssistPower id: "EB-R4" (bind actual = assistPower)
+    satisfy AssistRangeReq id: "EB-R5" by battery (bind actual = battery.range)
+    satisfy DisplayMass id: "EB-R6" by display (bind actual = display.mass)
+  }
+
+  state DriveModes on Drive {
+    initial Standby
+    mode Standby entry: StopAssist
+    mode Assisting entry: StartAssist
+    mode Coasting entry: StopAssist
+    on PedalPressed from Standby -> Assisting
+    on PedalReleased from Assisting -> Coasting
+    on PedalPressed from Coasting -> Assisting
+    after idleTimeout from Coasting -> Standby
+  }
+
+  calc batteryDrain(assistPower: W) -> W (rate_of: Drive::storedEnergy) {
+    -assistPower
+  }
+
+  part EBike :> Bicycle {
+    part drive : Drive
+  }
+
+  req DriveMass "EB-R1" @rationale("Source: MBEstudio tutorial 03-final.sysml") {
+    attr total = 0.0 [kg]
+    attr limit = 7.0 [kg]
+    require total <= limit
+  }
+
+  req BatteryMass "EB-R2" @rationale("Source: MBEstudio tutorial 03-final.sysml") {
+    attr actual = 0.0 [kg]
+    attr limit = 3.0 [kg]
+    require actual <= limit
+  }
+
+  req MotorMass "EB-R3" @rationale("Source: MBEstudio tutorial 04-final.sysml") {
+    attr actual = 0.0 [kg]
+    attr limit = 4.0 [kg]
+    require actual <= limit
+  }
+
+  req AssistPower "EB-R4" @rationale("Source: MBEstudio tutorial 06-final.sysml") {
+    attr actual = 0.0 [W]
+    attr limit = 250.0 [W]
+    require actual <= limit
+  }
+
+  req AssistRangeReq "EB-R5" @rationale("Source: MBEstudio tutorial 07-final.sysml") {
+    attr actual = 0.0 [km]
+    attr limit = 35.0 [km]
+    require actual >= limit
+  }
+
+  /// The handlebar display shall weigh no more than 0.3 kg.
+  req DisplayMass "EB-R6" @rationale("Source: MBEstudio tutorial 09-final.sysml") {
+    attr actual = 0.0 [kg]
+    attr limit = 0.3 [kg]
+    require actual <= limit
+  }
+}

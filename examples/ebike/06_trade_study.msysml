@@ -1,0 +1,202 @@
+/// Progressive E-Bike Tutorial — Stage 6/7: Variants, Calcs & Trade Study
+/// Source: MBEstudio tutorial 07-final.sysml (geometry omitted).
+pkg EBikeStep6 {
+  item PowerFlow {
+    attr voltage = 36.0 [V]
+    attr maxCurrent = 15.0 [A]
+  }
+
+  item PedalPressed {}
+  item PedalReleased {}
+
+  port PowerPort {
+    out power : PowerFlow
+  }
+
+  interface PowerLink {
+    end source : PowerPort
+    end sink : ~PowerPort
+  }
+
+  part Tyre {
+    attr width = 0.048 [m]
+  }
+
+  part Rim {
+    attr outerDiameter = 0.65 [m]
+  }
+
+  abstract part Wheel {
+    attr diameter = 0.7 [m]
+    attr mass = 1.8 [kg]
+    part tyre : Tyre
+    part rim : Rim
+  }
+
+  part FrontWheel :> Wheel {}
+  part RearWheel :> Wheel {}
+
+  part Frame {
+    attr mass = 2.2 [kg]
+  }
+
+  part Drivetrain {
+    attr mass = 1.2 [kg]
+  }
+
+  part Saddle {
+    attr mass = 0.3 [kg]
+  }
+
+  part Handlebar {
+    attr mass = 0.45 [kg]
+  }
+
+  part Bicycle {
+    part mainFrame : Frame
+    part frontWheel : FrontWheel
+    part rearWheel : RearWheel
+    part drivetrain : Drivetrain
+    part saddle : Saddle
+    part handlebar : Handlebar
+  }
+
+  part Battery {
+    attr mass = 2.8 [kg] @role(mass)
+    attr capacity = 500.0 [W*h]
+    attr range = 50.0 [km]
+    port powerOut : PowerPort
+  }
+
+  /// Balanced everyday battery (base choice for the design space).
+  part EverydayBattery :> Battery {
+    attr :>> mass = 2.8 [kg] @role(mass)
+    attr :>> capacity = 500.0 [W*h]
+    attr :>> range = 50.0 [km]
+  }
+
+  /// Lightweight battery with shorter assist range.
+  part CompactBattery :> Battery {
+    attr :>> mass = 2.2 [kg] @role(mass)
+    attr :>> capacity = 400.0 [W*h]
+    attr :>> range = 40.0 [km]
+  }
+
+  /// High-capacity pack that exceeds both EB-R1 and EB-R2 mass limits.
+  part LongRangeBattery :> Battery {
+    attr :>> mass = 3.6 [kg] @role(mass)
+    attr :>> capacity = 700.0 [W*h]
+    attr :>> range = 70.0 [km]
+  }
+
+  /// Design variation evaluated in the live trade study.
+  variation BatteryOption : Battery {
+    everyday: EverydayBattery,
+    compact: CompactBattery,
+    longRange: LongRangeBattery
+  }
+
+  part MotorController {
+    attr mass = 0.4 [kg] @role(mass)
+    port powerIn : ~PowerPort
+    port motorOut : PowerPort
+  }
+
+  part HubMotor {
+    attr mass = 3.5 [kg] @role(mass)
+    port powerIn : ~PowerPort
+  }
+
+  action ProvideAssist {
+    step senseTorque
+    step computeCurrent
+    step supplyPower
+    step driveMotor
+  }
+
+  action StartAssist(d: &mut Drive) {
+    d.assistPower = d.assistTarget
+  }
+
+  action StopAssist(d: &mut Drive) {
+    d.assistPower = 0.0 [W]
+  }
+
+  /// Range on assist at 10 watt-hours per kilometre.
+  calc assistRange(capacity: W*h) -> 1 {
+    capacity / 10.0 [W*h]
+  }
+
+  part Drive {
+    part battery : BatteryOption
+    part controller : MotorController
+    part motor : HubMotor
+    attr assistPower = 0.0 [W]
+    attr assistTarget = 200.0 [W]
+    attr idleTimeout = 30.0 [s]
+    attr storedEnergy = 1800000.0 [J]
+    connect battery.powerOut -> controller.powerIn via PowerLink
+    connect controller.motorOut -> motor.powerIn via PowerLink
+    perform ProvideAssist
+    allocate ProvideAssist.senseTorque -> controller
+    allocate ProvideAssist.computeCurrent -> controller
+    allocate ProvideAssist.supplyPower -> battery
+    allocate ProvideAssist.driveMotor -> motor
+    exhibit DriveModes
+    satisfy DriveMass id: "EB-R1" (bind total = budget(mass))
+    satisfy BatteryMass id: "EB-R2" by battery (bind actual = battery.mass)
+    satisfy MotorMass id: "EB-R3" by motor (bind actual = motor.mass)
+    satisfy AssistPower id: "EB-R4" (bind actual = assistPower)
+    satisfy AssistRangeReq id: "EB-R5" by battery (bind actual = battery.range)
+  }
+
+  state DriveModes on Drive {
+    initial Standby
+    mode Standby entry: StopAssist
+    mode Assisting entry: StartAssist
+    mode Coasting entry: StopAssist
+    on PedalPressed from Standby -> Assisting
+    on PedalReleased from Assisting -> Coasting
+    on PedalPressed from Coasting -> Assisting
+    after idleTimeout from Coasting -> Standby
+  }
+
+  calc batteryDrain(assistPower: W) -> W (rate_of: Drive::storedEnergy) {
+    -assistPower
+  }
+
+  part EBike :> Bicycle {
+    part drive : Drive
+  }
+
+  req DriveMass "EB-R1" @rationale("Source: MBEstudio tutorial 03-final.sysml") {
+    attr total = 0.0 [kg]
+    attr limit = 7.0 [kg]
+    require total <= limit
+  }
+
+  req BatteryMass "EB-R2" @rationale("Source: MBEstudio tutorial 03-final.sysml") {
+    attr actual = 0.0 [kg]
+    attr limit = 3.0 [kg]
+    require actual <= limit
+  }
+
+  req MotorMass "EB-R3" @rationale("Source: MBEstudio tutorial 04-final.sysml") {
+    attr actual = 0.0 [kg]
+    attr limit = 4.0 [kg]
+    require actual <= limit
+  }
+
+  req AssistPower "EB-R4" @rationale("Source: MBEstudio tutorial 06-final.sysml") {
+    attr actual = 0.0 [W]
+    attr limit = 250.0 [W]
+    require actual <= limit
+  }
+
+  /// Minimum assist range required for daily commuting.
+  req AssistRangeReq "EB-R5" @rationale("Source: MBEstudio tutorial 07-final.sysml") {
+    attr actual = 0.0 [km]
+    attr limit = 35.0 [km]
+    require actual >= limit
+  }
+}

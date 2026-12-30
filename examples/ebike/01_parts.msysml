@@ -1,0 +1,51 @@
+/// Progressive E-Bike Tutorial — Stage 1/7: Parts, Composition & SI Units
+/// Source: MBEstudio tutorial 01-final.sysml (geometry omitted).
+pkg EBikeStep1 {
+  /// Rubber tyre wrapping the wheel rim.
+  part Tyre {
+    attr width = 0.048 [m]
+  }
+
+  /// Alloy hoop supporting the tyre.
+  part Rim {
+    attr outerDiameter = 0.65 [m]
+  }
+
+  /// Complete wheel assembly with tyre and rim sub-parts.
+  part Wheel {
+    attr diameter = 0.7 [m]
+    attr mass = 1.8 [kg]
+    part tyre : Tyre
+    part rim : Rim
+  }
+
+  /// Main aluminium diamond frame.
+  part Frame {
+    attr mass = 2.2 [kg]
+  }
+
+  /// Cranks, pedals, chainring, chain, and rear sprocket.
+  part Drivetrain {
+    attr mass = 1.2 [kg]
+  }
+
+  /// Rider saddle and seat post.
+  part Saddle {
+    attr mass = 0.3 [kg]
+  }
+
+  /// Stem, handlebar tube, and rubber grips.
+  part Handlebar {
+    attr mass = 0.45 [kg]
+  }
+
+  /// Conventional bicycle assembly composed of six sub-assemblies.
+  part Bicycle {
+    part mainFrame : Frame
+    part frontWheel : Wheel
+    part rearWheel : Wheel
+    part drivetrain : Drivetrain
+    part saddle : Saddle
+    part handlebar : Handlebar
+  }
+}
