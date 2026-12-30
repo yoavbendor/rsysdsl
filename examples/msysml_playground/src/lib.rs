@@ -16,6 +16,7 @@ use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView}
 mod margins;
 mod net_bridge;
 mod symbols;
+mod trade;
 
 /// JSON payload returned by [`compile_playground`] and the WASM `compile` export.
 #[derive(Debug, Clone, Serialize)]
@@ -26,6 +27,7 @@ pub struct PlaygroundOutput {
     pub diagnostics: Vec<MicroDiagnostic>,
     pub symbols: Vec<symbols::SymbolSpan>,
     pub margins: Vec<margins::RequirementMargin>,
+    pub trade_study: Option<trade::TradeStudySummary>,
     pub sysml_text: Option<String>,
     pub view_html: Option<String>,
     pub paint_html: Option<String>,
@@ -75,9 +77,10 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSessi
 
     let ok = error_count == 0;
     let has_network = net_init.is_some();
-    let (sysml_text, view_html, paint_html, margins) = if ok {
+    let (sysml_text, view_html, paint_html, margins, trade_study) = if ok {
         let sysml_model = session.sysml_model();
         let req_margins = margins::evaluate_margins(&sysml_model);
+        let ts = trade::evaluate_trade_study(&sysml_model);
         let mut text = session.emit_sysml();
         if let Some(ns) = net_sysml {
             text.push_str("\n\n");
@@ -91,9 +94,9 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSessi
         };
         let view = render_standalone_html(&sysml_model, &opts);
         let paint = paint_model_html(&session, "Live Paint", None).ok();
-        (Some(text), Some(view), paint, req_margins)
+        (Some(text), Some(view), paint, req_margins, ts)
     } else {
-        (None, None, None, Vec::new())
+        (None, None, None, Vec::new(), None)
     };
 
     let symbols = symbols::extract_symbols(src);
@@ -104,6 +107,7 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSessi
         diagnostics,
         symbols,
         margins,
+        trade_study,
         sysml_text,
         view_html,
         paint_html,
@@ -502,5 +506,100 @@ mod tests {
         assert_eq!(pwr2.status, "fail");
         assert!((pwr2.value.unwrap() - 412.0).abs() < 1e-6, "{pwr2:?}");
         assert!((pwr2.margin.unwrap() - (-12.0)).abs() < 1e-6, "{pwr2:?}");
+    }
+
+    #[test]
+    fn ebike_progression_lessons_compile_with_margins_and_trade_study() {
+        let stages = [
+            (
+                "01_parts",
+                include_str!("../../ebike/01_parts.msysml"),
+                0usize,
+            ),
+            (
+                "02_ports",
+                include_str!("../../ebike/02_ports.msysml"),
+                0usize,
+            ),
+            (
+                "03_requirements",
+                include_str!("../../ebike/03_requirements.msysml"),
+                3usize,
+            ),
+            (
+                "04_functions",
+                include_str!("../../ebike/04_functions.msysml"),
+                3usize,
+            ),
+            (
+                "05_states_physics",
+                include_str!("../../ebike/05_states_physics.msysml"),
+                4usize,
+            ),
+            (
+                "06_trade_study",
+                include_str!("../../ebike/06_trade_study.msysml"),
+                5usize,
+            ),
+            (
+                "07_change_impact",
+                include_str!("../../ebike/07_change_impact.msysml"),
+                6usize,
+            ),
+        ];
+
+        for (name, src, expected_margins) in stages {
+            let out = compile_playground(src);
+            assert!(out.ok, "{name} failed: {:#?}", out.diagnostics);
+            assert_eq!(out.warning_count, 0, "{name}: {:#?}", out.diagnostics);
+            assert!(!out.has_network, "{name} should not have a network");
+            assert!(out.view_html.is_some(), "{name} missing view_html");
+            assert!(out.paint_html.is_some(), "{name} missing paint_html");
+            assert_eq!(
+                out.margins.len(),
+                expected_margins,
+                "{name} margins: {:#?}",
+                out.margins
+            );
+
+            if name == "02_ports" {
+                assert!(
+                    out.symbols
+                        .iter()
+                        .any(|s| s.kind == "part" && s.name == "Wheel"),
+                    "abstract part Wheel should be indexed"
+                );
+            }
+            if name == "04_functions" {
+                assert!(
+                    out.symbols.iter().any(|s| s.kind == "allocate"),
+                    "allocate statements should be indexed"
+                );
+            }
+            if name == "06_trade_study" {
+                assert!(
+                    out.symbols
+                        .iter()
+                        .any(|s| s.kind == "variation" && s.name == "BatteryOption"),
+                    "variation BatteryOption should be indexed"
+                );
+                let ts = out.trade_study.expect("Stage 6 trade_study");
+                assert_eq!(ts.points.len(), 3, "{ts:#?}");
+                assert_eq!(ts.feasible_count, 2, "{ts:#?}");
+                assert_eq!(ts.pareto_count, 2, "{ts:#?}");
+            } else {
+                assert!(out.trade_study.is_none(), "{name} unexpected trade_study");
+            }
+            if name == "07_change_impact" {
+                let eb1 = out
+                    .margins
+                    .iter()
+                    .find(|m| m.id == "EB-R1")
+                    .expect("EB-R1 margin");
+                assert_eq!(eb1.status, "thin");
+                assert!((eb1.value.unwrap() - 6.95).abs() < 1e-6, "{eb1:?}");
+                assert!((eb1.limit.unwrap() - 7.0).abs() < 1e-6, "{eb1:?}");
+            }
+        }
     }
 }

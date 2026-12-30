@@ -241,6 +241,37 @@
   .tr-drop { color: #f87171; font-weight: 600; }
   .tr-ptp { color: #facc15; }
   .tr-data { color: #38bdf8; }
+  .sim-paint-frame {
+    position: absolute; inset: 0; width: 100%; height: 100%; border: 0;
+    background: #0b1120; z-index: 5;
+  }
+  .sim-paint-frame[hidden] { display: none; }
+  .trade-panel {
+    flex-shrink: 0; max-height: 196px; overflow: auto;
+    background: var(--net-panel); border-top: 1px solid var(--net-border);
+    padding: 7px 10px; font-family: var(--mono); font-size: 11px; color: var(--net-ink);
+  }
+  .trade-panel[hidden] { display: none; }
+  .trade-panel.stale { opacity: 0.58; }
+  .trade-head {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 5px;
+    font-family: var(--sans); font-size: 11px; font-weight: 700; color: #7dd3fc;
+  }
+  .trade-head .meta { color: var(--net-muted); font-weight: 500; }
+  .trade-table { width: 100%; border-collapse: collapse; }
+  .trade-table th, .trade-table td {
+    text-align: left; padding: 3px 6px; border-bottom: 1px solid #1e2d4a; white-space: nowrap;
+  }
+  .trade-table th { color: var(--net-muted); font-weight: 600; font-size: 10px; text-transform: uppercase; }
+  .trade-table tr.infeasible td { color: #94a3b8; }
+  .tbadge {
+    display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 700;
+  }
+  .tbadge.pareto { background: rgba(250, 204, 21, 0.2); border: 1px solid #facc15; color: #fde047; }
+  .tbadge.ok { background: rgba(34, 197, 94, 0.2); border: 1px solid #22c55e; color: #86efac; }
+  .tbadge.fail { background: rgba(239, 68, 68, 0.24); border: 1px solid #ef4444; color: #fca5a5; }
+  .net-ctrl-group { display: inline-flex; align-items: center; gap: 6px; }
+  .net-ctrl-group[hidden] { display: none; }
 
   footer.status-bar {
     flex-shrink: 0; height: 112px; display: flex; flex-direction: column;
@@ -357,24 +388,27 @@
     </section>
   </div>
 
-  <section class="pane net-pane" aria-label="Live 2D Network Simulation">
+  <section class="pane net-pane" aria-label="Live Simulation">
     <div class="pane-head net-head">
-      <span>2D Network Simulation</span>
-      <button id="net-play-btn" title="Play or pause simulation">Pause</button>
-      <select id="net-speed" aria-label="Simulation speed">
-        <option value="0.25">0.25&times;</option>
-        <option value="1" selected>1&times;</option>
-        <option value="2">2&times;</option>
-      </select>
-      <button id="net-reset-btn" title="Reset network clocks and counters">Reset</button>
-      <button id="net-ota-btn" title="Inject high-rate VLAN 400 OTA download storm">OTA Storm</button>
-      <button id="net-fault-btn" title="Throttle core trunk link to 40 Mbps">Link Bottleneck</button>
+      <span id="right-panel-title">2D Network Simulation</span>
+      <span id="net-ctrl-group" class="net-ctrl-group">
+        <button id="net-play-btn" title="Play or pause simulation">Pause</button>
+        <select id="net-speed" aria-label="Simulation speed">
+          <option value="0.25">0.25&times;</option>
+          <option value="1" selected>1&times;</option>
+          <option value="2">2&times;</option>
+        </select>
+        <button id="net-reset-btn" title="Reset network clocks and counters">Reset</button>
+        <button id="net-ota-btn" title="Inject high-rate VLAN 400 OTA download storm">OTA Storm</button>
+        <button id="net-fault-btn" title="Throttle core trunk link to 40 Mbps">Link Bottleneck</button>
+      </span>
       <span class="spacer"></span>
       <span id="net-time">t = 0.00 s</span>
+      <button id="header-load-sdv-btn" class="primary" hidden>Load SDV Network</button>
     </div>
     <div class="net-stage">
       <canvas id="net-canvas"></canvas>
-      <div class="net-legend">
+      <div id="net-legend" class="net-legend">
         <span class="lg"><i class="sw" style="background:#22d3ee"></i>Sensors V100</span>
         <span class="lg"><i class="sw" style="background:#34d399"></i>Safety V200</span>
         <span class="lg"><i class="sw" style="background:#facc15"></i>gPTP Sync</span>
@@ -383,12 +417,14 @@
         <span class="lg"><i class="sw" style="background:#ef4444"></i>Drops</span>
       </div>
       <div id="net-inspector" class="net-inspector" hidden></div>
+      <iframe id="sim-paint-frame" class="sim-paint-frame" sandbox="allow-scripts" title="Live WASM Model Simulation" hidden></iframe>
       <div id="net-empty" class="net-empty" hidden>
         <div>No <code>net { ... }</code> block in this lesson.</div>
         <button id="load-sdv-btn" class="primary">Load SDV Network</button>
       </div>
     </div>
-    <div class="net-foot">
+    <div id="trade-study-panel" class="trade-panel" aria-label="Live Trade Study" hidden></div>
+    <div id="net-foot" class="net-foot">
       <div id="net-kpis" class="net-kpis">
         <span class="kpi">Frames: <b id="kpi-frames">0</b></span>
         <span class="kpi" id="kpi-drops-wrap">Drops: <b id="kpi-drops">0</b></span>
@@ -420,6 +456,7 @@
 <script>
 const WASM_BASE64 = "__MSYSML_PLAYGROUND_WASM_BASE64__";
 const SDV_MSYSML = __SDV_MSYSML_JSON__;
+const EBIKE_MSYSML = __EBIKE_LESSONS_JSON__;
 
 const LESSONS = [
   {
@@ -429,173 +466,46 @@ const LESSONS = [
     breakFn: (s) => s.replace("attr frameRate = 30.0 [Hz]", "attr frameRate = 30.0")
   },
   {
-    id: "cooler",
-    name: "2. Cooler (docs/MSYSML.md)",
-    src: `pkg Cooler {
-  /// Source: sheet, line 1: "the switch starts the fan"
-  item Start { attr level = 1.0 [1] }
-  item Stop {}
-  port CommandPort { out start : Start; out stop : Stop }
-  interface CommandLink { end source : CommandPort; end sink : ~CommandPort }
-
-  /// Source: sheet, line 2: "a switch"
-  part Switch { port cmd : CommandPort }
-
-  /// Source: sheet, line 3: "45 W, runs for 5 s"
-  part Fan {
-    port cmd : ~CommandPort
-    attr rated = 45.0 [W] @role(power)
-    attr power = 0.0 [W]
-    attr runTime = 5.0 [s]
-    attr mass = TBD("not in the sheet") [kg]
-    exhibit FanMode
-  }
-
-  /// Source: sheet, line 4: "a plate of 200 J/K at 350 K, in air of 300 K"
-  part Cooler {
-    part switch : Switch
-    part fan : Fan
-    connect switch.cmd -> fan.cmd via CommandLink
-    satisfy PowerLimit id: "PWR-001" (bind total = budget(power))
-    satisfy PlateLimit id: "TMP-001" by plate (bind actual = plate.temp)
-    part plate : Plate
-  }
-  part Plate {
-    attr temp = 350.0 [K]
-    attr air = 300.0 [K]
-    attr loss = 20.0 [W/K]
-    attr capacity = 200.0 [J/K]
-  }
-
-  action StartFan(f: &mut Fan) { f.power = f.rated }
-  action StopFan(f: &mut Fan) { f.power = 0.0 }
-
-  state FanMode on Fan {
-    initial Off
-    mode Off entry: StopFan
-    mode On entry: StartFan
-    on Start from Off -> On when event.level > 0.5
-    on Stop from On -> Off
-    after runTime from On -> Off
-  }
-
-  /// The plate gives its heat to the air.
-  calc cooling(temp: K, air: K, loss: W/K, capacity: J/K) -> K/s (rate_of: Plate::temp) {
-    let heat = loss * (temp - air);
-    -(heat / capacity)
-  }
-
-  /// Source: sheet, line 5: "at most 50 W"
-  req PowerLimit "PWR-001" @rationale("Source: sheet, line 5") {
-    attr total = 0.0 [W]
-    attr limit = 50.0 [W]
-    require total <= limit
-  }
-  /// Source: sheet, line 6: "the plate stays under 360 K"
-  req PlateLimit "TMP-001" @rationale("Source: sheet, line 6") {
-    attr actual = 0.0 [K]
-    attr limit = 360.0 [K]
-    require actual < limit
-  }
-}`,
-    breakFn: (s) => s.replace("attr temp = 350.0 [K]", "attr temp = 350.0")
+    id: "ebike-1",
+    name: "2. E-Bike 1/7: Parts & SI Units",
+    src: EBIKE_MSYSML["01_parts.msysml"],
+    breakFn: (s) => s.replace("attr mass = 2.2 [kg]", "attr mass = 2.2")
   },
   {
-    id: "units",
-    name: "3. Parts & SI Units",
-    src: `pkg UnitsLesson {
-  part Battery {
-    attr voltage = 48.0 [V]
-    attr current = 10.0 [A]
-    attr power = voltage * current [W]
-    attr mass = 12.5 [kg]
-  }
-  req PowerCap "PWR-01" @rationale("Battery stays within limit") {
-    attr actual = 0.0 [W]
-    attr limit = 600.0 [W]
-    require actual <= limit
-  }
-  part Pack {
-    part battery : Battery
-    satisfy PowerCap id: "PWR-01" by battery (bind actual = battery.power)
-  }
-}`,
-    breakFn: (s) => s.replace("require actual <= limit", "require actual <= 5.0 [s]")
+    id: "ebike-2",
+    name: "3. E-Bike 2/7: Ports, Interfaces & Inheritance",
+    src: EBIKE_MSYSML["02_ports.msysml"],
+    breakFn: (s) => s.replace("port powerIn : ~PowerPort", "port powerIn : PowerPort")
   },
   {
-    id: "ports",
-    name: "4. Ports & Polarity",
-    src: `pkg PortsLesson {
-  item Cmd {}
-  port CmdPort { out cmd : Cmd }
-  interface CmdLink { end src : CmdPort; end dst : ~CmdPort }
-
-  part Controller { port out_cmd : CmdPort }
-  part Actuator { port in_cmd : ~CmdPort }
-  part System {
-    part ctrl : Controller
-    part act : Actuator
-    connect ctrl.out_cmd -> act.in_cmd via CmdLink
-  }
-}`,
-    breakFn: (s) => s.replace("port in_cmd : ~CmdPort", "port in_cmd : CmdPort")
+    id: "ebike-3",
+    name: "4. E-Bike 3/7: Requirements, Budgets & Margins",
+    src: EBIKE_MSYSML["03_requirements.msysml"],
+    breakFn: (s) => s.replace("attr limit = 7.0 [kg]", "attr limit = 7.0 [s]")
   },
   {
-    id: "states",
-    name: "5. State Machines",
-    src: `pkg StatesLesson {
-  item Press {}
-  item Reset {}
-  part Lamp {
-    attr brightness = 0.0 [1]
-    exhibit LampMode
-  }
-  action TurnOn(l: &mut Lamp) { l.brightness = 1.0 }
-  action TurnOff(l: &mut Lamp) { l.brightness = 0.0 }
-  state LampMode on Lamp {
-    initial Off
-    mode Off entry: TurnOff
-    mode On entry: TurnOn
-    on Press from Off -> On
-    on Reset from On -> Off
-  }
-}`,
-    breakFn: (s) => s.replace("    mode On entry: TurnOn\n", "    mode On entry: TurnOn\n    mode Orphan\n")
+    id: "ebike-4",
+    name: "5. E-Bike 4/7: Functions & Allocation",
+    src: EBIKE_MSYSML["04_functions.msysml"],
+    breakFn: (s) => s.replace("attr mass = 2.8 [kg] @role(mass)", "attr mass = 2.8 @role(mass)")
   },
   {
-    id: "physics",
-    name: "6. Physics Rate Law",
-    src: `pkg PhysicsLesson {
-  part Tank {
-    attr temp = 300.0 [K]
-    attr heatIn = 800.0 [W]
-    attr capacity = 400.0 [J/K]
-  }
-  calc heating(heatIn: W, capacity: J/K) -> K/s (rate_of: Tank::temp) {
-    heatIn / capacity
-  }
-}`,
-    breakFn: (s) => s.replace("-> K/s (rate_of: Tank::temp)", "-> m/s (rate_of: Tank::temp)")
+    id: "ebike-5",
+    name: "6. E-Bike 5/7: State Machines, Timers & Physics",
+    src: EBIKE_MSYSML["05_states_physics.msysml"],
+    breakFn: (s) => s.replace("    mode Coasting entry: StopAssist\n", "    mode Coasting entry: StopAssist\n    mode Orphan\n")
   },
   {
-    id: "reqs",
-    name: "7. Requirements & TBD",
-    src: `pkg ReqLesson {
-  part Sensor {
-    attr mass = 0.4 [kg]
-    attr accuracy = TBD("vendor datasheet pending") [1]
-  }
-  req MassBudget "M-01" @rationale("Lightweight mount") {
-    attr actual = 0.0 [kg]
-    attr limit = 1.0 [kg]
-    require actual <= limit
-  }
-  part Rig {
-    part sensor : Sensor
-    satisfy MassBudget id: "M-01" by sensor (bind actual = sensor.mass)
-  }
-}`,
-    breakFn: (s) => s.replace("attr mass = 0.4 [kg]", "attr mass = 0.4")
+    id: "ebike-6",
+    name: "7. E-Bike 6/7: Variants, Calcs & Trade Study",
+    src: EBIKE_MSYSML["06_trade_study.msysml"],
+    breakFn: (s) => s.replace("    longRange: LongRangeBattery\n", "    longRange: LongRangeBattery,\n    bad: Frame\n")
+  },
+  {
+    id: "ebike-7",
+    name: "8. E-Bike 7/7: Design Change & Margin Squeeze",
+    src: EBIKE_MSYSML["07_change_impact.msysml"],
+    breakFn: (s) => s.replace("attr mass = 0.25 [kg] @role(mass)", "attr mass = 0.25 @role(mass)")
   }
 ];
 
@@ -666,6 +576,13 @@ const kpiDropsEl = document.getElementById("kpi-drops");
 const kpiDropsWrap = document.getElementById("kpi-drops-wrap");
 const kpiOffsetEl = document.getElementById("kpi-offset");
 const kpiMcuEl = document.getElementById("kpi-mcu");
+const rightPanelTitle = document.getElementById("right-panel-title");
+const netCtrlGroup = document.getElementById("net-ctrl-group");
+const netLegendEl = document.getElementById("net-legend");
+const netFootEl = document.getElementById("net-foot");
+const simPaintFrame = document.getElementById("sim-paint-frame");
+const tradeStudyEl = document.getElementById("trade-study-panel");
+const headerLoadSdvBtn = document.getElementById("header-load-sdv-btn");
 
 let wasmExports = null;
 let currentDiags = [];
@@ -913,7 +830,7 @@ function renderDiagnostics(res, ms) {
 function initNetState(netInit) {
   if (!netInit || !netInit.bundle) {
     netState = null;
-    netEmptyEl.hidden = false;
+    netEmptyEl.hidden = !simPaintFrame.hidden;
     netInspectorEl.hidden = true;
     netVerdictsEl.innerHTML = "";
     netTraceEl.innerHTML = "";
@@ -1405,7 +1322,7 @@ netCanvas.addEventListener("click", (ev) => {
 
 function parseSysmlDeclName(rawLine) {
   const s = String(rawLine || "").trim();
-  const m = s.match(/^(?:private\s+)?(?:abstract\s+)?(?:part\s+def|port\s+def|interface\s+def|item\s+def|action\s+def|calc\s+def|state\s+def|requirement\s+def|enum\s+def|part|port|interface|item|action|calc|state|requirement|package|connection|stream)\s+['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/);
+  const m = s.match(/^(?:private\s+)?(?:abstract\s+)?(?:variation\s+)?(?:part\s+def|port\s+def|interface\s+def|item\s+def|action\s+def|calc\s+def|state\s+def|requirement\s+def|enum\s+def|part|port|interface|item|action|calc|state|requirement|package|connection|stream)\s+['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/);
   return m ? m[1] : null;
 }
 sysmlCode.addEventListener("click", (ev) => {
@@ -1474,14 +1391,80 @@ netFaultBtn.addEventListener("click", () => {
   netFaultBtn.classList.toggle("active-fault", netFaultActive);
   showToast(netFaultActive ? "Core trunk throttled to 40 Mbps" : "Core trunk restored");
 });
-document.getElementById("load-sdv-btn").addEventListener("click", () => {
+function loadSdvLesson() {
   lessonSelect.value = "sdv";
   editor.value = LESSONS[0].src;
   pulseLine = null;
   activeSym = null;
   runCompile(false);
-});
+}
+document.getElementById("load-sdv-btn").addEventListener("click", loadSdvLesson);
+headerLoadSdvBtn.addEventListener("click", loadSdvLesson);
 new ResizeObserver(() => resizeNetCanvas()).observe(netCanvas.parentElement);
+
+function setRightPanelMode(hasNet) {
+  rightPanelTitle.textContent = hasNet ? "2D Network Simulation" : "Live WASM Simulation";
+  netCtrlGroup.hidden = !hasNet;
+  netTimeEl.hidden = !hasNet;
+  netCanvas.style.display = hasNet ? "block" : "none";
+  netLegendEl.style.display = hasNet ? "flex" : "none";
+  netFootEl.style.display = hasNet ? "flex" : "none";
+  headerLoadSdvBtn.hidden = hasNet;
+  simPaintFrame.hidden = hasNet;
+  if (hasNet) {
+    netEmptyEl.hidden = true;
+    resizeNetCanvas();
+  } else {
+    netEmptyEl.hidden = true;
+    netInspectorEl.hidden = true;
+  }
+}
+
+function renderTradeStudy(ts) {
+  if (!ts || !ts.points || !ts.points.length) {
+    tradeStudyEl.innerHTML = "";
+    tradeStudyEl.hidden = true;
+    tradeStudyEl.classList.remove("stale");
+    return;
+  }
+  const rows = ts.points.map((p) => {
+    const choiceNames = Object.values(p.choices || {});
+    const variant = choiceNames[0] || p.id;
+    const massTxt = p.mass_kg !== null && p.mass_kg !== undefined ? `${p.mass_kg.toFixed(2)} kg` : "—";
+    const statusBadge = p.pareto_optimal
+      ? '<span class="tbadge pareto">&#9733; Pareto</span>'
+      : p.feasible
+        ? '<span class="tbadge ok">Feasible</span>'
+        : '<span class="tbadge fail">Fail</span>';
+    let detail = "";
+    if (!p.feasible && p.failed_checks && p.failed_checks.length) {
+      detail = p.failed_checks.map((c) => c.split("@")[0]).join(", ");
+    } else if (p.margins && p.margins.length) {
+      detail = p.margins
+        .filter((m) => m.margin !== null && m.margin !== undefined)
+        .slice(0, 3)
+        .map((m) => {
+          const sign = m.margin >= 0 ? "+" : "";
+          return `${m.id} ${sign}${formatMarginVal(m.margin, m.unit)}`;
+        })
+        .join(" · ");
+    }
+    return `<tr class="${p.feasible ? "feasible" : "infeasible"}" data-variant="${escHtml(variant)}" style="cursor:pointer">` +
+      `<td>${escHtml(variant)}</td><td>${escHtml(massTxt)}</td><td>${statusBadge}</td><td>${escHtml(detail || "—")}</td></tr>`;
+  }).join("");
+  tradeStudyEl.innerHTML =
+    `<div class="trade-head"><span>Trade Study</span><span class="meta">${ts.pareto_count} Pareto / ${ts.feasible_count} feasible of ${ts.points.length}</span></div>` +
+    `<table class="trade-table"><thead><tr><th>Variant</th><th>Mass</th><th>Status</th><th>Margins / Failures</th></tr></thead><tbody>${rows}</tbody></table>`;
+  tradeStudyEl.hidden = false;
+  tradeStudyEl.classList.remove("stale");
+}
+
+tradeStudyEl.addEventListener("click", (ev) => {
+  const tr = ev.target.closest("tr[data-variant]");
+  if (!tr) return;
+  const sym = findSymbol(tr.dataset.variant, ["part"]);
+  if (sym) highlightSymbol(sym, { scroll: true, selectName: true });
+});
 
 function formatMarginVal(v, unit) {
   if (v === null || v === undefined || !Number.isFinite(v)) return "?";
@@ -1545,21 +1528,26 @@ function runCompile(autoJump) {
   if (res.ok) {
     rightBody.classList.remove("stale");
     renderMargins(res.margins || []);
+    renderTradeStudy(res.trade_study || null);
     if (res.sysml_text) {
       lastSysmlText = res.sysml_text;
       sysmlCode.innerHTML = highlightSysml(res.sysml_text);
     }
     if (res.view_html) viewFrame.srcdoc = res.view_html;
     if (res.paint_html) paintFrame.srcdoc = res.paint_html;
+    const hasNet = !!res.has_network;
+    setRightPanelMode(hasNet);
+    if (!hasNet && res.paint_html) simPaintFrame.srcdoc = res.paint_html;
     initNetState(res.net_init || null);
-    if (res.has_network) {
+    if (hasNet) {
       // Immediately advance 2 buckets so packets, clocks, and verdicts appear right away.
       if (wasmExports.net_step(2) === 0) ingestNetStep(readWasmJson());
     }
   } else {
     rightBody.classList.add("stale");
     if (!reqMarginsEl.hidden) reqMarginsEl.classList.add("stale");
-    if (!res.has_network && !netState) initNetState(null);
+    if (!tradeStudyEl.hidden) tradeStudyEl.classList.add("stale");
+    if (!res.has_network && !netState && simPaintFrame.hidden) initNetState(null);
     if (autoJump && currentDiags.length > 0) jumpToDiagnostic(0);
   }
 }

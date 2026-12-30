@@ -147,13 +147,64 @@ def main() -> int:
         assert sel_line > 1, f"expected selection to jump to error line, got line {sel_line}"
         assert "stale" in (page.get_attribute("#right-body", "class") or ""), "expected stale indicator"
 
-        # Switch to non-networked Cooler lesson and assert clean empty overlay.
-        page.select_option("#lesson-select", "cooler")
+        # Switch to E-Bike 5/7: verify Live WASM Simulation fills the right panel.
+        page.select_option("#lesson-select", "ebike-5")
         page.wait_for_function(
-            "() => document.getElementById('status-badge').textContent.includes('PASS')",
+            "() => document.getElementById('status-badge').textContent.includes('PASS') && !document.getElementById('sim-paint-frame').hidden",
             timeout=10000,
         )
-        assert page.locator("#net-empty").is_visible(), "expected #net-empty visible for cooler lesson"
+        assert page.locator("#sim-paint-frame").is_visible(), "expected #sim-paint-frame visible for ebike-5"
+        assert not page.locator("#net-empty").is_visible(), "expected #net-empty hidden for ebike-5"
+        sim_len = page.eval_on_selector("#sim-paint-frame", "el => (el.srcdoc || '').length")
+        assert sim_len > 500, f"sim-paint-frame srcdoc too short: {sim_len}"
+        assert page.locator("#req-margins .mpill", has_text="EB-R4").count() >= 1, "expected EB-R4 pill on ebike-5"
+
+        # Switch to E-Bike 6/7: verify live Trade Study table (3 variants, 2 Pareto, 1 infeasible).
+        page.select_option("#lesson-select", "ebike-6")
+        page.wait_for_function(
+            "() => document.getElementById('status-badge').textContent.includes('PASS') && !document.getElementById('trade-study-panel').hidden",
+            timeout=10000,
+        )
+        assert page.locator("#trade-study-panel tbody tr").count() == 3, "expected 3 Trade Study rows"
+        assert page.locator("#trade-study-panel .tbadge.pareto").count() == 2, "expected 2 Pareto badges"
+        infeas = page.locator("#trade-study-panel tr.infeasible")
+        assert infeas.count() == 1 and "LongRangeBattery" in infeas.first.inner_text(), "expected LongRangeBattery infeasible"
+
+        # Switch to E-Bike 7/7: verify EB-R1 margin squeeze (6.95 / 7.00 kg), overweight fail, and break guardrail.
+        page.select_option("#lesson-select", "ebike-7")
+        page.wait_for_function(
+            "() => document.getElementById('status-badge').textContent.includes('PASS') && document.querySelectorAll('#req-margins .mpill').length >= 6",
+            timeout=10000,
+        )
+        eb1 = page.locator("#req-margins .mpill", has_text="EB-R1").first
+        eb1_txt = eb1.inner_text()
+        assert "6.95" in eb1_txt and "7" in eb1_txt, f"unexpected EB-R1 pill: {eb1_txt}"
+        assert "thin" in (eb1.get_attribute("class") or ""), f"expected thin EB-R1 pill: {eb1_txt}"
+
+        page.eval_on_selector(
+            "#editor",
+            """el => {
+              el.value = el.value.replace('attr mass = 0.25 [kg]', 'attr mass = 0.35 [kg]');
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            }""",
+        )
+        page.wait_for_function(
+            """() => {
+              const pills = [...document.querySelectorAll('#req-margins .mpill')];
+              const r1 = pills.find(el => el.textContent.includes('EB-R1'));
+              const r6 = pills.find(el => el.textContent.includes('EB-R6'));
+              return r1 && r1.classList.contains('fail') && r6 && r6.classList.contains('fail');
+            }""",
+            timeout=5000,
+        )
+
+        page.click("#break-btn")
+        page.wait_for_function(
+            "() => document.getElementById('status-badge').classList.contains('err')",
+            timeout=5000,
+        )
+        assert "fix:" in page.locator("#diag-list").inner_text(), "expected fix hint on ebike-7 break"
+        assert page.locator("#editor-backdrop .squiggle-err").count() >= 1, "expected red squiggle on ebike-7 break"
 
         browser.close()
 

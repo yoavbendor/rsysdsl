@@ -59,9 +59,29 @@ def main() -> None:
     sdv_marker = "__SDV_MSYSML_JSON__"
     if template.count(sdv_marker) != 1:
         raise SystemExit(f"playground.html: expected exactly one {sdv_marker}")
+    ebike_marker = "__EBIKE_LESSONS_JSON__"
+    if template.count(ebike_marker) != 1:
+        raise SystemExit(f"playground.html: expected exactly one {ebike_marker}")
     sdv_src = (root / "examples/sdv/sdv.msysml").read_text(encoding="utf-8")
+    ebike_files = [
+        "01_parts.msysml",
+        "02_ports.msysml",
+        "03_requirements.msysml",
+        "04_functions.msysml",
+        "05_states_physics.msysml",
+        "06_trade_study.msysml",
+        "07_change_impact.msysml",
+    ]
+    ebike_srcs = {
+        name: (root / "examples/ebike" / name).read_text(encoding="utf-8")
+        for name in ebike_files
+    }
     encoded = base64.b64encode(wasm.read_bytes()).decode("ascii")
-    out_html = template.replace(marker, encoded).replace(sdv_marker, json.dumps(sdv_src))
+    out_html = (
+        template.replace(marker, encoded)
+        .replace(sdv_marker, json.dumps(sdv_src))
+        .replace(ebike_marker, json.dumps(ebike_srcs))
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(out_html, encoding="utf-8")
     print(f"wrote {args.output.resolve()} ({kib} KiB module)")

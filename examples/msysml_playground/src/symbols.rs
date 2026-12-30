@@ -31,6 +31,10 @@ const PKG_KEYWORDS: &[&str] = &[
     "req",
     "enum",
     "analysis",
+    "variation",
+    "verify",
+    "allocate",
+    "alloc",
 ];
 
 const NET_KEYWORDS: &[&str] = &[
@@ -75,9 +79,17 @@ pub fn extract_symbols(src: &str) -> Vec<SymbolSpan> {
             .filter(|t| !t.is_empty())
             .collect();
 
-        if let Some(&kw) = tokens.first() {
+        if let Some(&first_tok) = tokens.first() {
+            let (kw, name_idx) = if !in_net && first_tok == "abstract" {
+                match tokens.get(1).copied() {
+                    Some(next_kw) => (next_kw, 2),
+                    None => (first_tok, 1),
+                }
+            } else {
+                (first_tok, 1)
+            };
             if !in_net && kw == "pkg" {
-                if let Some(name) = clean_ident(tokens.get(1).copied()) {
+                if let Some(name) = clean_ident(tokens.get(name_idx).copied()) {
                     let end_line = find_block_end(&lines, idx);
                     let (cs, ce) = ident_col(raw, name);
                     out.push(SymbolSpan {
@@ -94,7 +106,7 @@ pub fn extract_symbols(src: &str) -> Vec<SymbolSpan> {
                     }
                 }
             } else if !in_net && kw == "net" && code.contains('{') {
-                if let Some(name) = clean_ident(tokens.get(1).copied()) {
+                if let Some(name) = clean_ident(tokens.get(name_idx).copied()) {
                     let end_line = find_block_end(&lines, idx);
                     let (cs, ce) = ident_col(raw, name);
                     out.push(SymbolSpan {
@@ -111,7 +123,7 @@ pub fn extract_symbols(src: &str) -> Vec<SymbolSpan> {
                     scope.push((depth + 1, name.into()));
                 }
             } else if in_net && depth == net_depth && NET_KEYWORDS.contains(&kw) {
-                if let Some(name) = clean_ident(tokens.get(1).copied()) {
+                if let Some(name) = clean_ident(tokens.get(name_idx).copied()) {
                     let end_line = if code.contains('{') {
                         find_block_end(&lines, idx)
                     } else {
@@ -131,7 +143,7 @@ pub fn extract_symbols(src: &str) -> Vec<SymbolSpan> {
                     });
                 }
             } else if !in_net && PKG_KEYWORDS.contains(&kw) {
-                if let Some(name) = clean_ident(tokens.get(1).copied()) {
+                if let Some(name) = clean_ident(tokens.get(name_idx).copied()) {
                     let end_line = if code.contains('{') {
                         find_block_end(&lines, idx)
                     } else {
