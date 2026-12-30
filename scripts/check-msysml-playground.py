@@ -62,6 +62,42 @@ def main() -> int:
         trace_count = page.locator("#net-trace .tr-line").count()
         assert trace_count >= 1, f"expected live packet trace lines, got {trace_count}"
 
+        # Verify live Requirements & Margins strip renders SDV margins and reacts to edits.
+        page.wait_for_function(
+            "() => document.querySelectorAll('#req-margins .mpill').length >= 6",
+            timeout=5000,
+        )
+        pwr_pill = page.locator("#req-margins .mpill", has_text="PWR-01").first
+        pwr_text = pwr_pill.inner_text()
+        assert "362" in pwr_text and "400" in pwr_text, f"unexpected PWR-01 pill: {pwr_text}"
+        assert "thin" in (pwr_pill.get_attribute("class") or ""), f"expected thin PWR-01 pill: {pwr_text}"
+
+        page.eval_on_selector(
+            "#editor",
+            """el => {
+              el.value = el.value.replace('attr power = 180.0 [W]', 'attr power = 230.0 [W]');
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            }""",
+        )
+        page.wait_for_function(
+            "() => { const p = [...document.querySelectorAll('#req-margins .mpill')].find(el => el.textContent.includes('PWR-01')); return p && p.classList.contains('fail'); }",
+            timeout=5000,
+        )
+        pwr_fail_text = pwr_pill.inner_text()
+        assert "412" in pwr_fail_text and "-12" in pwr_fail_text, f"unexpected violated PWR-01: {pwr_fail_text}"
+
+        page.eval_on_selector(
+            "#editor",
+            """el => {
+              el.value = el.value.replace('attr power = 230.0 [W]', 'attr power = 180.0 [W]');
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            }""",
+        )
+        page.wait_for_function(
+            "() => { const p = [...document.querySelectorAll('#req-margins .mpill')].find(el => el.textContent.includes('PWR-01')); return p && p.classList.contains('thin'); }",
+            timeout=5000,
+        )
+
         # Verify clicking a SysML v2 Text declaration highlights and jumps in .msysml editor.
         page.locator("#sysml-code .sysml-line", has_text="part def SafetyController").first.click()
         page.wait_for_function(

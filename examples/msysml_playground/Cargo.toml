@@ -12,6 +12,7 @@ description = "Browser-side WebAssembly compiler powering the two-panel .msysml 
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+sysml-analyze = { workspace = true }
 sysml-ir = { workspace = true }
 sysml-micro = { workspace = true }
 sysml-net = { workspace = true }
