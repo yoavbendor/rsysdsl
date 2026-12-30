@@ -432,6 +432,7 @@ pub(crate) struct ActionDecl {
     pub name: String,
     pub subject_param: Option<ActionParam>,
     pub doc: Option<String>,
+    pub steps: Vec<String>,
     pub assigns: Vec<(String, String)>,
 }
 

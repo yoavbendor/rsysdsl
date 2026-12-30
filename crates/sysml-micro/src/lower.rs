@@ -680,7 +680,7 @@ fn populate_part_extras(part: &mut PartDef, d: &PartDecl, pkg: &str, meta: &mut 
         .performs
         .iter()
         .map(|a| PerformAction {
-            name: Some(a.clone()),
+            name: None,
             action_type: Some(a.clone()),
             ..Default::default()
         })
@@ -934,6 +934,28 @@ fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
 
 fn lower_action(d: &ActionDecl) -> ActionDef {
     let mut body = Vec::new();
+    if !d.steps.is_empty() {
+        body.push(BodyStep {
+            is_then: false,
+            node: ActionNode::First("start".into()),
+        });
+        for step in &d.steps {
+            body.push(BodyStep {
+                is_then: true,
+                node: ActionNode::Perform(Box::new(ActionUsage {
+                    name: step.clone(),
+                    ..Default::default()
+                })),
+            });
+        }
+        body.push(BodyStep {
+            is_then: false,
+            node: ActionNode::Succession {
+                source: None,
+                target: "done".into(),
+            },
+        });
+    }
     for (lhs, rhs) in &d.assigns {
         body.push(BodyStep {
             is_then: !body.is_empty(),

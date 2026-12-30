@@ -1,0 +1,100 @@
+/// Progressive E-Bike Tutorial — Stage 2/7: Ports, Interfaces & Inheritance
+/// Source: MBEstudio tutorial 02-final.sysml (geometry omitted).
+pkg EBikeStep2 {
+  /// Electrical power flow carried between drive components.
+  item PowerFlow {
+    attr voltage = 36.0 [V]
+    attr maxCurrent = 15.0 [A]
+  }
+
+  /// Output power port; conjugate with `~PowerPort` on consumers.
+  port PowerPort {
+    out power : PowerFlow
+  }
+
+  /// Power harness connecting a source port to a conjugated sink port.
+  interface PowerLink {
+    end source : PowerPort
+    end sink : ~PowerPort
+  }
+
+  part Tyre {
+    attr width = 0.048 [m]
+  }
+
+  part Rim {
+    attr outerDiameter = 0.65 [m]
+  }
+
+  /// Shared base for front and rear wheels.
+  abstract part Wheel {
+    attr diameter = 0.7 [m]
+    attr mass = 1.8 [kg]
+    part tyre : Tyre
+    part rim : Rim
+  }
+
+  /// Front wheel specialization.
+  part FrontWheel :> Wheel {}
+
+  /// Rear wheel specialization (sized to house the hub motor).
+  part RearWheel :> Wheel {}
+
+  part Frame {
+    attr mass = 2.2 [kg]
+  }
+
+  part Drivetrain {
+    attr mass = 1.2 [kg]
+  }
+
+  part Saddle {
+    attr mass = 0.3 [kg]
+  }
+
+  part Handlebar {
+    attr mass = 0.45 [kg]
+  }
+
+  part Bicycle {
+    part mainFrame : Frame
+    part frontWheel : FrontWheel
+    part rearWheel : RearWheel
+    part drivetrain : Drivetrain
+    part saddle : Saddle
+    part handlebar : Handlebar
+  }
+
+  /// Rechargeable battery pack mounted on the down tube.
+  part Battery {
+    attr mass = 2.8 [kg]
+    port powerOut : PowerPort
+  }
+
+  /// Electronic controller regulating motor current from the battery.
+  part MotorController {
+    attr mass = 0.4 [kg]
+    port powerIn : ~PowerPort
+    port motorOut : PowerPort
+  }
+
+  /// Rear-hub electric motor.
+  part HubMotor {
+    attr mass = 3.5 [kg]
+    port powerIn : ~PowerPort
+  }
+
+  /// Electric drive subsystem connected with typed PowerLink interfaces.
+  part Drive {
+    part battery : Battery
+    part controller : MotorController
+    part motor : HubMotor
+    connect battery.powerOut -> controller.powerIn via PowerLink
+    connect controller.motorOut -> motor.powerIn via PowerLink
+  }
+
+  /// Electric bicycle extending the base Bicycle with a Drive subsystem.
+  part EBike :> Bicycle {
+    part drive : Drive
+  }
+}
