@@ -310,21 +310,23 @@ fn definitions_of_one_name_have_their_own_values() {
 /// What the program cannot compute is said, and is no number.
 #[test]
 fn a_total_that_nobody_knows_is_not_zero() {
-    let src = "pkg P { part Cell { attr m = 1.0 [kg] @role(mass) }
-      part Pack { part cells : Cell[1..*] }
-      req Light \"R1\" on Pack { attr actual = 0.0 [kg]; attr limit = 2.0 [kg]; require actual <= limit }
-      part Best :> Pack { satisfy Light id: \"R1\" (bind actual = budget(mass)) } }";
-    let mut session = MicroSession::new();
-    let report = session.apply_patch(src, false);
-    let warning = report
-        .diagnostics
-        .iter()
-        .find(|d| d.code == "not_simulated");
-    assert!(
-        warning.is_some_and(|d| d.problem.contains("cells")),
-        "{report:#?}"
-    );
-    assert!(!Sim::new(src).holds("Light"));
+    for many in ["1..*", "1..4"] {
+        let src = &format!("pkg P {{ part Cell {{ attr m = 1.0 [kg] @role(mass) }}
+      part Pack {{ part cells : Cell[{many}] }}
+      req Light \"R1\" on Pack {{ attr actual = 0.0 [kg]; attr limit = 9.0 [kg]; require actual <= limit }}
+      part Best :> Pack {{ satisfy Light id: \"R1\" (bind actual = budget(mass)) }} }}");
+        let mut session = MicroSession::new();
+        let report = session.apply_patch(src, false);
+        let warning = report
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "not_simulated");
+        assert!(
+            warning.is_some_and(|d| d.problem.contains("cells")),
+            "{report:#?}"
+        );
+        assert!(!Sim::new(src).holds("Light"));
+    }
 }
 
 /// A patch of an action takes the place of the action in the simulation as well.
@@ -772,4 +774,13 @@ fn a_program_gets_its_whole_budget_again() {
     vm.refuel().unwrap();
     assert_eq!((vm.fuel_remaining(), vm.fuel_consumed()), (10_000, used));
     assert!(vm.has_func("init_defaults") && !vm.has_func("nothing"));
+}
+
+/// A value that the user left open is asked for; one of a library part that nobody uses is not.
+#[test]
+fn only_the_open_values_of_the_user_are_asked_for() {
+    let sim = Sim::new("use std; pkg P { part Pack :> BatteryPack { attr own : Real [W] } }");
+    let layout = &sim.compiled.layout;
+    assert_eq!(layout.no_value, ["Pack::own"], "{layout:#?}");
+    assert!(layout.attrs.contains_key("Pack::own"), "{layout:#?}");
 }
