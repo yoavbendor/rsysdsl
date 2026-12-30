@@ -66,3 +66,4 @@ Generated from the program; `UPDATE_DOCS=1 cargo test -p sysml-cli commands` wri
 | `net-import` | Turn a SysML network into Rust source |
 | `net-export` | Write a network as SysML |
 | `net-config` | Generate an example network of a chosen size |
+| `net-wasm` | Run a `.msysml` network simulation in WebAssembly with streaming PCAPNG I/O |

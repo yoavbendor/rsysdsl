@@ -25,6 +25,8 @@ mod net_control;
 #[cfg(feature = "net")]
 mod net_serve;
 #[cfg(feature = "net")]
+mod net_wasm;
+#[cfg(feature = "net")]
 mod net_watch;
 mod output;
 mod scaffold;
@@ -261,6 +263,13 @@ enum Commands {
     #[cfg(feature = "net")]
     NetView(net::NetViewArgs),
 
+    /// Run a `.msysml` network simulation in WebAssembly with streaming PCAPNG I/O.
+    ///
+    /// Execute a `.msysml` model inside `msysml_playground.wasm` via `wasmi`, piping PCAPNG
+    /// sensor feeds from stdin/file (`--feed`) and streaming captured port frames to PCAPNG (`--pcapng`).
+    #[cfg(feature = "net")]
+    NetWasm(net_wasm::NetWasmArgs),
+
     /// Show everything that a change of a requirement touches.
     ///
     /// Compute change-impact blast radius for a requirement across parts, bindings, connections, states, safety, tests, and products.
@@ -325,6 +334,8 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::NetQuery(_) => "net-query",
         #[cfg(feature = "net")]
         Commands::NetView(_) => "net-view",
+        #[cfg(feature = "net")]
+        Commands::NetWasm(_) => "net-wasm",
         Commands::BlastRadius(_) => "blast-radius",
         Commands::Codependence(_) => "codependence",
     }
@@ -421,5 +432,7 @@ fn run_command(command: Commands, tool: &Tool) -> Outcome {
         Commands::NetQuery(a) => Ok(net::cmd_net_query(a, tool.pretty)),
         #[cfg(feature = "net")]
         Commands::NetView(a) => Ok(net::cmd_net_view(a)),
+        #[cfg(feature = "net")]
+        Commands::NetWasm(a) => Ok(net_wasm::cmd_net_wasm(a, tool.pretty)),
     }
 }

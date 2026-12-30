@@ -165,8 +165,9 @@
   .net-pane { background: var(--net-bg); color: var(--net-ink); }
   .net-head {
     background: var(--net-panel); border-bottom: 1px solid var(--net-border);
-    color: var(--net-ink); padding: 6px 10px; gap: 6px;
+    color: var(--net-ink); padding: 6px 10px; gap: 6px; flex-wrap: wrap;
   }
+  .net-ctrl-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
   .net-head button, .net-head select {
     background: #1a2742; color: var(--net-ink); border: 1px solid #2a3e66;
     font-size: 11.5px; padding: 3px 8px;
@@ -179,6 +180,10 @@
   .net-head button.active-fault {
     background: #78350f; border-color: #f59e0b; color: #fef3c7;
     box-shadow: 0 0 8px rgba(245, 158, 11, 0.4);
+  }
+  .net-head button.active-rec {
+    background: #14532d; border-color: #22c55e; color: #bbf7d0;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.45);
   }
   #net-time {
     font-family: var(--mono); font-size: 11.5px; color: #7dd3fc;
@@ -419,6 +424,9 @@
         <button id="net-reset-btn" title="Reset network clocks and counters">Reset</button>
         <button id="net-ota-btn" title="Inject high-rate VLAN 400 OTA download storm">OTA Storm</button>
         <button id="net-fault-btn" title="Throttle core trunk link to 40 Mbps">Link Bottleneck</button>
+        <button id="net-feed-btn" title="Feed a .pcapng file into matching sensor ports">Feed .pcapng</button>
+        <input id="net-feed-file" type="file" accept=".pcapng,.pcap" hidden>
+        <button id="net-cap-btn" title="Record live port traffic and save as .pcapng">Rec .pcapng</button>
       </span>
       <span class="spacer"></span>
       <span id="net-time">t = 0.00 s</span>
@@ -584,6 +592,9 @@ const netSpeedSel = document.getElementById("net-speed");
 const netResetBtn = document.getElementById("net-reset-btn");
 const netOtaBtn = document.getElementById("net-ota-btn");
 const netFaultBtn = document.getElementById("net-fault-btn");
+const netFeedBtn = document.getElementById("net-feed-btn");
+const netFeedFile = document.getElementById("net-feed-file");
+const netCapBtn = document.getElementById("net-cap-btn");
 const netTimeEl = document.getElementById("net-time");
 const netEmptyEl = document.getElementById("net-empty");
 const netInspectorEl = document.getElementById("net-inspector");
@@ -618,6 +629,10 @@ let netRuns = false;
 let netPlaying = true;
 let netOtaActive = false;
 let netFaultActive = false;
+let netCapActive = false;
+let netCapChunks = [];
+let netCapBytes = 0;
+let netFeedInjected = 0;
 let netSelected = null;
 let netSelectedLink = null;
 let netHoverNode = null;
@@ -924,8 +939,15 @@ function initNetState(netInit) {
   netSelected = null;
   netOtaActive = false;
   netFaultActive = false;
+  netCapActive = false;
+  netCapChunks = [];
+  netCapBytes = 0;
+  netFeedInjected = 0;
+  window.__rsysdslFeedInjected = 0;
   netOtaBtn.classList.remove("active-storm");
   netFaultBtn.classList.remove("active-fault");
+  netCapBtn.classList.remove("active-rec");
+  netCapBtn.textContent = "Rec .pcapng";
   netEmptyEl.hidden = true;
   netInspectorEl.hidden = true;
   netTimeEl.textContent = "t = 0.00 s";
@@ -973,6 +995,11 @@ function ingestNetStep(data) {
   if (!netState || !data.rows || !data.rows.length) return;
   netState.nowS = data.now_s || netState.nowS;
   netTimeEl.textContent = `t = ${netState.nowS.toFixed(2)} s`;
+  if (data.feed_injected) {
+    netFeedInjected += data.feed_injected;
+    window.__rsysdslFeedInjected = netFeedInjected;
+    pushTrace("tr-data", `t=${netState.nowS.toFixed(2)}s FEED +${data.feed_injected} frame(s) from .pcapng`);
+  }
   let bucketFrames = 0;
   let worstOffsetNs = 0;
   let maxMcuCpu = 0;
@@ -1329,7 +1356,10 @@ function tickNet(ts) {
     if (netStepAccum >= 0.12) {
       netStepAccum = 0;
       const step = callWasm((wasm) => wasm.net_step(1));
-      if (step) ingestNetStep(step);
+      if (step) {
+        ingestNetStep(step);
+        if (netCapActive) drainWasmCapture("net_capture_drain");
+      }
     }
   }
   drawNetFrame(dt);
@@ -1442,6 +1472,168 @@ netFaultBtn.addEventListener("click", () => {
   if (!callWasm((wasm) => wasm.net_set_bottleneck(netFaultActive ? 1 : 0))) return;
   netFaultBtn.classList.toggle("active-fault", netFaultActive);
   showToast(netFaultActive ? "Core trunk throttled to 40 Mbps" : "Core trunk restored");
+});
+
+function wasmCallBytes(exportName, bytes) {
+  return callWasm((wasm) => {
+    const ptr = wasm.alloc(bytes.length || 1);
+    if (bytes.length) new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+    const rc = wasm[exportName](ptr, bytes.length);
+    wasm.dealloc(ptr, bytes.length || 1);
+    return rc;
+  });
+}
+
+function drainWasmCapture(exportName) {
+  if (!wasmExports) return 0;
+  const len = wasmExports[exportName]();
+  if (!len) return 0;
+  const ptr = wasmExports.capture_ptr();
+  const copy = new Uint8Array(wasmExports.memory.buffer, ptr, len).slice();
+  netCapChunks.push(copy);
+  netCapBytes += copy.length;
+  if (netCapActive) {
+    netCapBtn.textContent = `Stop (${Math.max(1, Math.round(netCapBytes / 1024))} KiB)`;
+  }
+  return copy.length;
+}
+
+function parsePcapngIfNames(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dec = new TextDecoder();
+  const names = [];
+  let off = 0;
+  let le = true;
+  while (off + 12 <= bytes.length) {
+    const rawType = view.getUint32(off, le);
+    if (rawType === 0x0a0d0d0a && off + 12 <= bytes.length) {
+      const bom = view.getUint32(off + 8, true);
+      le = bom === 0x1a2b3c4d;
+    }
+    const btype = view.getUint32(off, le);
+    const blen = view.getUint32(off + 4, le);
+    if (blen < 12 || off + blen > bytes.length) break;
+    if (btype === 1 && blen >= 20) {
+      let opt = off + 16;
+      const end = off + blen - 4;
+      while (opt + 4 <= end) {
+        const code = view.getUint16(opt, le);
+        const olen = view.getUint16(opt + 2, le);
+        opt += 4;
+        if (code === 0) break;
+        if (opt + olen > end) break;
+        if (code === 2 && olen > 0) {
+          names.push(dec.decode(bytes.subarray(opt, opt + olen)).replace(/\0+$/, ""));
+        }
+        opt += (olen + 3) & ~3;
+      }
+    }
+    off += blen;
+  }
+  return names;
+}
+
+function buildBrowserFeedConfig(ifNames) {
+  const fallbackPort = (netState.ports || []).find((p) => {
+    const n = netState.nodes[p.node];
+    return n && n.kind === "Sensor";
+  }) || (netState.ports || [])[0];
+  const names = ifNames.length ? ifNames : ["sensor0"];
+  const ports = [];
+  for (const ifName of names) {
+    const parts = ifName.split(".");
+    let match = null;
+    if (parts.length === 2) {
+      match = (netState.ports || []).find((p) => netState.nodes[p.node]?.name === parts[0] && p.name === parts[1]);
+    }
+    if (!match) {
+      match = (netState.ports || []).find((p) => netState.nodes[p.node]?.name === ifName);
+    }
+    const target = match || fallbackPort;
+    if (!target) continue;
+    ports.push({
+      if_name: ifName,
+      node: netState.nodes[target.node].name,
+      port: target.name,
+      mode: "replace"
+    });
+  }
+  return {
+    ports,
+    t_anchor_ns: Math.round((netState.nowS || 0) * 1e9) + 5_000_000,
+    feed_scale: 1.0
+  };
+}
+
+netFeedBtn.addEventListener("click", () => {
+  if (!wasmExports || !netState || !netRuns) return;
+  netFeedFile.value = "";
+  netFeedFile.click();
+});
+
+netFeedFile.addEventListener("change", async () => {
+  const file = netFeedFile.files && netFeedFile.files[0];
+  if (!file || !wasmExports || !netState || !netRuns) return;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const ifNames = parsePcapngIfNames(bytes);
+  const cfg = buildBrowserFeedConfig(ifNames);
+  const cfgBytes = new TextEncoder().encode(JSON.stringify(cfg));
+  const cfgRes = wasmCallBytes("net_feed_configure", cfgBytes);
+  if (!cfgRes || cfgRes.error) {
+    showToast(`Feed error: ${(cfgRes && cfgRes.error) || "configure failed"}`);
+    return;
+  }
+  const pushRes = wasmCallBytes("net_feed_push", bytes);
+  if (!pushRes || pushRes.error) {
+    showToast(`Feed error: ${(pushRes && pushRes.error) || "push failed"}`);
+    return;
+  }
+  callWasm((wasm) => wasm.net_feed_eof());
+  const step = callWasm((wasm) => wasm.net_step(2));
+  if (step) {
+    ingestNetStep(step);
+    if (netCapActive) drainWasmCapture("net_capture_drain");
+  }
+  const mapped = cfg.ports.map((p) => `${p.if_name}->${p.node}.${p.port}`).join(", ");
+  showToast(`Fed ${file.name} (${bytes.length} B) into ${mapped || "sensor"}`);
+});
+
+netCapBtn.addEventListener("click", () => {
+  if (!wasmExports || !netState || !netRuns) return;
+  if (!netCapActive) {
+    const globsBytes = new TextEncoder().encode('["*"]');
+    const res = wasmCallBytes("net_capture_start", globsBytes);
+    if (!res || res.error) {
+      showToast(`Capture error: ${(res && res.error) || "start failed"}`);
+      return;
+    }
+    netCapActive = true;
+    netCapChunks = [];
+    netCapBytes = 0;
+    netCapBtn.classList.add("active-rec");
+    netCapBtn.textContent = "Stop (0 KiB)";
+    drainWasmCapture("net_capture_drain");
+    showToast(`Recording ${(res.ports || []).length} port(s) to .pcapng...`);
+  } else {
+    drainWasmCapture("net_capture_finish");
+    netCapActive = false;
+    netCapBtn.classList.remove("active-rec");
+    netCapBtn.textContent = "Rec .pcapng";
+    const merged = new Uint8Array(netCapBytes);
+    let offset = 0;
+    for (const c of netCapChunks) { merged.set(c, offset); offset += c.length; }
+    window.__rsysdslLastCapture = { bytes: merged, totalBytes: netCapBytes };
+    const blob = new Blob([merged], { type: "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "sdv-capture.pcapng";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Saved sdv-capture.pcapng (${netCapBytes} B)`);
+  }
 });
 function loadSdvLesson() {
   lessonSelect.value = "sdv";
