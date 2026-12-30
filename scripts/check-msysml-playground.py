@@ -77,6 +77,38 @@ def check_a_crash_is_shown(page) -> None:
     wait_for_verdict(page, "FAIL")
 
 
+TOO_MANY = "pkg P {\n  part B { attr mass = 1.0 [kg] @role(mass) }\n  part B1 :> B {}\n  part B2 :> B {}\n%s  part All {\n%s  }\n}" % (
+    "".join(f"  variation V{i} : B {{ a: B1, b: B2 }}\n" for i in range(15)),
+    "".join(f"    part p{i} : V{i}\n" for i in range(15)),
+)
+
+
+def check_a_calculation_that_fails_is_shown(page) -> None:
+    """No margins and no table of variants: the page says why."""
+    edit(page, TOO_MANY)
+    page.wait_for_function(
+        "() => document.getElementById('diag-list').textContent.includes('variants cannot be compared')", timeout=5000
+    )
+    assert "32768 points" in page.locator("#diag-list").inner_text(), "expected the reason"
+
+
+def check_a_phone(browser, url: str, errors: list) -> None:
+    """On a narrow screen each panel has a size to work in, and nothing is wider than the screen."""
+    page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
+    page.on("pageerror", lambda err: errors.append(f"pageerror (phone): {err}"))
+    page.goto(url, wait_until="load")
+    page.wait_for_function(
+        "() => document.getElementById('status-badge').textContent.includes('PASS')", timeout=20000
+    )
+    for panel, least in {"#editor": 250, "#net-canvas": 200, "#right-body": 250}.items():
+        page.locator(panel).scroll_into_view_if_needed()
+        box = page.locator(panel).bounding_box()
+        assert box and box["width"] > 300 and box["height"] > least, f"{panel} on a phone: {box}"
+        assert box["x"] + box["width"] <= 390, f"{panel} is wider than a phone: {box}"
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390, "the page scrolls sideways on a phone"
+    page.close()
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: check-msysml-playground.py PAGE.html", file=sys.stderr)
@@ -173,6 +205,7 @@ def main() -> int:
         assert sym_line_pkg > 1, f"expected SafetyController jump > 1, got {sym_line_pkg}"
 
         # Verify clicking a node on the 2D network canvas highlights the net block in .msysml.
+        before = page.eval_on_selector("#editor", "el => el.value.split('\\nnet ')[0].split('\\n').length")
         net_line = page.eval_on_selector(
             "#net-canvas",
             """canvas => {
@@ -182,7 +215,7 @@ def main() -> int:
               return document.getElementById('editor').value.slice(0, document.getElementById('editor').selectionStart).split('\\n').length;
             }""",
         )
-        assert net_line >= 1, f"unexpected net line: {net_line}"
+        assert net_line > before, f"a click on the network goes to line {net_line}, the network begins after {before}"
         hi_count = page.locator("#editor-backdrop .ed-line.sym-hi").count()
         assert hi_count >= 1, f"expected .ed-line.sym-hi after click, got {hi_count}"
 
@@ -270,6 +303,8 @@ def main() -> int:
 
         check_network_verdicts(page)
         check_a_crash_is_shown(page)
+        check_a_calculation_that_fails_is_shown(page)
+        check_a_phone(browser, page_path.as_uri(), errors)
 
         browser.close()
 
