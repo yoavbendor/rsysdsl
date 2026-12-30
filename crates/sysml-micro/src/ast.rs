@@ -213,7 +213,7 @@ pub(crate) struct RemovePatch {
     pub member: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TbdSpec {
     pub reason: String,
     pub owner: Option<String>,
@@ -327,7 +327,7 @@ pub(crate) struct PortUsageDecl {
     pub doc: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ConnectDecl {
     pub name: Option<String>,
     pub via: Option<String>,
@@ -336,14 +336,14 @@ pub(crate) struct ConnectDecl {
     pub tbd: Option<TbdSpec>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BindDecl {
     pub attr: String,
     pub expr: Option<String>,
     pub total: Option<BudgetRole>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SatisfyDecl {
     pub req: String,
     pub id: Option<String>,
@@ -351,7 +351,7 @@ pub(crate) struct SatisfyDecl {
     pub bindings: Vec<BindDecl>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AsilDecompDecl {
     pub goal: String,
     pub left_part: String,
@@ -436,7 +436,7 @@ pub(crate) struct ActionDecl {
     pub lines: Vec<ActionLine>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ActionLine {
     /// `step warmUp`: something that is done here, without saying how.
     Step { name: String, doc: Option<String> },
@@ -452,7 +452,7 @@ pub(crate) struct ModeDecl {
     pub exit: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TransDecl {
     pub trigger: Option<String>,
     pub after_expr: Option<String>,

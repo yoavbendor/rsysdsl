@@ -85,6 +85,39 @@ pub fn unique_names(model: &Model) -> Scoped<'_> {
     }
 }
 
+/// A name that is used where nothing imports what it means.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OutOfSight {
+    /// The package that uses it.
+    pub scope: String,
+    pub name: String,
+    /// The package that has the only definition with that name.
+    pub package: String,
+}
+
+/// The names that one definition of `model` has, used where its package is not imported.
+pub fn out_of_sight(model: &Model) -> BTreeSet<OutOfSight> {
+    let names = Names::new(model);
+    let own = names.own_by_name();
+    let mut found = BTreeSet::new();
+    visit(&mut model.clone(), &mut |scope, place| {
+        let Place::Reference(text) = place else {
+            return;
+        };
+        let Some([path]) = own.get(bare(last(text))).map(Vec::as_slice) else {
+            return;
+        };
+        if names.meaning(scope, text) == Meaning::Unknown {
+            found.insert(OutOfSight {
+                scope: scope.to_string(),
+                name: text.clone(),
+                package: parent(path).unwrap_or_default().to_string(),
+            });
+        }
+    });
+    found
+}
+
 /// Writes the full path of each short name that `meanings` explains, in the packages where the
 /// rules of SysML do not find that definition: the package does not import it, or finds another.
 /// A name that no definition of the model has stays: it is of a library that is not there.

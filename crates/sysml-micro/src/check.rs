@@ -7,7 +7,10 @@ use crate::check_behavior::check_behavior;
 use crate::check_exprs::check_expressions;
 use crate::check_pl_safety::check_pl_and_safety;
 use crate::check_ports::check_ports_and_connections;
+use crate::check_references::check_references;
 use crate::check_types::{check_types_and_specializations, check_units_and_tbds, SymIndex};
+use crate::check_unconnected::check_unconnected;
+use crate::check_unused::check_unused;
 use crate::diag::MicroDiagnostic;
 use crate::logic_solver::check_logic;
 use crate::lower::ProgramMeta;
@@ -29,6 +32,9 @@ pub(crate) fn check_program(model: &Model, meta: &ProgramMeta) -> Vec<MicroDiagn
     check_expressions(&idx, meta, &mut diags);
     check_behavior(&idx, &meta.calc_sigs, &mut diags);
     check_pl_and_safety(&idx, meta, &mut diags);
+    check_references(&idx, &scoped.model, &mut diags);
+    check_unused(&idx, &mut diags);
+    check_unconnected(&idx, &mut diags);
     check_logic(&meta.logic, &mut diags);
     for d in sysml_analyze::check_ir_behavior(&scoped.model) {
         let already = diags

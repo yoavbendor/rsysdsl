@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use sysml_ir::names::closest;
 use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
@@ -568,14 +569,7 @@ fn fuzzy_unresolved_hint(message: &str, symbols: &BTreeSet<String>) -> Option<St
                 let candidate = &message[i + 1..i + 1 + rel_end];
                 if !candidate.is_empty() && !candidate.chars().any(char::is_whitespace) {
                     if !symbols.contains(candidate) {
-                        if let Some((_, best)) = symbols
-                            .iter()
-                            .filter_map(|sym| {
-                                let d = levenshtein(candidate, sym);
-                                (d > 0 && d <= 3).then_some((d, sym))
-                            })
-                            .min_by_key(|(d, _)| *d)
-                        {
+                        if let Some(best) = closest(candidate, symbols.iter().map(String::as_str)) {
                             return Some(format!(
                                 "Did you mean `{best}` instead of `{candidate}`? Update the reference or import its package."
                             ));
@@ -589,22 +583,6 @@ fn fuzzy_unresolved_hint(message: &str, symbols: &BTreeSet<String>) -> Option<St
         i += 1;
     }
     None
-}
-
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut curr = vec![0usize; b.len() + 1];
-    for (i, ca) in a.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b.len()]
 }
 
 fn collect_model_symbols(model: &Model) -> BTreeSet<String> {

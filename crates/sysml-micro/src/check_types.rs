@@ -9,6 +9,7 @@ use sysml_ir::{
     PackageMember, PartDef, PartUsage, PortDef, RequirementDef, StateDef,
 };
 
+use crate::check_exprs::number;
 use crate::diag::MicroDiagnostic;
 use crate::infer::unit_named;
 use crate::lower::ProgramMeta;
@@ -64,11 +65,26 @@ pub(crate) struct SymIndex<'a> {
     pub verified: BTreeSet<&'a str>,
 }
 
+/// Whether the user wrote the package, also one that is a `library`.
+pub(crate) fn is_users(package: &Package) -> bool {
+    let without_mark = Package {
+        name: package.name.clone(),
+        ..Default::default()
+    };
+    !without_mark.comes_with_the_tool()
+}
+
+/// The unit that `a` says; `1` for a plain number, and none if it says nothing about its quantity.
+pub(crate) fn unit_said(a: &AttributeUsage) -> Option<&str> {
+    let is_number = a.tbd.is_empty() && a.value.as_ref().is_some_and(|v| number(v).is_some());
+    a.unit.as_deref().or(is_number.then_some("1"))
+}
+
 impl<'a> SymIndex<'a> {
     pub fn build(model: &'a Model) -> Self {
         let mut idx = Self::default();
         for pkg in &model.packages {
-            let is_user = !pkg.comes_with_the_tool();
+            let is_user = is_users(pkg);
             idx.insert_package(pkg.name.clone(), pkg, is_user);
         }
         idx
@@ -217,7 +233,8 @@ impl<'a> SymIndex<'a> {
     pub fn value_unit<S: AsRef<str>>(&self, name: &str, path: &[S]) -> Option<&'a str> {
         let declared = self.declared(name, path);
         declared.first()?;
-        let unit = declared.iter().find_map(|a| a.unit.as_deref());
+        let with_unit = declared.iter().find_map(|a| a.unit.as_deref());
+        let unit = with_unit.or_else(|| declared.iter().find_map(|a| unit_said(a)));
         Some(unit.unwrap_or_default())
     }
 
@@ -476,9 +493,9 @@ fn check_one_attr(
                 }
             }
         }
-        if let Some(role) = a.budget_role {
-            check_role_dim(pkg, owner, name, role, u, diags);
-        }
+    }
+    if let (Some(role), Some(unit)) = (a.budget_role, unit_said(a)) {
+        check_role_dim(pkg, owner, name, role, unit, diags);
     }
 }
 
@@ -530,6 +547,29 @@ pub(crate) fn check_types_and_specializations(
     check_variations(idx, diags);
 }
 
+/// What a part inherits and declares again, without `:>>`, would be there twice.
+fn check_inherited_twice(
+    pkg: &str,
+    p: &PartDef,
+    inherited: &BTreeSet<String>,
+    diags: &mut Vec<MicroDiagnostic>,
+) {
+    let attrs = p.attributes.iter().filter_map(|a| a.name.as_ref());
+    let new = |x: &&PartUsage| x.name.as_ref().is_some_and(|n| !x.redefines.contains(n));
+    let parts = p.parts.iter().filter(new).filter_map(|x| x.name.as_ref());
+    for name in attrs.chain(parts).filter(|n| inherited.contains(*n)) {
+        diags.push(MicroDiagnostic::error(
+            "inherited_twice",
+            format!("{pkg}::{}::{name}", p.name),
+            format!(
+                "`{}` inherits `{name}` already, and declares another one",
+                p.name
+            ),
+            format!("write `:>> {name}` to give the inherited one its value, or use another name"),
+        ));
+    }
+}
+
 fn check_redefinitions(
     idx: &SymIndex<'_>,
     pkg: &str,
@@ -537,6 +577,7 @@ fn check_redefinitions(
     diags: &mut Vec<MicroDiagnostic>,
 ) {
     let inherited = idx.ancestor_features(p);
+    check_inherited_twice(pkg, p, &inherited, diags);
     for a in &p.attributes {
         for r in &a.redefines {
             let elem = format!("{pkg}::{}::{r}", p.name);
@@ -554,7 +595,7 @@ fn check_redefinitions(
             }
             let of_base = |b: &String| idx.value_unit(b, std::slice::from_ref(r));
             let before = p.specializes.iter().find_map(of_base);
-            let (Some(before), Some(now)) = (before, a.unit.as_deref()) else {
+            let (Some(before), Some(now)) = (before, unit_said(a)) else {
                 continue;
             };
             if !unit_named(Some(before)).compatible(DimVal::from_unit(now)) {
