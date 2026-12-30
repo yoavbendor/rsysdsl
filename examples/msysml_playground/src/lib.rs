@@ -223,6 +223,8 @@ fn starts_with_word(line: &str, prefix: &str) -> bool {
 thread_local! {
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUT_LEN: Cell<usize> = const { Cell::new(0) };
+    static CAPTURE_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static CAP_LEN: Cell<usize> = const { Cell::new(0) };
     static NET_SESSION: RefCell<Option<NetSession>> = const { RefCell::new(None) };
 }
 
@@ -232,6 +234,13 @@ fn store_json(bytes: Vec<u8>, status: i32) -> i32 {
     status
 }
 
+fn store_capture(bytes: Vec<u8>) -> usize {
+    let len = bytes.len();
+    CAP_LEN.with(|l| l.set(len));
+    CAPTURE_BUF.with(|cell| *cell.borrow_mut() = bytes);
+    len
+}
+
 fn store_net_result(res: Result<serde_json::Value, String>) -> i32 {
     match res {
         Ok(val) => store_json(serde_json::to_vec(&val).unwrap_or_default(), 0),
@@ -239,6 +248,28 @@ fn store_net_result(res: Result<serde_json::Value, String>) -> i32 {
             serde_json::to_vec(&serde_json::json!({ "error": msg })).unwrap_or_default(),
             1,
         ),
+    }
+}
+
+fn with_net_session<F>(f: F) -> i32
+where
+    F: FnOnce(&mut net_bridge::NetSession) -> Result<serde_json::Value, String>,
+{
+    let res = NET_SESSION.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(ns) = guard.as_mut() else {
+            return Err("no active network simulation".into());
+        };
+        f(ns)
+    });
+    store_net_result(res)
+}
+
+unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
     }
 }
 
@@ -266,12 +297,7 @@ pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 /// `ptr` must be valid for `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn compile(ptr: *const u8, len: usize) -> i32 {
-    let bytes = if ptr.is_null() || len == 0 {
-        &[]
-    } else {
-        std::slice::from_raw_parts(ptr, len)
-    };
-    let src = std::str::from_utf8(bytes).unwrap_or("");
+    let src = std::str::from_utf8(slice_from_raw(ptr, len)).unwrap_or("");
     let (out, net_session) = compile_with_net(src);
     let runs = net_session.filter(|_| out.ok);
     NET_SESSION.with(|cell| *cell.borrow_mut() = runs);
@@ -283,50 +309,102 @@ pub unsafe extern "C" fn compile(ptr: *const u8, len: usize) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn net_step(buckets: u32) -> i32 {
-    let res = NET_SESSION.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(ns) = guard.as_mut() else {
-            return Err("no active network simulation".into());
-        };
-        ns.step(buckets as usize)
-    });
-    store_net_result(res)
+    with_net_session(|ns| ns.step(buckets as usize))
 }
 
 #[no_mangle]
 pub extern "C" fn net_reset() -> i32 {
-    let res = NET_SESSION.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(ns) = guard.as_mut() else {
-            return Err("no active network simulation".into());
-        };
-        ns.reset()
-    });
-    store_net_result(res)
+    with_net_session(|ns| ns.reset())
 }
 
 #[no_mangle]
 pub extern "C" fn net_set_ota_burst(active: u32) -> i32 {
-    let res = NET_SESSION.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(ns) = guard.as_mut() else {
-            return Err("no active network simulation".into());
-        };
-        ns.set_ota_burst(active != 0)
-    });
-    store_net_result(res)
+    with_net_session(|ns| ns.set_ota_burst(active != 0))
 }
 
 #[no_mangle]
 pub extern "C" fn net_set_bottleneck(active: u32) -> i32 {
-    let res = NET_SESSION.with(|cell| {
+    with_net_session(|ns| ns.set_bottleneck(active != 0))
+}
+
+/// Configure streaming PCAPNG ingestion from UTF-8 JSON `FeedConfig` at `(ptr, len)`.
+///
+/// # Safety
+/// `ptr` must be valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn net_feed_configure(ptr: *const u8, len: usize) -> i32 {
+    let bytes = slice_from_raw(ptr, len);
+    let text = match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => return store_net_result(Err(format!("invalid UTF-8 feed config: {e}"))),
+    };
+    with_net_session(|ns| ns.feed_configure(text))
+}
+
+/// Push raw PCAPNG bytes at `(ptr, len)` into the configured `PcapNgFeeder`.
+///
+/// # Safety
+/// `ptr` must be valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn net_feed_push(ptr: *const u8, len: usize) -> i32 {
+    let bytes = slice_from_raw(ptr, len);
+    with_net_session(|ns| ns.feed_push(bytes))
+}
+
+/// Mark the upstream PCAPNG feed as EOF so remaining queued frames drain to completion.
+#[no_mangle]
+pub extern "C" fn net_feed_eof() -> i32 {
+    with_net_session(|ns| ns.feed_eof())
+}
+
+/// Start streaming PCAPNG port capture for UTF-8 JSON array of port globs at `(ptr, len)`.
+///
+/// # Safety
+/// `ptr` must be valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn net_capture_start(ptr: *const u8, len: usize) -> i32 {
+    let bytes = slice_from_raw(ptr, len);
+    let text = match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => return store_net_result(Err(format!("invalid UTF-8 capture globs: {e}"))),
+    };
+    with_net_session(|ns| ns.capture_start(text))
+}
+
+/// Drain newly captured PCAPNG bytes into `capture_ptr()` / `capture_len()` and return byte count.
+#[no_mangle]
+pub extern "C" fn net_capture_drain() -> usize {
+    let bytes = NET_SESSION.with(|cell| {
         let mut guard = cell.borrow_mut();
-        let Some(ns) = guard.as_mut() else {
-            return Err("no active network simulation".into());
-        };
-        ns.set_bottleneck(active != 0)
+        guard
+            .as_mut()
+            .map(net_bridge::NetSession::capture_drain)
+            .unwrap_or_default()
     });
-    store_net_result(res)
+    store_capture(bytes)
+}
+
+/// Flush and finish streaming PCAPNG capture; leaves final bytes at `capture_ptr()` / `capture_len()`.
+#[no_mangle]
+pub extern "C" fn net_capture_finish() -> usize {
+    let bytes = NET_SESSION.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        guard
+            .as_mut()
+            .and_then(|ns| ns.capture_finish().ok())
+            .unwrap_or_default()
+    });
+    store_capture(bytes)
+}
+
+#[no_mangle]
+pub extern "C" fn capture_ptr() -> *const u8 {
+    CAPTURE_BUF.with(|cell| cell.borrow().as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn capture_len() -> usize {
+    CAP_LEN.with(Cell::get)
 }
 
 #[no_mangle]
@@ -729,6 +807,99 @@ net T {
         assert_eq!(
             not_calculated(&src.replace("TBD(\"not weighed\")", "1.0")),
             []
+        );
+    }
+
+    fn build_sensor_pcapng(if_name: &str, vlan: u16, marker: &[u8; 4], ts_ns: &[u64]) -> Vec<u8> {
+        let mut out = Vec::new();
+        sysml_net::pcapng::write_section(&mut out, Some("sensor replay")).unwrap();
+        sysml_net::pcapng::write_interface(
+            &mut out,
+            (sysml_net::pcapng::LINKTYPE_ETHERNET, 0),
+            if_name,
+            &[],
+        )
+        .unwrap();
+        let mut frame = vec![0u8; 64];
+        frame[0..6].copy_from_slice(&[0xff; 6]);
+        frame[6..12].copy_from_slice(&[0x02, 0xca, 0xfe, 0x00, 0x00, 0x01]);
+        frame[12..14].copy_from_slice(&0x8100u16.to_be_bytes());
+        frame[14..16].copy_from_slice(&((5u16 << 13) | (vlan & 0x0fff)).to_be_bytes());
+        frame[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
+        frame[18..22].copy_from_slice(marker);
+        for &t in ts_ns {
+            let pkt = sysml_net::pcapng::CapturedPacket {
+                interface: 0,
+                raw_time: t,
+                original_len: frame.len() as u32,
+                bytes: &frame,
+            };
+            sysml_net::pcapng::write_packet(&mut out, &pkt, &[]).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn sdv_pcapng_feed_replays_to_sensor_links_and_captures_switch_ports() {
+        let src = include_str!("../../sdv/sdv.msysml");
+        let (out, Some(mut ns)) = compile_with_net(src) else {
+            panic!("SDV should return a NetSession");
+        };
+        assert!(out.ok, "{:#?}", out.diagnostics);
+
+        let cap = ns
+            .capture_start(r#"["*.swCore.*"]"#)
+            .expect("capture_start");
+        let ports = cap["ports"].as_array().expect("matched ports");
+        assert!(!ports.is_empty(), "expected swCore capture ports: {cap}");
+
+        let cfg = serde_json::json!({
+            "ports": [
+                { "if_name": "frontCamL", "node": "frontCamL", "port": "eth", "mode": "replace" }
+            ],
+            "feed_scale": 1.0
+        })
+        .to_string();
+        ns.feed_configure(&cfg).expect("feed_configure");
+
+        let marker = *b"CAM1";
+        let pcap_in = build_sensor_pcapng("frontCamL", 100, &marker, &[5_000_000, 15_000_000]);
+        for chunk in pcap_in.chunks(29) {
+            ns.feed_push(chunk).expect("feed_push");
+        }
+        ns.feed_eof().expect("feed_eof");
+
+        let mut captured = Vec::new();
+        let mut injected_total = 0u64;
+        for _ in 0..4 {
+            let step = ns.step(2).expect("step");
+            injected_total += step["feed_injected"].as_u64().unwrap_or(0);
+            captured.extend_from_slice(&ns.capture_drain());
+        }
+        captured.extend_from_slice(&ns.capture_finish().expect("capture_finish"));
+
+        assert_eq!(injected_total, 2, "expected 2 replayed sensor frames");
+        assert!(
+            captured.len() >= 12 && captured[..4] == [0x0a, 0x0d, 0x0d, 0x0a],
+            "captured stream must start with PCAPNG SHB"
+        );
+        let mut big_endian = None;
+        let mut pos = 0usize;
+        let mut saw_marker = 0usize;
+        while let Some((block, len)) =
+            sysml_net::pcapng::next_block(&captured[pos..], &mut big_endian).expect("valid pcapng")
+        {
+            pos += len;
+            if block.kind == sysml_net::pcapng::PACKET {
+                let p = sysml_net::pcapng::CapturedPacket::read(&block).expect("valid epb");
+                if p.bytes.windows(4).any(|w| w == marker) {
+                    saw_marker += 1;
+                }
+            }
+        }
+        assert!(
+            saw_marker >= 2,
+            "expected replayed CAM1 frames to traverse swCore ports, saw {saw_marker}"
         );
     }
 }

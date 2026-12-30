@@ -231,3 +231,19 @@ pkg Dual {
     assert_eq!(vm.call_i32("req_LeftMaxTemp").unwrap(), 0);
     assert_eq!(vm.call_i32("req_RightMaxTemp").unwrap(), 1);
 }
+
+#[test]
+fn wasm_runner_byte_streaming_round_trip() {
+    #[rustfmt::skip]
+    let wasm: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version
+        0x05, 0x03, 0x01, 0x00, 0x01,                   // memory section: min 1 page
+        0x07, 0x0a, 0x01,                               // export section (1 export)
+        0x06, b'm', b'e', b'm', b'o', b'r', b'y', 0x02, 0x00,
+    ];
+    sysml_micro::validate_wasm_bytes(wasm).expect("valid wasm");
+    let mut vm = sysml_micro::WasmRunner::new(wasm, 100_000).expect("wasmi init");
+    let payload = b"PCAPNG_STREAM_CHUNK";
+    vm.write_bytes(64, payload).unwrap();
+    assert_eq!(vm.read_bytes(64, payload.len()).unwrap(), payload);
+}
