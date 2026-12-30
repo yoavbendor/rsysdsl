@@ -35,6 +35,11 @@ LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules", "li
 EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_roundtrip"])
 REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "change_impact"])
 SIMULATED = ("sysml-micro", ["simulation_truth", "hybrid_rust_msysml", "wasm_execution"])
+CALCULATED = ("sysml-micro", [*SIMULATED[1], "math_oracle"])
+CHECKED = (
+    "sysml-micro",
+    ["planted_errors", "shared_planted_errors", "guardrail_parity", "audited_behavior", "diagnostic_lines", "small_mistakes"],
+)
 NETWORK_TEXT = ("sysml-net", ["text_network"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
@@ -91,6 +96,25 @@ CORE = {
         "sysml-micro",
         [*SIMULATED[1], "analyze_via_msysml"],
     ),
+    # What a `.msysml` model computes.
+    "crates/sysml-micro/src/wasm_math.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_expr.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_objects.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_encode.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_run.rs": CALCULATED,
+    "crates/sysml-micro/src/law_of_part.rs": CHECKED,
+    # What is refused in one.
+    "crates/sysml-micro/src/infer.rs": CHECKED,
+    "crates/sysml-micro/src/check_types.rs": CHECKED,
+    "crates/sysml-micro/src/check_exprs.rs": CHECKED,
+    "crates/sysml-micro/src/check_behavior.rs": CHECKED,
+    "crates/sysml-micro/src/check_ports.rs": CHECKED,
+    "crates/sysml-micro/src/check_names.rs": CHECKED,
+    "crates/sysml-micro/src/check_pl_safety.rs": CHECKED,
+    "crates/sysml-micro/src/check_references.rs": CHECKED,
+    "crates/sysml-micro/src/check_unused.rs": CHECKED,
+    "crates/sysml-micro/src/check_unconnected.rs": CHECKED,
+    "crates/sysml-micro/src/logic_solver.rs": CHECKED,
 }
 
 

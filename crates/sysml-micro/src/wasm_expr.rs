@@ -458,3 +458,25 @@ pub(crate) fn names_in<'e>(expr: &'e Expr, out: &mut Vec<&'e [String]>) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_factor_is_whole_where_it_can_be() {
+        let of = |from: &'static str, to: &'static str| {
+            factor(DimVal::from_unit(from), DimVal::from_unit(to))
+        };
+        assert_eq!(of("kg", "g"), Some((1000.0, 1.0)));
+        assert_eq!(of("g", "kg"), Some((1.0, 1000.0)));
+        assert_eq!(of("km", "mm"), Some((1e6, 1.0)));
+        assert_eq!(of("mm", "km"), Some((1.0, 1e6)));
+        let (f, t) = of("km/h", "m/s").unwrap();
+        assert!((f / t - 1.0 / 3.6).abs() < 1e-15);
+        assert_eq!(of("kg", "kg"), None, "the same");
+        assert_eq!(of("km", "g"), None, "another dimension");
+        assert_eq!(factor(DimVal::from_unit("kg"), DimVal::UNKNOWN), None);
+        assert_eq!(factor(DimVal::UNKNOWN, DimVal::from_unit("kg")), None);
+    }
+}
