@@ -350,7 +350,7 @@ fn cli_new_scaffolds_layered_crate_and_refuses_overwrite() {
 
 /// Full gate on a scaffolded crate: `cargo test`, emit, strict stdlib audit and strict lint.
 /// Ignored by default because it compiles the crate and its deps in a fresh target dir;
-/// run with `cargo test -p sysml-cli --test cli_e2e -- --ignored`.
+/// the nightly CI run does, with `cargo test -p sysml-cli --test cli_e2e -- --ignored`.
 #[test]
 #[ignore = "slow: compiles the scaffolded crate from scratch"]
 fn cli_new_scaffold_builds_audits_and_lints_clean() {
