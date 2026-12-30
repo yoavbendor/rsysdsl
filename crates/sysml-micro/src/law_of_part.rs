@@ -13,15 +13,14 @@ use crate::check_types::SymIndex;
 use crate::expr_text::text_of;
 use crate::infer::{unit_named, CalcSig, CalcSigs, Env, Infer};
 use crate::sysml_text::lower_first;
+use crate::units_in_calls::{by_name, call_with_unit, called, converted};
 use crate::wasm_expr::factor;
 
 /// Changes the laws in `model`, whose `calc`s take and give `calcs`.
 pub(crate) fn put_on_parts(model: &mut Model, calcs: &CalcSigs) {
     let before = model.clone();
     let idx = SymIndex::build(&before);
-    // A formula calls them by their names alone.
-    let by_name = |(path, sig): (&String, &CalcSig)| (last(path).to_string(), sig.clone());
-    let called: CalcSigs = calcs.iter().map(by_name).collect();
+    let called = by_name(calcs);
     let mut laws = BTreeMap::new();
     for (package, calc) in &idx.user_calcs {
         let path = format!("{package}::{}", calc.name);
@@ -155,9 +154,21 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
                 Box::new(self.beside(t, e)),
                 Box::new(self.beside(e, t)),
             ),
-            Expr::Call(name, args) => Expr::Call(name.clone(), self.arguments(name, args)),
+            Expr::Call(name, args) => match called(self.calcs, expr) {
+                Some((sig, args)) => call_with_unit(expr, self.taken(sig, args), sig),
+                None => Expr::Call(name.clone(), self.arguments(name, args)),
+            },
             other => other.clone(),
         }
+    }
+
+    /// What a `calc` with `sig` takes, in its units.
+    fn taken(&self, sig: &CalcSig, args: &'i [Expr]) -> Vec<Expr> {
+        let args = args.iter().zip(&sig.params).map(|(arg, (_, unit))| {
+            let factor = factor(self.unit(&self.own, arg), unit_named(Some(unit)));
+            converted(self.on_part(arg), factor)
+        });
+        args.collect()
     }
 
     /// `min(power, 5.0)` compares, so a number is in the unit of the others there too.
@@ -181,13 +192,7 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
         if !is_bare {
             return changed;
         }
-        let changed = match factor(said, own) {
-            Some((times, per)) => {
-                let changed = by(BinOp::Mul, changed, times);
-                by(BinOp::Div, changed, per)
-            }
-            None => changed,
-        };
+        let changed = converted(changed, factor(said, own));
         match self.label(other).filter(|_| own.unit.dim != Dim::ONE) {
             Some(unit) => Expr::WithUnit(Box::new(changed), unit.to_string()),
             None => changed,
@@ -207,13 +212,5 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
             Expr::Bin(BinOp::Div, l, r) => self.label(l).filter(|_| self.label(r).is_none()),
             other => Some(self.unit(&self.own, other).label).filter(|unit| !unit.is_empty()),
         }
-    }
-}
-
-fn by(op: BinOp, expr: Expr, value: f64) -> Expr {
-    let text = format!("{value:?}");
-    match value {
-        1.0 => expr,
-        _ => Expr::Bin(op, Box::new(expr), Box::new(Expr::Num { value, text })),
     }
 }

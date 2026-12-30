@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sysml_ir::expr::Expr;
+use sysml_ir::names::last;
 
 use crate::wasm_encode::{Body, FuncType, ValType, WasmModule};
 
@@ -99,6 +100,14 @@ fn whole_power(exponent: &Expr) -> Option<MathFn> {
     };
     let is_written_out = value.fract() == 0.0 && value != 0.0 && value.abs() <= LARGEST_POWER;
     is_written_out.then_some(MathFn::WholePower(value as i32))
+}
+
+/// The function that `name` calls: `pow` for `RealFunctions::'^'`, as SysML writes it.
+pub(crate) fn called_name(name: &str) -> &str {
+    match last(name) {
+        "^" | "'^'" => "pow",
+        name => name,
+    }
 }
 
 /// Whether a function of the language has this name.

@@ -7,14 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sysml_core::units::{DimKind, DimVal, Unit};
 use sysml_ir::expr::{BinOp, Expr};
-use sysml_ir::names::last;
 use sysml_ir::Formula;
 
 use crate::check_types::SymIndex;
 use crate::expr_text::text_of;
 use crate::infer::{math_unit, unit_named, CalcSigs, Env, Infer};
 use crate::wasm_encode::Body;
-use crate::wasm_math::{MathFn, MathLib};
+use crate::wasm_math::{called_name, MathFn, MathLib};
 use crate::wasm_objects::{Kind, Objects, Slot, Start};
 
 /// Something of the model that the program does not compute.
@@ -63,7 +62,7 @@ fn plain<'a>() -> DimVal<'a> {
 }
 
 /// The units of two values that meet: a literal has that of the other one.
-fn sides<'a>(l: DimVal<'a>, r: DimVal<'a>) -> (DimVal<'a>, DimVal<'a>) {
+pub(crate) fn sides<'a>(l: DimVal<'a>, r: DimVal<'a>) -> (DimVal<'a>, DimVal<'a>) {
     let beside = |x: DimVal<'a>, other| match x.kind {
         DimKind::Wildcard => x.add(other),
         _ => x,
@@ -353,7 +352,7 @@ impl<'a> Gen<'_, 'a> {
     }
 
     fn call(&self, scope: &Scope<'a>, name: &str, args: &'a [Expr], b: &mut Body) {
-        let short = last(name);
+        let short = called_name(name);
         if let Some(function) = self.calc_fns.get(short) {
             let params = self.calcs.get(short).map(|sig| &sig.params);
             for (i, arg) in args.iter().enumerate() {
@@ -396,7 +395,11 @@ impl<'a> Gen<'_, 'a> {
 
 /// The unit in which a function of the language takes each argument, so that its result is in the
 /// one that [`math_unit`] tells.
-fn argument_units<'a>(name: &str, args: &[Expr], units: &[DimVal<'a>]) -> Vec<DimVal<'a>> {
+pub(crate) fn argument_units<'a>(
+    name: &str,
+    args: &[Expr],
+    units: &[DimVal<'a>],
+) -> Vec<DimVal<'a>> {
     match name {
         "abs" | "floor" | "ceil" | "trunc" | "nearest" | "round" | "copysign" => units.to_vec(),
         "min" | "max" | "clamp" | "atan2" => {
@@ -435,7 +438,7 @@ pub(crate) fn require_math(expr: &Expr, math: &mut MathLib) {
         }
         Expr::If(c, t, e) => [c, t, e].into_iter().for_each(|e| require_math(e, math)),
         Expr::Call(name, args) => {
-            if let Some((function, _)) = MathFn::for_call(last(name), args) {
+            if let Some((function, _)) = MathFn::for_call(called_name(name), args) {
                 math.require(function);
             }
             args.iter().for_each(|a| require_math(a, math));

@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sysml_core::units::{check_unit, unit_mismatch, Dim, DimKind, DimVal, Unit, UnitCheck};
 use sysml_ir::expr::{BinOp, Expr};
-use sysml_ir::names::last;
 use sysml_ir::Formula;
 
 use crate::check_types::SymIndex;
@@ -240,7 +239,7 @@ impl<'a> Infer<'_, 'a> {
             return DimVal::UNKNOWN;
         }
         let units: Vec<DimVal> = args.iter().map(|a| self.unit(a)).collect();
-        let short = last(name);
+        let short = crate::wasm_math::called_name(name);
         if let Some(sig) = self.calcs.get(name).or_else(|| self.calcs.get(short)) {
             return self.calc_call(name, sig, args, &units);
         }
