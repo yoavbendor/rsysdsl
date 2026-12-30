@@ -14,11 +14,13 @@ use sysml_paint::paint_model_html;
 use sysml_sim::bfs::check_ir_state_machines;
 use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView};
 
+mod calculations;
 mod margins;
 mod net_bridge;
 mod symbols;
 mod trade;
 
+use calculations::{calculate, Calculations};
 use net_bridge::NetSession;
 
 /// JSON payload returned by [`compile_playground`] and the WASM `compile` export.
@@ -84,10 +86,11 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<NetSession>) {
 
     let ok = error_count == 0;
     let has_network = net_init.is_some();
-    let (sysml_text, view_html, paint_html, margins, trade_study) = if ok {
+    let symbols = symbols::extract_symbols(src);
+    let mut calculated = Calculations::default();
+    let (sysml_text, view_html, paint_html) = if ok {
         let sysml_model = session.sysml_model();
-        let req_margins = margins::evaluate_margins(&sysml_model);
-        let ts = trade::evaluate_trade_study(&sysml_model);
+        calculated = calculate(&sysml_model, &symbols);
         let mut text = session.emit_sysml();
         if let Some(ns) = net_sysml {
             text.push_str("\n\n");
@@ -101,20 +104,21 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<NetSession>) {
         };
         let view = render_standalone_html(&sysml_model, &opts);
         let paint = paint_model_html(&session, "Live Paint", None).ok();
-        (Some(text), Some(view), paint, req_margins, ts)
+        (Some(text), Some(view), paint)
     } else {
-        (None, None, None, Vec::new(), None)
+        (None, None, None)
     };
 
-    let symbols = symbols::extract_symbols(src);
+    warning_count += calculated.warnings.len();
+    diagnostics.extend(calculated.warnings);
     let out = PlaygroundOutput {
         ok,
         error_count,
         warning_count,
         diagnostics,
         symbols,
-        margins,
-        trade_study,
+        margins: calculated.margins,
+        trade_study: calculated.trade_study,
         sysml_text,
         view_html,
         paint_html,
@@ -682,5 +686,42 @@ net T {
             "{:#?}",
             out.diagnostics
         );
+    }
+
+    /// What the page says about its calculations: the message and its line.
+    fn not_calculated(src: &str) -> Vec<(String, Option<usize>)> {
+        let out = compile_playground(src);
+        assert!(out.ok, "{:#?}", out.diagnostics);
+        assert_eq!(out.warning_count, out.diagnostics.len());
+        let of_these = |d: &MicroDiagnostic| ["margins", "trade_study"].contains(&d.code.as_str());
+        let found = out.diagnostics.into_iter().filter(of_these);
+        found.map(|d| (d.problem, d.line)).collect()
+    }
+
+    #[test]
+    fn variants_that_are_too_many_to_compare_are_a_warning_and_not_an_empty_place() {
+        let of = |variations: usize| {
+            let each = |make: &dyn Fn(usize) -> String| (0..variations).map(make).collect::<String>();
+            format!(
+                "pkg P {{\n  part B {{ attr mass = 1.0 [kg] @role(mass) }}\n  part B1 :> B {{}}\n  part B2 :> B {{}}\n{}  part All {{\n{}  }}\n}}",
+                each(&|i| format!("  variation V{i} : B {{ a: B1, b: B2 }}\n")),
+                each(&|i| format!("    part p{i} : V{i}\n")),
+            )
+        };
+        assert_eq!(not_calculated(&of(3)), []);
+        let found = not_calculated(&of(15));
+        let lines: Vec<_> = found.iter().map(|(_, line)| *line).collect();
+        assert_eq!(lines, [None, Some(5)], "{found:#?}");
+        assert!(found.iter().all(|(m, _)| m.contains("32768 points")));
+    }
+
+    #[test]
+    fn a_requirement_that_cannot_be_decided_says_why_at_its_line() {
+        let src = "pkg P {\n  part A { attr mass = TBD(\"not weighed\") [kg] }\n  req R \"R-1\" { attr m = 0.0 [kg]; attr most = 2.0 [kg]; require m <= most }\n  part All {\n    part a : A\n    satisfy R id: \"R-1\" by a (bind m = a.mass)\n  }\n}";
+        let found = not_calculated(src);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].0.contains("R-1 on `All` cannot be decided"), "{found:#?}");
+        assert_eq!(found[0].1, Some(3));
+        assert_eq!(not_calculated(&src.replace("TBD(\"not weighed\")", "1.0")), []);
     }
 }
