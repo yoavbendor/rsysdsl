@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use sysml_net::capture::RingCaptureSink;
 use sysml_net::net::packet::Packet;
 use sysml_net::net::reference::EcuPart;
 use sysml_net::net::text::parse;
@@ -95,6 +96,13 @@ fn external_validation_and_mode_toggles() {
     let mut unlinked = two_switch_net(false);
     unlinked.add_node("spare", EcuPart::default());
     let mut sim_u = NetSim::new(unlinked.to_spec().unwrap()).unwrap();
+    // Domain number 0 stands for any domain only in the messages that measure a link.
+    let mut five = two_switch_net(false);
+    five.gptp.profile.domain_number = 5;
+    let mut five = NetSim::new(five.to_spec().unwrap()).unwrap();
+    let sync = ptp(0, 1, 0, &wire::PtpMsg::Sync);
+    let sync = five.inject_external_ptp(0, "cam", "eth", sync);
+    refused(sync, "no gPTP domain matches domainNumber 0");
     let sync = eth_frame(to_ptp, [0x02; 6], 0x88f7, 44);
     let no_link = sim_u.inject_external_ptp(0, "spare", "eth", sync);
     refused(no_link, "port `spare.eth` is not linked");
@@ -224,6 +232,34 @@ fn an_external_frame_takes_the_shortest_way_through_switches() {
     assert_eq!(*got.lock().unwrap(), expected);
 }
 
+/// Two links between two switches are a loop, in which a broadcast goes round both ways. Each frame
+/// has 32 switches to go; without that it would never end.
+#[test]
+fn a_broadcast_in_a_loop_of_switches_ends() {
+    let net = "net Loop {
+      duration 5 ms
+      station cam [eth]
+      ecu ecu [eth]
+      switch sw1 [c x y]
+      switch sw2 [x y e]
+      link l0 cam.eth <-> sw1.c
+      link l1 sw1.x <-> sw2.x
+      link l2 sw1.y <-> sw2.y
+      link l3 sw2.e <-> ecu.eth
+    }";
+    let mut sim = NetSim::new(parse(net).unwrap().to_spec().unwrap()).unwrap();
+    let got = deliveries(&mut sim);
+    let frame = Arc::new(Packet::whole(eth_frame([0xff; 6], [2; 6], 0x0800, 64)));
+    sim.inject_external(1_000, "cam", "eth", frame, 3).unwrap();
+    sim.run();
+    // Of the 32 switches every second is `sw2`, which gives each of the two a copy to `ecu`.
+    let of = |node: &str| {
+        let got = got.lock().unwrap();
+        got.iter().filter(|(at, ..)| at == node).count()
+    };
+    assert_eq!((of("ecu.eth"), of("cam.eth")), (2 * 16, 2 * 15));
+}
+
 /// A gPTP message of an outside device: Sync, Follow_Up, Pdelay_Resp.
 fn ptp(domain: u8, sequence_id: u16, epoch_s: u64, msg: &wire::PtpMsg) -> Vec<u8> {
     let header = wire::PtpHeader {
@@ -239,24 +275,29 @@ fn ptp(domain: u8, sequence_id: u16, epoch_s: u64, msg: &wire::PtpMsg) -> Vec<u8
 }
 
 /// A real grandmaster on the network, 3 ms ahead in one domain and 8 ms in the other: the clocks
-/// of the simulated nodes follow each in its domain.
+/// of the simulated nodes behind that port follow each in its domain; the one behind the other port
+/// has the time of the simulated grandmaster.
 #[test]
 fn clocks_follow_a_grandmaster_from_outside_in_its_domain() {
     let net = "net Outside {
       duration 2 s
       gptp grandmaster gm sync_interval 125 ms
       sync_domain backup domain 7 gm gm log_sync -3
-      mcu gm [eth]
+      mcu gm [p0 p1]
+      ecu other [eth]
       switch sw [a b]
       ecu ecu [eth]
-      link l1 gm.eth <-> sw.a
+      link l0 gm.p0 <-> other.eth
+      link l1 gm.p1 <-> sw.a
       link l2 sw.b <-> ecu.eth
     }";
     let mut net = parse(net).unwrap();
     net.gptp.profile.as_capable_static = true;
     net.other_domains[0].profile.as_capable_static = true;
     let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
-    sim.set_port_external_mode("gm", "eth", true, true).unwrap();
+    sim.set_port_external_mode("gm", "p1", true, true).unwrap();
+    let (sink, seen) = RingCaptureSink::new(1 << 20, 1 << 10);
+    sim.capture_ports(&["Outside.gm.p1".into()], Box::new(sink));
     let epoch_s = sim.spec.gptp.ptp_epoch_s;
     for seq in 1..16u16 {
         for (domain, ahead_ns) in [(0, 3e6), (7, 8e6)] {
@@ -270,7 +311,7 @@ fn clocks_follow_a_grandmaster_from_outside_in_its_domain() {
             };
             for (after, msg) in [(0, wire::PtpMsg::Sync), (50_000, follow_up)] {
                 let frame = ptp(domain, seq, epoch_s, &msg);
-                sim.inject_external_ptp(t + after, "gm", "eth", frame)
+                sim.inject_external_ptp(t + after, "gm", "p1", frame)
                     .unwrap();
             }
         }
@@ -283,7 +324,15 @@ fn clocks_follow_a_grandmaster_from_outside_in_its_domain() {
             let ahead = time - i128::from(epoch_s) * 1_000_000_000 - 1_990_000_000;
             assert!((ahead - ahead_ns).abs() < 200, "{node} {domain}: {ahead}");
         }
+        let [gm, other] = ["gm", "other"].map(|n| sim.ptp_time_ns(n, domain).unwrap());
+        assert!((other - gm).abs() < 200, "{domain}: {}", other - gm);
     }
+    // Sent: 15 times in two domains, a Sync of 58 bytes, filled up to 60, and a Follow_Up of 90.
+    // Received: the two requests of the switch, 68 bytes each, which measure the link.
+    sim.finish_capture().unwrap();
+    let seen = seen.stats();
+    let bytes = 30 * (60 + 90) + 2 * 68;
+    assert_eq!((seen.total_records, seen.retained_bytes), (62, bytes));
 }
 
 /// A switch measures the delay to an outside device, which answers with domain number 0 whatever
@@ -295,17 +344,19 @@ fn a_sensor_from_outside_that_answers_gets_the_time() {
           duration 3 s
           gptp grandmaster gm sync_interval 125 ms
           mcu gm [eth]
-          switch sw [a b]
-          sensor cam [eth]
+          switch sw [a b c]
+          switch other [x y]
+          sensor cam [p0 p1]
           link l1 gm.eth <-> sw.a
-          link l2 sw.b <-> cam.eth delay 200 ns
+          link l2 sw.b <-> cam.p1 delay 200 ns
+          link l3 sw.c <-> other.x
+          link l4 other.y <-> cam.p0
         }";
         let mut net = parse(net).unwrap();
         net.gptp.profile.domain_number = 5;
         net.gptp.profile.as_capable_static = false;
         let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
-        sim.set_port_external_mode("cam", "eth", true, true)
-            .unwrap();
+        sim.set_port_external_mode("cam", "p1", true, true).unwrap();
         let epoch_s = sim.spec.gptp.ptp_epoch_s;
         let sent = Arc::new(Mutex::new(Vec::new()));
         let to = sent.clone();
@@ -328,7 +379,7 @@ fn a_sensor_from_outside_that_answers_gets_the_time() {
                             for (after, msg) in [(0, resp), (10_000, more)] {
                                 let at = sim.now_ns() + after;
                                 let frame = ptp(0, seq, epoch_s, &msg);
-                                sim.inject_external_ptp(at, "cam", "eth", frame).unwrap();
+                                sim.inject_external_ptp(at, "cam", "p1", frame).unwrap();
                             }
                         }
                     }
@@ -345,4 +396,48 @@ fn a_sensor_from_outside_that_answers_gets_the_time() {
     // It asks every second. The first answer comes after 1 s; then the time is sent 8 times a second.
     assert_eq!(run(true), (2, 8));
     assert_eq!(run(false), (2, 0));
+}
+
+/// An outside device measures its link too: the switch at the other end of that port answers.
+#[test]
+fn a_request_from_outside_is_answered_by_the_node_at_the_other_end() {
+    let net = "net Ask {
+      duration 1 s
+      gptp grandmaster gm
+      mcu gm [eth]
+      switch sw [a b c]
+      ecu other [eth]
+      sensor cam [p0 p1]
+      link l0 gm.eth <-> sw.a
+      link l1 other.eth <-> cam.p0
+      link l2 sw.b <-> cam.p1
+    }";
+    let mut net = parse(net).unwrap();
+    net.gptp.profile.as_capable_static = true;
+    let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
+    sim.set_port_external_mode("cam", "p1", true, true).unwrap();
+    let epoch_s = sim.spec.gptp.ptp_epoch_s;
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let to = answers.clone();
+    sim.set_external_ptp_tx_handler(Box::new(move |f| {
+        let (_, payload) = wire::parse_eth_ptp_payload(&f.bytes).unwrap();
+        let (msg, header) = wire::parse_ptp_message(payload, epoch_s).unwrap();
+        let at = format!("{}.{}", f.node, f.port);
+        to.lock()
+            .unwrap()
+            .push((at, header.sequence_id, format!("{msg:?}")));
+    }));
+    let request = ptp(0, 77, epoch_s, &wire::PtpMsg::PdelayReq);
+    sim.inject_external_ptp(1_000, "cam", "p1", request)
+        .unwrap();
+    sim.run();
+    let answers = answers.lock().unwrap();
+    let pdelay = answers
+        .iter()
+        .filter(|(.., msg)| msg.starts_with("PdelayResp"));
+    let found: Vec<_> = pdelay
+        .map(|(at, id, msg)| (at.as_str(), *id, msg.split(' ').next()))
+        .collect();
+    let expected = ["PdelayResp", "PdelayRespFu"].map(|msg| ("cam.p1", 77, Some(msg)));
+    assert_eq!(found, expected);
 }
