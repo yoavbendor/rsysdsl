@@ -34,6 +34,7 @@ LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules", "li
 # `behavior_roundtrip` builds a crate that uses the writer, again for each bug in it.
 EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_roundtrip"])
 REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "change_impact"])
+SIMULATED = ("sysml-micro", ["simulation_truth", "hybrid_rust_msysml", "wasm_execution"])
 NETWORK_TEXT = ("sysml-net", ["text_network"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
@@ -84,10 +85,9 @@ CORE = {
         "sysml-net",
         ["external_injection_coverage", "feed_and_control"],
     ),
-    "crates/sysml-micro/src/wasm_jit.rs": (
-        "sysml-micro",
-        ["simulation_truth", "hybrid_rust_msysml", "wasm_execution"],
-    ),
+    "crates/sysml-micro/src/wasm_jit.rs": SIMULATED,
+    "crates/sysml-micro/src/wasm_machine.rs": SIMULATED,
+    "crates/sysml-micro/src/parse_behavior.rs": SIMULATED,
 }
 
 

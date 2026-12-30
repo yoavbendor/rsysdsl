@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use sysml_net::capture::RingCaptureSink;
+use sysml_net::capture::{CaptureRecord, CaptureSink, RingCaptureSink};
 use sysml_net::net::packet::Packet;
 use sysml_net::net::reference::EcuPart;
 use sysml_net::net::text::parse;
@@ -339,22 +339,13 @@ fn clocks_follow_a_grandmaster_from_outside_in_its_domain() {
 /// domain the network has; only then does the switch send it the time.
 #[test]
 fn a_sensor_from_outside_that_answers_gets_the_time() {
-    let run = |answers: bool| {
-        let net = "net Slave {
-          duration 3 s
-          gptp grandmaster gm sync_interval 125 ms
-          mcu gm [eth]
-          switch sw [a b c]
-          switch other [x y]
-          sensor cam [p0 p1]
-          link l1 gm.eth <-> sw.a
-          link l2 sw.b <-> cam.p1 delay 200 ns
-          link l3 sw.c <-> other.x
-          link l4 other.y <-> cam.p0
-        }";
+    let run = |net: &str, answers: bool| {
         let mut net = parse(net).unwrap();
         net.gptp.profile.domain_number = 5;
         net.gptp.profile.as_capable_static = false;
+        for domain in &mut net.other_domains {
+            domain.profile.as_capable_static = false;
+        }
         let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
         sim.set_port_external_mode("cam", "p1", true, true).unwrap();
         let epoch_s = sim.spec.gptp.ptp_epoch_s;
@@ -393,9 +384,35 @@ fn a_sensor_from_outside_that_answers_gets_the_time() {
         assert_eq!(after_clear, 0, "nobody listens any more");
         (requests, syncs)
     };
-    // It asks every second. The first answer comes after 1 s; then the time is sent 8 times a second.
-    assert_eq!(run(true), (2, 8));
-    assert_eq!(run(false), (2, 0));
+    let slave = "net Slave {
+          duration 3 s
+          gptp grandmaster gm sync_interval 125 ms
+          mcu gm [eth]
+          switch sw [a b c]
+          switch other [x y]
+          sensor cam [p0 p1]
+          link l1 gm.eth <-> sw.a
+          link l2 sw.b <-> cam.p1 delay 200 ns
+          link l3 sw.c <-> other.x
+          link l4 other.y <-> cam.p0
+        }";
+    // It asks every second, a first time somewhere in the first one, and needs both answers. Then the
+    // time is sent 8 times a second.
+    assert_eq!(run(slave, true), (2, 8));
+    assert_eq!(run(slave, false), (2, 0));
+    // The port is in another domain than the first port of the sensor.
+    let two = "net Two {
+      duration 3 s
+      gptp grandmaster gm sync_interval 125 ms
+      sync_domain backup domain 7 gm gm2 log_sync -3
+      mcu gm [eth]
+      mcu gm2 [eth]
+      sensor cam [p0 p1]
+      link l1 gm.eth <-> cam.p0
+      link l2 gm2.eth <-> cam.p1
+    }";
+    assert_eq!(run(two, true), (2, 9));
+    assert_eq!(run(two, false), (2, 0));
 }
 
 /// An outside device measures its link too: the switch at the other end of that port answers.
@@ -440,4 +457,46 @@ fn a_request_from_outside_is_answered_by_the_node_at_the_other_end() {
         .collect();
     let expected = ["PdelayResp", "PdelayRespFu"].map(|msg| ("cam.p1", 77, Some(msg)));
     assert_eq!(found, expected);
+}
+
+/// Where no grandmaster is in reach, the frame still goes to the other end of that link.
+#[test]
+fn a_message_from_a_port_without_gptp_goes_to_the_other_end() {
+    let net = "net Island {
+      duration 1 ms
+      gptp grandmaster gm
+      mcu gm [eth]
+      ecu near [eth]
+      station x [p0 p1]
+      station y [eth]
+      station z [eth]
+      link l0 gm.eth <-> near.eth
+      link l1 x.p0 <-> y.eth
+      link l2 x.p1 <-> z.eth
+    }";
+    let mut sim = NetSim::new(parse(net).unwrap().to_spec().unwrap()).unwrap();
+    let seen = Ports::default();
+    let of_island = ["x.*", "y.*", "z.*"].map(|p| format!("Island.{p}"));
+    sim.capture_ports(&of_island, Box::new(seen.clone()));
+    let sync = ptp(0, 1, 0, &wire::PtpMsg::Sync);
+    for (at, port) in [(1_000, "p1"), (50_000, "p0"), (100_000, "p1")] {
+        sim.inject_external_ptp(at, "x", port, sync.clone())
+            .unwrap();
+    }
+    sim.advance_to(200_000);
+    sim.finish_capture().unwrap();
+    let to = |ports: [&str; 2]| ports.map(|p| format!("Island.{p}"));
+    let (z, y) = (to(["x.p1", "z.eth"]), to(["x.p0", "y.eth"]));
+    assert_eq!(*seen.0.lock().unwrap(), [z.clone(), y, z].concat());
+}
+
+/// The port of each recorded frame.
+#[derive(Clone, Default)]
+struct Ports(Arc<Mutex<Vec<String>>>);
+
+impl CaptureSink for Ports {
+    fn record(&mut self, record: &CaptureRecord) -> std::io::Result<()> {
+        self.0.lock().unwrap().push(record.port.clone());
+        Ok(())
+    }
 }

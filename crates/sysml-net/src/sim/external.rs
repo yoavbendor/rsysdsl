@@ -179,12 +179,6 @@ impl NetSim {
         let (peer_node, route) =
             if let Some(pd) = self.nodes[ni].pdelay.iter().find(|pd| pd.port == global) {
                 (pd.peer, pd.r_out)
-            } else if let Some(down) = self.nodes[ni].domains[dom]
-                .downstream
-                .iter()
-                .find(|d| self.routes[d.route as usize].first() == Some(&(global as u32)))
-            {
-                (down.peer, down.route)
             } else {
                 let pnode = self.ports[peer_port].node;
                 let route = if let Some(ix) = self
@@ -226,10 +220,7 @@ impl NetSim {
             },
         };
         let bytes = (raw_eth_frame.len().max(60) + 4) as u32;
-        let pkt = Arc::new(Packet::whole(wire::pad_to(
-            raw_eth_frame,
-            (bytes - 4) as usize,
-        )));
+        let pkt = Arc::new(Packet::whole(raw_eth_frame));
         let pcp = tag
             .map_or(self.spec.domain(dom).profile.ptp_pcp, |(p, _)| p)
             .min(7);

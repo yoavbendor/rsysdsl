@@ -29,3 +29,4 @@ crates/sysml-core/src/units.rs: replace < with <= in Unit::powi  # differs only 
 crates/sysml-core/src/units.rs: replace && with || in check_unit  # a `^` at the end does not parse, checked before
 crates/sysml-core/src/units.rs: replace < with <= in check_unit  # a `^` at the end does not parse, checked before
 crates/sysml-net/src/net/text/node.rs: replace | with ^ in tag_match  # the two have no bit in common
+crates/sysml-net/src/sim/external.rs: replace < with <= in NetSim::inject_external_ptp  # a message of 34 bytes is only a header, and refused just after
