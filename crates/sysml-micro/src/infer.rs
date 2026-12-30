@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sysml_core::units::{check_unit, unit_mismatch, Dim, DimKind, DimVal, Unit, UnitCheck};
 use sysml_ir::expr::{BinOp, Expr};
-use sysml_ir::names::last;
 use sysml_ir::Formula;
 
 use crate::check_types::SymIndex;
@@ -68,6 +67,24 @@ impl<'a> Env<'a> {
             find(part, inner)
         })
     }
+}
+
+/// The unit of `expr`; what is wrong in it was told before.
+pub(crate) fn unit_in<'a>(
+    idx: &SymIndex<'a>,
+    calcs: &'a CalcSigs,
+    env: &Env<'a>,
+    expr: &'a Expr,
+) -> DimVal<'a> {
+    let mut infer = Infer {
+        idx,
+        calcs,
+        env,
+        code: "",
+        elem: "",
+        diags: &mut Vec::new(),
+    };
+    infer.unit(expr)
 }
 
 /// Reads one formula of `elem`; what is wrong goes to `diags` with `code`.
@@ -158,7 +175,21 @@ impl<'a> Infer<'_, 'a> {
                 unit_named(Some(unit))
             }
             Expr::Ref(path) => self.name(path),
-            Expr::Neg(e) | Expr::Not(e) => self.unit(e),
+            Expr::Neg(e) => self.unit(e),
+            Expr::Not(e) => {
+                let before = self.diags.len();
+                let unit = self.unit(e);
+                if self.diags.len() == before && unit.kind != DimKind::Unknown && !self.is_truth(e)
+                {
+                    let of = text_of(e);
+                    self.error(
+                        "not_a_condition",
+                        format!("`not {of}` is not of something true or false"),
+                        format!("put what `not` is of in brackets: `not ({of} > 3.0)`"),
+                    );
+                }
+                unit
+            }
             Expr::If(c, t, e) => {
                 self.unit(c);
                 let (then, other) = (self.unit(t), self.unit(e));
@@ -240,7 +271,7 @@ impl<'a> Infer<'_, 'a> {
             return DimVal::UNKNOWN;
         }
         let units: Vec<DimVal> = args.iter().map(|a| self.unit(a)).collect();
-        let short = last(name);
+        let short = crate::wasm_math::called_name(name);
         if let Some(sig) = self.calcs.get(name).or_else(|| self.calcs.get(short)) {
             return self.calc_call(name, sig, args, &units);
         }

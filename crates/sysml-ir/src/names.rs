@@ -196,9 +196,56 @@ pub(crate) fn unquoted(name: &str) -> String {
     names.join("::")
 }
 
+/// The name of `known` that `name` most likely is a misspelling of: at most a third of its letters differ.
+pub fn closest<'n>(name: &str, known: impl IntoIterator<Item = &'n str>) -> Option<&'n str> {
+    let most = (name.chars().count() / 3).clamp(1, 3);
+    let near = known.into_iter().map(|k| (edits(name, k), k));
+    let near = near.filter(|(n, _)| (1..=most).contains(n));
+    near.min().map(|(_, known)| known)
+}
+
+/// How many letters to add, remove or change to make `b` of `a`.
+fn edits(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.chars().enumerate() {
+            let changed = diagonal + usize::from(x != y);
+            diagonal = row[j + 1];
+            row[j + 1] = changed.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[row.len() - 1]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_misspelled_name_is_recognized() {
+        let known = ["PowerPort", "Fan", "FanMode"];
+        for (name, meant) in [
+            ("FanMod", Some("FanMode")),
+            ("FanModex", Some("FanMode")),
+            ("PowrPort", Some("PowerPort")),
+            ("PowerProt", Some("PowerPort")),
+            ("Fun", Some("Fan")),
+            ("Fan", None),
+            ("Pump", None),
+            ("", None),
+        ] {
+            assert_eq!(closest(name, known), meant, "{name}");
+        }
+        for (a, b, n) in [
+            ("", "abc", 3),
+            ("abc", "", 3),
+            ("abc", "ac", 1),
+            ("ab", "ba", 2),
+        ] {
+            assert_eq!(edits(a, b), n, "{a} {b}");
+        }
+    }
 
     #[test]
     fn parentheses_around_everything_come_off() {

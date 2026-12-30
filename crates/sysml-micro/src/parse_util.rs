@@ -527,6 +527,14 @@ pub(crate) fn parse_attr_value(c: &mut Cursor) -> Result<AttrValue, (usize, Stri
         return Ok(AttrValue::Tbd(spec));
     }
     let expr = parse_raw_expr(c, &[';', '}', ','])?;
+    if expr.trim().is_empty() {
+        return c.err("no value after `=`: write a number, or `TBD(\"why it is open\")`");
+    }
+    if expr.contains('"') && matches!(c.peek().kind, Tok::Bracket(_)) {
+        return c.err(format!(
+            "the text {expr} has no unit: write a number, or `TBD(...)` before it"
+        ));
+    }
     Ok(AttrValue::Expr(expr))
 }
 

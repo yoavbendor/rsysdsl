@@ -6,7 +6,7 @@ use sysml_core::units::{unit_mismatch, DimKind, DimVal};
 use sysml_ir::expr::Expr;
 use sysml_ir::{AttributeUsage, BudgetRole, Formula};
 
-use crate::check_types::SymIndex;
+use crate::check_types::{unit_said, SymIndex};
 use crate::diag::MicroDiagnostic;
 use crate::infer::{unit_named, CalcSigs, Env, Infer};
 use crate::lower::ProgramMeta;
@@ -48,9 +48,8 @@ fn check_req_constraints<'a>(
             }
         }
         let elem = &format!("{pkg}::{}", r.name);
-        let named = |a: &'a AttributeUsage| {
-            Some((a.known_as()?.to_string(), unit_named(a.unit.as_deref())))
-        };
+        let named =
+            |a: &'a AttributeUsage| Some((a.known_as()?.to_string(), unit_named(unit_said(a))));
         let env = &Env {
             values: r.attributes.iter().filter_map(named).collect(),
             truths: truths("", &r.attributes).collect(),
@@ -302,7 +301,7 @@ fn check_bindings(
             ));
             continue;
         };
-        let req_dim = unit_named(req_attr.unit.as_deref());
+        let req_dim = unit_named(unit_said(req_attr));
         if let Some(role) = b.total {
             check_role_binding(elem, &b.attribute, req_dim, role, diags);
             continue;

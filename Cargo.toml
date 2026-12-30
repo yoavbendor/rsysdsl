@@ -100,7 +100,8 @@ trybuild = "1"
 tempfile = "3"
 sysml-micro = { path = "crates/sysml-micro" }
 sysml-paint = { path = "crates/sysml-paint" }
-wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic"] }
+# `auto-dispatch`: without it a long formula overflows the stack in a build that is not optimized.
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "deterministic", "auto-dispatch"] }
 
 # Function names are a fifth of the `rsysdsl` program, and only a stack trace shows them. A panic still
 # says its message, file and line. (`codegen-units = 1` would save 4 MB more, but `lift` and `audit`

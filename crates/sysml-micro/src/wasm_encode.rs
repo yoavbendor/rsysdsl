@@ -68,10 +68,6 @@ impl Body {
         self.code.push(0x1A);
     }
 
-    pub fn select(&mut self) {
-        self.code.push(0x1B);
-    }
-
     pub fn i32_load(&mut self, offset: u32) {
         self.code.push(0x28);
         push_uleb128(&mut self.code, 2); // align 4
@@ -389,5 +385,27 @@ fn push_sleb128(out: &mut Vec<u8>, mut val: i64) {
             break;
         }
         out.push(byte | 0x80);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The examples of the standard of DWARF, which WebAssembly has the encoding from.
+    #[test]
+    fn a_whole_number_is_as_long_as_it_has_to_be() {
+        let of = |n: i64| {
+            let mut out = Vec::new();
+            push_sleb128(&mut out, n);
+            out
+        };
+        assert_eq!(of(0), [0]);
+        assert_eq!((of(2), of(-2)), (vec![2], vec![0x7e]));
+        assert_eq!((of(63), of(-64)), (vec![0x3f], vec![0x40]));
+        assert_eq!((of(64), of(-65)), (vec![0xc0, 0], vec![0xbf, 0x7f]));
+        assert_eq!((of(127), of(-127)), (vec![0xff, 0], vec![0x81, 0x7f]));
+        assert_eq!((of(128), of(-128)), (vec![0x80, 1], vec![0x80, 0x7f]));
+        assert_eq!((of(129), of(-129)), (vec![0x81, 1], vec![0xff, 0x7e]));
     }
 }

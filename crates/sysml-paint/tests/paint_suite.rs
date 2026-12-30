@@ -12,6 +12,9 @@ use sysml_paint::{
 const THERMAL_MSYSML: &str = r#"
 pkg ThermalPaint {
   item CmdSignal {}
+  item Start {}
+  item Fault {}
+  item Cool {}
   port CmdPort {
     out sig : CmdSignal
   }

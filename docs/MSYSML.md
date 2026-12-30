@@ -28,6 +28,9 @@ says `"ok": true` with no `diagnostics`, and `run` shows that it behaves as the 
 - **Every requirement** has an ID and a `require` that can be computed, and a part that `satisfy`s it with a `bind` to a
   value of the design.
 - Write numbers with a decimal point: `1.0 / 2.0`.
+- A value of what a part specializes gets its number with `:>>`: `part BigFan :> Fan { attr :>> rated = 90.0 [W] }`.
+- A warning points at a line that is missing or makes no difference: ports that fit and are not connected, a value that
+  no `require` uses, a state that no part exhibits. Finish the line, or remove what nothing needs.
 - A name is given once in its package.
 
 ## A model

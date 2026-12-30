@@ -6,6 +6,7 @@ use crate::ast::{
     ActionDecl, ActionLine, ActionParam, CalcDecl, LogicClauseDecl, ModeDecl, ReqDecl, StateDecl,
     TransDecl,
 };
+use crate::check_pl_safety::asil_rank;
 use crate::lexer::Tok;
 use crate::parse_util::{
     parse_attr_decl, parse_calc_let_expr, parse_raw_expr, parse_specializes, parse_tbd_args, Cursor,
@@ -55,6 +56,15 @@ pub(crate) fn parse_req_decl(
 fn parse_req_tags(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, String)> {
     while c.eat_sym('@') {
         let tag = c.expect_ident()?;
+        let is_given = match tag.as_str() {
+            "rationale" => decl.rationale.is_some(),
+            "strength" => decl.strength.is_some(),
+            "safety_goal" => decl.safety_goal.is_some(),
+            _ => decl.tbd.is_some(),
+        };
+        if is_given {
+            return c.err(format!("`@{tag}` is given twice, and only one would count"));
+        }
         match tag.as_str() {
             "rationale" => {
                 c.expect_sym('(')?;
@@ -86,6 +96,16 @@ fn parse_strength(c: &mut Cursor) -> Result<String, (usize, String)> {
     Ok(name)
 }
 
+fn parse_asil(c: &mut Cursor) -> Result<String, (usize, String)> {
+    let level = c.expect_ident()?;
+    match asil_rank(&level) {
+        Some(_) => Ok(level),
+        None => c.err(format!(
+            "unknown ASIL `{level}`: use one of Qm, AsilA, AsilB, AsilC, AsilD"
+        )),
+    }
+}
+
 fn parse_safety_goal(c: &mut Cursor) -> Result<SafetyGoalMeta, (usize, String)> {
     c.expect_sym('(')?;
     let mut meta = SafetyGoalMeta::default();
@@ -93,7 +113,7 @@ fn parse_safety_goal(c: &mut Cursor) -> Result<SafetyGoalMeta, (usize, String)> 
         let key = c.expect_ident()?;
         c.expect_sym(':')?;
         match key.as_str() {
-            "asil" => meta.asil = c.expect_ident()?,
+            "asil" => meta.asil = parse_asil(c)?,
             "safe_state" => meta.safe_state = c.expect_str()?,
             "ftti_ms" => match c.peek().kind.clone() {
                 Tok::Num(n) => {
@@ -218,6 +238,11 @@ fn parse_unit_text(c: &mut Cursor) -> Result<String, (usize, String)> {
                 c.bump();
                 out.push(ch);
             }
+            // `°`, and the first letter of `µm`.
+            Tok::Sym(ch) if !ch.is_ascii() => {
+                c.bump();
+                out.push(ch);
+            }
             _ => break,
         }
     }
@@ -284,6 +309,15 @@ fn parse_action_line(c: &mut Cursor) -> Result<ActionLine, (usize, String)> {
     Ok(ActionLine::Assign { target, value })
 }
 
+fn parse_initial(c: &mut Cursor, decl: &mut StateDecl) -> Result<(), (usize, String)> {
+    if decl.initial.is_some() {
+        return c.err("a state has one `initial` mode, and this is the second");
+    }
+    decl.initial = Some(c.expect_ident()?);
+    c.eat_semi();
+    Ok(())
+}
+
 pub(crate) fn parse_state_decl(
     c: &mut Cursor,
     doc: Option<String>,
@@ -308,8 +342,7 @@ pub(crate) fn parse_state_decl(
         while !c.at_sym('}') && !c.at_eof() {
             let _ = c.take_docs();
             if c.eat_kw("initial") {
-                decl.initial = Some(c.expect_ident()?);
-                c.eat_semi();
+                parse_initial(c, &mut decl)?;
             } else if c.eat_kw("mode") {
                 decl.modes.push(parse_mode(c)?);
             } else if c.eat_kw("on") {

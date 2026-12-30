@@ -15,6 +15,7 @@ use crate::infer::CalcSigs;
 use crate::law_of_part;
 use crate::lower::typed_action;
 use crate::safety_labels;
+use crate::units_in_calls;
 use crate::wasm_expr::names_in;
 
 /// The name of what comes with an event, as in the models that Rust builds.
@@ -23,6 +24,7 @@ const PAYLOAD: &str = "payload";
 /// `model` with its formulas in SysML. Everything that writes or reads SysML text takes this one.
 pub(crate) fn in_sysml(mut model: Model, calc_units: &CalcSigs) -> Model {
     safety_labels::rename(&mut model);
+    units_in_calls::write_conversions(&mut model, calc_units);
     law_of_part::put_on_parts(&mut model, calc_units);
     let mut calcs = BTreeSet::new();
     let mut times = BTreeSet::new();

@@ -40,5 +40,4 @@ sysml-net expect_no_errors  # the macro sysml_checks! calls it in the crate of a
 sysml-micro is_frozen       # queried by guardrail_parity tests to verify package locking
 sysml-micro emit_msysml     # emits canonical `.msysml` from IR; verified by golden_models_parity
 sysml-micro has_func        # checks WASM export presence in golden_models_parity
-sysml-micro call_i32_void   # invokes `inject_burst` in `asysdsl-net` and `asysdsl-cli`
 sysml-micro call_f64_n      # invokes exported `calc_*` functions in math/parity test suites

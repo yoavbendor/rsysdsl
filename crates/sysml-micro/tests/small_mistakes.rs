@@ -1,0 +1,456 @@
+//! Small mistakes that `model_mistakes.rs` found to be let through: a misspelled name, a line that is
+//! there twice, one that is missing. Each with the right model beside it.
+
+use sysml_analyze::Severity;
+use sysml_micro::{MicroDiagnostic, MicroReport, MicroSession};
+
+fn check(src: &str) -> MicroReport {
+    MicroSession::new().apply_patch(src, false)
+}
+
+/// One of each kind of definition, and `body`.
+fn with_pump(body: &str) -> String {
+    format!(
+        "pkg P {{
+          item Water {{}}
+          enum Level {{ low; high }}
+          port Pipe {{ out water : Water }}
+          interface Hose {{ end source : Pipe; end sink : ~Pipe }}
+          part Motor {{ attr power = 5.0 [W] }}
+          part Pump {{ part motor : Motor; port outlet : Pipe }}
+          part Tank {{ port inlet : ~Pipe }}
+          action Run(p: &mut Pump) {{ step fill }}
+          req Weak \"R\" on Motor {{ attr actual = 0.0 [W]; attr limit = 9.0 [W]; require actual <= limit }}
+          {body} }}"
+    )
+}
+
+fn found(src: &str, code: &str) -> Vec<MicroDiagnostic> {
+    let all = check(src).diagnostics.into_iter();
+    all.filter(|d| d.code == code).collect()
+}
+
+/// `wrong` gives one `code` that says `words`, and `right` nothing at all.
+fn told(code: &str, right: &str, wrong: &str, words: &str) {
+    let clean = check(&with_pump(right));
+    assert!(
+        clean.diagnostics.is_empty(),
+        "{right}\n{:#?}",
+        clean.diagnostics
+    );
+    let src = with_pump(wrong);
+    let found = found(&src, code);
+    assert_eq!(found.len(), 1, "{wrong}\n{:#?}", check(&src).diagnostics);
+    let said = format!(
+        "{}: {} | {}",
+        found[0].element, found[0].problem, found[0].fix
+    );
+    assert!(said.contains(words), "{said}");
+    let is_error = found[0].severity == Severity::Error;
+    assert_eq!(check(&src).ok, !is_error);
+}
+
+#[test]
+fn a_name_that_is_nowhere_is_refused() {
+    let told = |right: &str, wrong: &str, words: &str| told("unknown_name", right, wrong, words);
+    told(
+        "port Tap { out water : Water }",
+        "port Tap { out water : Watr }",
+        "P::Tap: `water` carries `Watr`, but no `item` has that name | did you mean `Water`?",
+    );
+    told(
+        "port Tap { out water : Real }",
+        "port Tap { out water : Pump2Water }",
+        "declare `item Pump2Water`, or correct the name",
+    );
+    told(
+        "interface Tube { end a : Pipe; end b : ~Pipe }",
+        "interface Tube { end a : Pipe; end b : ~Pip }",
+        "the end `b` is a `Pip`, but no `port` has that name | did you mean `Pipe`?",
+    );
+    told(
+        "interface Tube :> Hose {}",
+        "interface Tube :> Pump {}",
+        "`Pump`, which is declared as `part`, not `interface`",
+    );
+    told(
+        "interface Tube { end a : Pipe; end b : ~Pipe }",
+        "interface Tube { end a : Pipe }",
+        "`Tube` has one end, and a connection has two",
+    );
+    told(
+        "item Hot :> Water {}",
+        "item Hot :> Watre {}",
+        "it specializes `Watre`",
+    );
+    told(
+        "part Unit { perform Run }",
+        "part Unit { perform Rum }",
+        "it performs `Rum`, but no `action` has that name | did you mean `Run`?",
+    );
+}
+
+#[test]
+fn a_state_names_what_there_is() {
+    let state = |subject: &str, event: &str, exhibited: &str| {
+        format!(
+            "state Mode on {subject} {{ initial Off; mode Off; mode On; on {event} from Off -> On }}
+             part Unit :> Pump {{ exhibit {exhibited} }}"
+        )
+    };
+    let right = state("Pump", "Water", "Mode");
+    let told = |wrong: &str, words: &str| told("unknown_name", &right, wrong, words);
+    told(
+        &state("Pump", "Watr", "Mode"),
+        "P::Mode: it waits for `Watr`",
+    );
+    told(
+        &state("Pump", "Pump", "Mode"),
+        "declared as `part`, not `item`",
+    );
+    let wrong = found(&with_pump(&state("Pumb", "Water", "Mode")), "unknown_name");
+    assert!(wrong
+        .iter()
+        .any(|d| d.problem.contains("it is a state of `Pumb`")));
+    let wrong = found(&with_pump(&state("Pump", "Water", "Mod")), "unknown_name");
+    assert!(wrong
+        .iter()
+        .any(|d| d.problem.contains("it exhibits `Mod`")));
+}
+
+#[test]
+fn what_satisfies_or_does_a_step_is_there() {
+    let told = |right: &str, wrong: &str, words: &str| told("unknown_name", right, wrong, words);
+    let satisfy = |by: &str| {
+        format!("part Unit {{ part m : Motor; satisfy Weak id: \"R\" by {by} (bind actual = m.power) }}")
+    };
+    told(
+        &satisfy("m"),
+        &satisfy("mm"),
+        "P::Unit: `Unit` has no part `mm` | did you mean `m`?",
+    );
+    told(
+        &satisfy("m"),
+        &satisfy("wheel"),
+        "declare `part wheel : ...` in `Unit`",
+    );
+    let by = |by: &str| {
+        format!(
+            "req Any \"A\" {{ attr actual = 0.0 [W]; require actual <= 9.0 [W] }}
+              part Unit {{ part m : Motor; part p : Pump;
+              satisfy Any id: \"A\" by {by} (bind actual = m.power) }}"
+        )
+    };
+    crate::told(
+        "value_of_another",
+        &by("m"),
+        &by("p"),
+        "`p` satisfies `Any`, but `actual` is a value of `m` | write `by m`",
+    );
+    crate::told(
+        "value_of_another",
+        &by("Motor"),
+        &by("Tank"),
+        "`Tank` satisfies `Any`",
+    );
+    let allocate = |from: &str, to: &str| {
+        format!("part Unit {{ part p : Pump; perform Run; allocate {from} -> {to} }}")
+    };
+    let right = allocate("Run.fill", "p.motor");
+    told(
+        &right,
+        &allocate("Run.fil", "p.motor"),
+        "has no step `fil` | did you mean `fill`?",
+    );
+    told(
+        &right,
+        &allocate("Run.empty", "p.motor"),
+        "declare `step empty` in `Run`",
+    );
+    told(
+        &right,
+        &allocate("Run.fill", "p.motr"),
+        "`Unit` has no part `p.motr`",
+    );
+    told(
+        &right,
+        &allocate("Run.fill", "Motor"),
+        "`Unit` has no part `Motor`",
+    );
+    told(
+        &allocate("Run", "p"),
+        &allocate("Rum", "p"),
+        "`Unit` has no part `Rum`",
+    );
+}
+
+#[test]
+fn an_import_is_of_a_package_and_brings_its_names() {
+    let model = |import: &str, base: &str| {
+        format!("pkg Drives {{ part Motor {{}} }} pkg Car {{ {import} part Big :> {base} {{}} }}")
+    };
+    for import in ["import Drives::*", "import Drives"] {
+        let right = check(&model(import, "Motor"));
+        assert!(right.diagnostics.is_empty(), "{:#?}", right.diagnostics);
+    }
+    assert!(check(&model("import SI::* import Drives::*", "Motor")).ok);
+    assert!(check(&model("", "Drives::Motor")).ok);
+    let unseen = found(&model("", "Motor"), "unknown_name");
+    assert_eq!(unseen.len(), 1);
+    assert!(unseen[0]
+        .problem
+        .contains("`Motor` is declared in `Drives`"));
+    assert_eq!(unseen[0].fix, "add `import Drives::*`");
+    let wrong = found(&model("import Drive::*", "Drives::Motor"), "unknown_name");
+    assert_eq!(wrong[0].fix, "did you mean `import Drives::*`?");
+    let wrong = found(
+        &model("import Elsewhere::*", "Drives::Motor"),
+        "unknown_name",
+    );
+    assert!(wrong[0].fix.contains("declare the package"));
+    let wrong = found(
+        &model("import Drives::Motor", "Drives::Motor"),
+        "unknown_name",
+    );
+    assert_eq!(wrong[0].fix, "import the whole package: `import Drives::*`");
+}
+
+/// A `satisfy` finds its requirement in any package: the SysML text has the full name.
+#[test]
+fn a_requirement_needs_no_import() {
+    let src = "pkg Limits { req Low \"L-1\" { attr t = 0.0 [kg]; require t <= 3.0 [kg] } }
+        pkg Design { part P { attr m = 1.0 [kg]; satisfy Low id: \"L-1\" (bind t = m) } }";
+    let report = MicroSession::new().apply_patch(src, true);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+}
+
+/// A package of the user is checked, also one that is a `library`.
+#[test]
+fn a_library_of_the_user_is_checked_too() {
+    let wrong = "library pkg Parts { port Tap { out water : Watr } }";
+    assert_eq!(found(wrong, "unknown_name").len(), 1);
+    assert!(
+        !check("library pkg Parts { part A { attr m = 1.0 [kg]; attr n = m + 2.0 [s] [kg] } }").ok
+    );
+}
+
+#[test]
+fn a_line_is_there_once() {
+    let twice = |before: &str, line: &str, after: &str, words: &str| {
+        let right = format!("{before} {line}\n {after}");
+        let wrong = format!("{before} {line}\n {line}\n {after}");
+        told("written_twice", &right, &wrong, words);
+    };
+    let unit = "part Unit { part p : Pump; part t : Tank; ";
+    let joined = "part Unit { part p : Pump; part t : Tank; connect p.outlet -> t.inlet via Hose; ";
+    twice(
+        unit,
+        "connect p.outlet -> t.inlet via Hose",
+        "}",
+        "`connect p.outlet -> t.inlet` is written twice",
+    );
+    twice(joined, "perform Run", "}", "`perform Run`");
+    let doing = format!("{joined} perform Run; ");
+    twice(&doing, "allocate Run -> p", "}", "`allocate Run -> p`");
+    twice(
+        "part Unit :> Motor {",
+        "satisfy Weak id: \"R\" (bind actual = power)",
+        "}",
+        "`satisfy Weak`",
+    );
+    twice(
+        "part Unit",
+        "@fmea(mode: \"stuck\", effect: \"hot\", s: 9, o: 2, d: 3)",
+        "{}",
+        "`@fmea(mode: stuck)`",
+    );
+    twice(
+        "req Low \"L\" { attr a = 1.0 [W];",
+        "require a <= 2.0 [W]",
+        "}",
+        "`require a <= 2.0 [W]`",
+    );
+    twice(
+        "state Mode { initial Off; mode Off; mode On;",
+        "on Water from Off -> On",
+        "}",
+        "`from Off -> On`",
+    );
+    twice(
+        "action Stop(m: &mut Motor) {",
+        "m.power = 0.0 [W]",
+        "}",
+        "`m.power = 0.0",
+    );
+    let again =
+        "action Pulse(m: &mut Motor) { m.power = 0.0 [W]\n m.power = 1.0 [W]\n m.power = 0.0 [W] }";
+    assert!(check(&with_pump(again)).ok, "off, on, off");
+    let exhibit = "state Mode on Unit { initial Off; mode Off } part Unit { ";
+    twice(exhibit, "exhibit Mode", "}", "`exhibit Mode`");
+}
+
+#[test]
+fn what_is_inherited_is_not_declared_again() {
+    let told = |right: &str, wrong: &str, words: &str| told("inherited_twice", right, wrong, words);
+    told(
+        "part Big :> Motor { attr :>> power = 9.0 [W] }",
+        "part Big :> Motor { attr power = 9.0 [W] }",
+        "P::Big::power: `Big` inherits `power` already, and declares another one | write `:>> power`",
+    );
+    told(
+        "part Big :> Pump { part second : Motor }",
+        "part Big :> Pump { part motor : Motor }",
+        "P::Big::motor",
+    );
+}
+
+/// `[1]` says that a number has no unit, which is as wrong as another unit.
+#[test]
+fn a_number_without_a_unit_is_no_power() {
+    let told = |code: &str, right: &str, wrong: &str, words: &str| told(code, right, wrong, words);
+    let limit = |unit: &str| {
+        format!(
+            "req Low \"L\" on Motor {{ attr a = 0.0 [W]; attr b = 9.0 {unit}; require a <= b }}"
+        )
+    };
+    assert!(check(&with_pump(&limit("[W]"))).ok);
+    assert!(!check(&with_pump(&limit("[1]"))).ok);
+    assert!(!check(&with_pump("part Big :> Motor { attr :>> power = 9.0 [1] }")).ok);
+    assert!(!check(&with_pump("part Heavy { attr mass = 9.0 [1] @role(mass) }")).ok);
+    assert!(
+        check(&with_pump(
+            "part Heavy { attr mass = 9.0 [kg] @role(mass) }"
+        ))
+        .ok
+    );
+    told(
+        "never_used",
+        "calc f(a: W, b: W) -> W { a + b }",
+        "calc f(a: W, b: W) -> W { a + a }",
+        "P::f: the result does not depend on `b`",
+    );
+}
+
+#[test]
+fn a_tag_or_a_value_is_there_once_and_whole() {
+    let refused = |body: &str, words: &str| {
+        let report = check(&with_pump(body));
+        let said = format!("{:#?}", report.diagnostics);
+        assert!(!report.ok && said.contains(words), "{body}\n{said}");
+    };
+    let req =
+        |tags: &str| format!("req Low \"L\" {tags} {{ attr a = 1.0 [W]; require a <= 2.0 [W] }}");
+    for tag in [
+        "@rationale(\"why\")",
+        "@strength(required)",
+        "@safety_goal(asil: AsilB, safe_state: \"off\", ftti_ms: 10)",
+        "@tbd(\"later\")",
+    ] {
+        let once = check(&with_pump(&req(tag)));
+        assert!(once.ok, "{tag} {:#?}", once.diagnostics);
+        refused(&req(&format!("{tag} {tag}")), "is given twice");
+    }
+    refused(
+        &req("@safety_goal(asil: AsilE, safe_state: \"off\")"),
+        "unknown ASIL `AsilE`",
+    );
+    refused("part A { attr a = [W] }", "no value after `=`");
+    refused("part A { attr a = \"x\" [W] }", "has no unit");
+    refused(
+        "state M { initial A; initial B; mode A; mode B }",
+        "one `initial` mode",
+    );
+}
+
+#[test]
+fn what_makes_no_difference_is_told() {
+    told(
+        "never_used",
+        "calc f(a: W) -> W { let b = a * 2.0; a + b }",
+        "calc f(a: W) -> W { let b = a * 2.0; a }",
+        "does not depend on `b` | use `b` in the formula, or remove it",
+    );
+    told(
+        "nothing_required",
+        "req Low \"L\" { attr a = 1.0 [W]; require a <= 2.0 [W] }",
+        "req Low \"L\" { attr a = 1.0 [W] }",
+        "P::Low: it has values, but no `require`",
+    );
+    told(
+        "never_used",
+        "req Low \"L\" { attr a = 1.0 [W]; attr b = a * 2.0 [W]; require b <= 2.0 [W] }",
+        "req Low \"L\" { attr a = 1.0 [W]; attr b = 2.0 [W]; require a <= 2.0 [W] }",
+        "no `require` uses `b`",
+    );
+    told(
+        "no_initial",
+        "state Mode { initial Off; mode Off }",
+        "state Mode { mode Off }",
+        "P::Mode: `Mode` does not say in which mode it starts | add `initial Off`",
+    );
+    told(
+        "not_exhibited",
+        "state Mode on Unit { initial Off; mode Off } part Unit { exhibit Mode }",
+        "state Mode on Unit { initial Off; mode Off } part Unit {}",
+        "add `exhibit Mode` to `part Unit`",
+    );
+}
+
+#[test]
+fn two_ports_that_fit_are_connected() {
+    told(
+        "not_connected",
+        "part Unit { part p : Pump; part t : Tank; connect p.outlet -> t.inlet via Hose }",
+        "part Unit { part p : Pump; part t : Tank }",
+        "P::Unit: `p.outlet` and `t.inlet` fit each other, but nothing connects them \
+         | add `connect p.outlet -> t.inlet via Hose`",
+    );
+    // The one that gives comes first, wherever it is declared.
+    told(
+        "not_connected",
+        "part Unit { part p : Pump; part q : Pump }",
+        "part Unit { part t : Tank; part p : Pump }",
+        "add `connect p.outlet -> t.inlet via Hose`",
+    );
+    // Connected from further out, and a port that is for what is outside.
+    let outside = "part Unit { part p : Pump } part Yard { part u : Unit; part t : Tank; \
+                   connect u.p.outlet -> t.inlet via Hose }";
+    assert!(found(&with_pump(outside), "not_connected").is_empty());
+    // Two of the same kind fit if the port has no direction.
+    let rails = |word: &str, more: &str| {
+        let src = format!(
+            "{word} port Rail {{ out water : Water }} part A {{ port r : Rail }}
+             part Two {{ part a : A; part b : A {more} }}"
+        );
+        found(&with_pump(&src), "not_connected").len()
+    };
+    assert_eq!(rails("", ""), 0);
+    assert_eq!(rails("symmetric", ""), 1);
+    assert_eq!(rails("symmetric", "connect a.r -> b.r"), 0);
+}
+
+/// `not a > b` is `(not a) > b`.
+#[test]
+fn not_needs_brackets() {
+    let src = |condition: &str| {
+        format!(
+            "pkg P {{ req R \"R-1\" {{ attr t = 0.0 [kg]; attr on : Boolean = true; require {condition} }}
+             part A {{ attr m = 1.0 [kg]; satisfy R id: \"R-1\" (bind t = m) }} }}"
+        )
+    };
+    for right in [
+        "not (t > 3.0)",
+        "not on and t < 3.0",
+        "not not (t > 3.0)",
+        "not (on or t > 3.0)",
+    ] {
+        let report = MicroSession::new().apply_patch(&src(right), false);
+        assert!(report.ok, "{right}: {:#?}", report.diagnostics);
+    }
+    for wrong in ["not t > 3.0", "not (t) > 3.0", "on and not t > 3.0"] {
+        let report = MicroSession::new().apply_patch(&src(wrong), false);
+        let found = &report.diagnostics[0];
+        assert_eq!(found.code, "not_a_condition", "{wrong}: {found:#?}");
+        assert!(found.fix.contains("not (t > 3.0)"), "{found:#?}");
+    }
+}

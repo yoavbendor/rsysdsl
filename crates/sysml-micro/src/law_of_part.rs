@@ -11,17 +11,16 @@ use sysml_ir::{CalcDef, CalcParam, Formula, Model, Package, PackageMember};
 
 use crate::check_types::SymIndex;
 use crate::expr_text::text_of;
-use crate::infer::{unit_named, CalcSig, CalcSigs, Env, Infer};
+use crate::infer::{unit_in, unit_named, CalcSig, CalcSigs, Env};
 use crate::sysml_text::lower_first;
+use crate::units_in_calls::{by_name, call_with_unit, called, converted, map};
 use crate::wasm_expr::factor;
 
 /// Changes the laws in `model`, whose `calc`s take and give `calcs`.
 pub(crate) fn put_on_parts(model: &mut Model, calcs: &CalcSigs) {
     let before = model.clone();
     let idx = SymIndex::build(&before);
-    // A formula calls them by their names alone.
-    let by_name = |(path, sig): (&String, &CalcSig)| (last(path).to_string(), sig.clone());
-    let called: CalcSigs = calcs.iter().map(by_name).collect();
+    let called = by_name(calcs);
     let mut laws = BTreeMap::new();
     for (package, calc) in &idx.user_calcs {
         let path = format!("{package}::{}", calc.name);
@@ -61,9 +60,10 @@ struct Law<'i, 'a> {
     /// What the part is called in the law.
     subject: String,
     part: &'i str,
-    /// The names of the law in the units that it says, and in those of the part.
+    /// The names of the law in the units that it says.
     said: Env<'i>,
-    own: Env<'i>,
+    /// The units that the `let`s have in the law on the part.
+    own: BTreeMap<String, DimVal<'static>>,
 }
 
 impl<'i, 'a: 'i> Law<'i, 'a> {
@@ -74,12 +74,11 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
         (calc, sig): (&'a CalcDef, &'i CalcSig),
         part: &'i str,
     ) -> Option<Self> {
-        let (mut said, mut own) = (Env::default(), Env::default());
+        let mut said = Env::default();
         for (p, (_, unit)) in calc.params.iter().zip(&sig.params) {
-            said.values
-                .insert(p.name.clone(), unit_named(Some(unit.as_str())));
-            let of_part = idx.value_unit(part, &[&p.name])?;
-            own.values.insert(p.name.clone(), unit_named(Some(of_part)));
+            idx.value_unit(part, &[&p.name])?;
+            let unit = unit_named(Some(unit.as_str()));
+            said.values.insert(p.name.clone(), unit);
         }
         let mut subject = lower_first(last(part));
         while calc.locals.iter().any(|l| l.name == subject) {
@@ -92,7 +91,7 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
             subject,
             part,
             said,
-            own,
+            own: BTreeMap::new(),
         })
     }
 
@@ -101,12 +100,14 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
         let mut out = self.calc.clone();
         for (local, new) in self.calc.locals.iter().zip(&mut out.locals) {
             let tree = local.expr.tree().ok()?;
-            new.expr = self.formula(tree);
-            let (said, own) = (self.unit(&self.said, tree), self.unit(&self.own, tree));
+            let changed = self.on_part(tree);
+            new.expr = Formula::from(text_of(&changed));
+            let (said, own) = (self.unit(tree), self.unit_on_part(&changed));
             self.said.values.insert(local.name.clone(), said);
-            self.own.values.insert(local.name.clone(), own);
+            self.own.insert(local.name.clone(), own);
         }
-        out.result_expr = self.formula(self.calc.result_expr.tree().ok()?);
+        let result = self.on_part(self.calc.result_expr.tree().ok()?);
+        out.result_expr = Formula::from(text_of(&result));
         out.params = vec![CalcParam {
             name: self.subject,
             type_name: self.part.to_string(),
@@ -115,82 +116,101 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
         Some(out)
     }
 
-    fn formula(&self, tree: &'i Expr) -> Formula {
-        Formula::from(text_of(&self.on_part(tree)))
+    /// The unit of `expr` as the law was written.
+    fn unit(&self, expr: &'i Expr) -> DimVal<'i> {
+        unit_in(self.idx, self.calcs, &self.said, expr)
     }
 
-    fn unit(&self, env: &Env<'i>, expr: &'i Expr) -> DimVal<'i> {
-        let mut infer = Infer {
-            idx: self.idx,
-            calcs: self.calcs,
-            env,
-            code: "",
-            elem: "",
-            diags: &mut Vec::new(),
+    /// The unit of `changed`, which is on the part.
+    fn unit_on_part(&self, changed: &Expr) -> DimVal<'static> {
+        let env = Env {
+            values: self.own.clone(),
+            parts: vec![(&self.subject, self.part)],
+            ..Env::default()
         };
-        infer.unit(expr)
+        let DimVal { kind, unit, .. } = unit_in(self.idx, self.calcs, &env, changed);
+        DimVal {
+            kind,
+            unit,
+            label: "",
+        }
     }
 
     fn on_part(&self, expr: &'i Expr) -> Expr {
-        let same = |e: &'i Expr| Box::new(self.on_part(e));
         match expr {
             Expr::Ref(path) => {
                 let is_param = self.calc.params.iter().any(|p| p.name == path[0]);
                 let subject = is_param.then(|| self.subject.clone());
                 Expr::Ref(subject.into_iter().chain(path.iter().cloned()).collect())
             }
-            Expr::WithUnit(e, unit) => Expr::WithUnit(same(e), unit.clone()),
-            Expr::Neg(e) => Expr::Neg(same(e)),
-            Expr::Not(e) => Expr::Not(same(e)),
-            Expr::Bin(op @ (BinOp::Mul | BinOp::Div | BinOp::And | BinOp::Or), l, r) => {
-                Expr::Bin(*op, same(l), same(r))
+            Expr::Bin(op, l, r)
+                if !matches!(op, BinOp::Mul | BinOp::Div | BinOp::And | BinOp::Or) =>
+            {
+                let (l, r) = self.meet(l, r);
+                Expr::Bin(*op, l, r)
             }
-            Expr::Bin(op, l, r) => Expr::Bin(
-                *op,
-                Box::new(self.beside(l, r)),
-                Box::new(self.beside(r, l)),
-            ),
-            Expr::If(c, t, e) => Expr::If(
-                same(c),
-                Box::new(self.beside(t, e)),
-                Box::new(self.beside(e, t)),
-            ),
-            Expr::Call(name, args) => Expr::Call(name.clone(), self.arguments(name, args)),
-            other => other.clone(),
+            Expr::If(c, t, e) => {
+                let (t, e) = self.meet(t, e);
+                Expr::If(Box::new(self.on_part(c)), t, e)
+            }
+            Expr::Call(name, args) => match called(self.calcs, expr) {
+                Some((sig, args)) => call_with_unit(expr, self.taken(sig, args), sig),
+                None => Expr::Call(name.clone(), self.arguments(name, args)),
+            },
+            other => map(other, |e| self.on_part(e)),
         }
     }
 
-    /// `min(power, 5.0)` compares, so a number is in the unit of the others there too.
-    fn arguments(&self, name: &str, args: &'i [Expr]) -> Vec<Expr> {
-        let meet = matches!(last(name), "min" | "max" | "clamp" | "atan2");
-        let with_unit = |e: &&'i Expr| self.unit(&self.said, e).kind == DimKind::Known;
-        let other = args.iter().find(with_unit).filter(|_| meet);
-        let args = args.iter().map(|arg| match other {
-            Some(other) => self.beside(arg, other),
-            None => self.on_part(arg),
+    /// What a `calc` with `sig` takes, in its units.
+    fn taken(&self, sig: &CalcSig, args: &'i [Expr]) -> Vec<Expr> {
+        let args = args.iter().zip(&sig.params).map(|(arg, (_, unit))| {
+            let changed = self.on_part(arg);
+            let factor = factor(self.unit_on_part(&changed), unit_named(Some(unit)));
+            converted(changed, factor)
         });
         args.collect()
     }
 
-    /// `expr`, which meets `other`: a bare number (`power + 5.0`) is in the unit of the law, and has to
-    /// be in that of the part.
-    fn beside(&self, expr: &'i Expr, other: &'i Expr) -> Expr {
-        let changed = self.on_part(expr);
-        let is_bare = self.unit(&self.said, expr).kind == DimKind::Wildcard;
-        let (said, own) = (self.unit(&self.said, other), self.unit(&self.own, other));
-        if !is_bare {
+    /// `min(power, 5.0)` compares, so a number is in the unit of the others there too.
+    fn arguments(&self, name: &str, args: &'i [Expr]) -> Vec<Expr> {
+        let changed: Vec<_> = args.iter().map(|arg| self.on_part(arg)).collect();
+        let meet = matches!(last(name), "min" | "max" | "clamp" | "atan2");
+        let has_unit = |e: &'i Expr| self.unit(e).kind == DimKind::Known;
+        let Some(other) = args.iter().position(has_unit).filter(|_| meet) else {
+            return changed;
+        };
+        let beside = (&args[other], &changed[other].clone());
+        let all = args.iter().zip(changed);
+        all.map(|(arg, changed)| self.beside(arg, changed, beside))
+            .collect()
+    }
+
+    /// Two values that are added, compared or chosen from.
+    fn meet(&self, l: &'i Expr, r: &'i Expr) -> (Box<Expr>, Box<Expr>) {
+        let (left, right) = (self.on_part(l), self.on_part(r));
+        let new_left = self.beside(l, left.clone(), (r, &right));
+        let new_right = self.beside(r, right, (l, &left));
+        (Box::new(new_left), Box::new(new_right))
+    }
+
+    /// `changed`, which was `expr` and meets `other`: a bare number (`power + 5.0`) is in the unit
+    /// that the law says, which has to be written.
+    fn beside(&self, expr: &'i Expr, changed: Expr, (other, on_part): (&'i Expr, &Expr)) -> Expr {
+        if self.unit(expr).kind != DimKind::Wildcard {
             return changed;
         }
-        let changed = match factor(said, own) {
-            Some((times, per)) => {
-                let changed = by(BinOp::Mul, changed, times);
-                by(BinOp::Div, changed, per)
+        let said = self.unit(other);
+        let fits = |unit: &&str| unit_named(Some(unit)).unit.dim == said.unit.dim;
+        match self
+            .label(other)
+            .filter(fits)
+            .filter(|_| said.unit.dim != Dim::ONE)
+        {
+            Some(unit) => {
+                let changed = converted(changed, factor(said, unit_named(Some(unit))));
+                Expr::WithUnit(Box::new(changed), unit.to_string())
             }
-            None => changed,
-        };
-        match self.label(other).filter(|_| own.unit.dim != Dim::ONE) {
-            Some(unit) => Expr::WithUnit(Box::new(changed), unit.to_string()),
-            None => changed,
+            None => converted(changed, factor(said, self.unit_on_part(on_part))),
         }
     }
 
@@ -205,15 +225,7 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
                 _ => None,
             },
             Expr::Bin(BinOp::Div, l, r) => self.label(l).filter(|_| self.label(r).is_none()),
-            other => Some(self.unit(&self.own, other).label).filter(|unit| !unit.is_empty()),
+            other => Some(self.unit(other).label).filter(|unit| !unit.is_empty()),
         }
-    }
-}
-
-fn by(op: BinOp, expr: Expr, value: f64) -> Expr {
-    let text = format!("{value:?}");
-    match value {
-        1.0 => expr,
-        _ => Expr::Bin(op, Box::new(expr), Box::new(Expr::Num { value, text })),
     }
 }

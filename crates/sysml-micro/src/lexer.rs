@@ -150,10 +150,7 @@ impl<'a> Lexer<'a> {
             }
             b'0'..=b'9' => Tok::Num(self.read_number()),
             c if c.is_ascii_alphabetic() || c == b'_' => Tok::Ident(self.read_ident()),
-            c => {
-                self.pos += 1;
-                Tok::Sym(c as char)
-            }
+            _ => Tok::Sym(self.read_char()),
         };
         let col_end = if self.line == line {
             self.col_at(self.pos)
@@ -183,9 +180,8 @@ impl<'a> Lexer<'a> {
                     out.push('\n');
                 }
                 _ => {
-                    let ch = self.src[self.pos - 1..].chars().next().unwrap_or(' ');
-                    self.pos += ch.len_utf8() - 1;
-                    out.push(ch);
+                    self.pos -= 1;
+                    out.push(self.read_char());
                 }
             }
         }
@@ -193,18 +189,22 @@ impl<'a> Lexer<'a> {
     }
 
     fn read_escape(&mut self, line: usize) -> Result<char, (usize, String)> {
-        let Some(esc) = self.peek(0) else {
+        if self.peek(0).is_none() {
             return Err((line, "unterminated escape sequence".into()));
-        };
-        self.pos += 1;
-        Ok(match esc {
-            b'n' => '\n',
-            b't' => '\t',
-            b'r' => '\r',
-            b'"' => '"',
-            b'\\' => '\\',
-            other => other as char,
+        }
+        Ok(match self.read_char() {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            other => other,
         })
+    }
+
+    /// The next character, which can be several bytes: `°`.
+    fn read_char(&mut self) -> char {
+        let c = self.src[self.pos..].chars().next().unwrap_or(' ');
+        self.pos += c.len_utf8();
+        c
     }
 
     fn read_bracket(&mut self) -> Result<String, (usize, String)> {
@@ -282,5 +282,28 @@ impl<'a> Lexer<'a> {
             break;
         }
         self.src[start..self.pos].to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_character_can_be_several_bytes() {
+        let tokens = tokenize("a: ° “b” \"\\° µ\" é").unwrap();
+        let kinds: Vec<_> = tokens.into_iter().map(|t| (t.kind, t.col_start)).collect();
+        let expected = [
+            (Tok::Ident("a".into()), 1),
+            (Tok::Sym(':'), 2),
+            (Tok::Sym('°'), 4),
+            (Tok::Sym('“'), 6),
+            (Tok::Ident("b".into()), 7),
+            (Tok::Sym('”'), 8),
+            (Tok::Str("° µ".into()), 10),
+            (Tok::Sym('é'), 17),
+            (Tok::Eof, 18),
+        ];
+        assert_eq!(kinds, expected);
     }
 }

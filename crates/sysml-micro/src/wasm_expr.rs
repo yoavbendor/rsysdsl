@@ -7,14 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sysml_core::units::{DimKind, DimVal, Unit};
 use sysml_ir::expr::{BinOp, Expr};
-use sysml_ir::names::last;
 use sysml_ir::Formula;
 
 use crate::check_types::SymIndex;
 use crate::expr_text::text_of;
-use crate::infer::{math_unit, unit_named, CalcSigs, Env, Infer};
+use crate::infer::{math_unit, unit_in, unit_named, CalcSigs, Env};
 use crate::wasm_encode::Body;
-use crate::wasm_math::{MathFn, MathLib};
+use crate::wasm_math::{called_name, MathFn, MathLib};
 use crate::wasm_objects::{Kind, Objects, Slot, Start};
 
 /// Something of the model that the program does not compute.
@@ -62,17 +61,8 @@ fn plain<'a>() -> DimVal<'a> {
     DimVal::from_unit("1")
 }
 
-/// The units of two values that meet: a literal has that of the other one.
-fn sides<'a>(l: DimVal<'a>, r: DimVal<'a>) -> (DimVal<'a>, DimVal<'a>) {
-    let beside = |x: DimVal<'a>, other| match x.kind {
-        DimKind::Wildcard => x.add(other),
-        _ => x,
-    };
-    (beside(l, r), beside(r, l))
-}
-
 /// What a number in `from` is multiplied with and then divided by to be one in `to`; `None` if it is
-/// the same, or if one of the units is not known.
+/// the same, or if one of the units is not known: a plain number (`x + 5.0`) has the one of the other.
 pub(crate) fn factor(from: DimVal<'_>, to: DimVal<'_>) -> Option<(f64, f64)> {
     let are_known = from.kind == DimKind::Known && to.kind == DimKind::Known;
     let (f, t) = (from.unit.scale?, to.unit.scale?);
@@ -149,15 +139,7 @@ impl<'a> Gen<'_, 'a> {
     }
 
     pub fn unit(&self, scope: &Scope<'a>, expr: &'a Expr) -> DimVal<'a> {
-        let mut infer = Infer {
-            idx: self.idx,
-            calcs: self.calcs,
-            env: &scope.env,
-            code: "",
-            elem: "",
-            diags: &mut Vec::new(),
-        };
-        infer.unit(expr)
+        unit_in(self.idx, self.calcs, &scope.env, expr)
     }
 
     /// The value of `formula` in `unit`.
@@ -197,7 +179,7 @@ impl<'a> Gen<'_, 'a> {
             Expr::Call(name, args) => self.call(scope, name, args, b),
             Expr::If(cond, then, other) => {
                 self.truth(scope, cond, true, b);
-                let (left, right) = sides(self.unit(scope, then), self.unit(scope, other));
+                let (left, right) = (self.unit(scope, then), self.unit(scope, other));
                 b.if_f64();
                 self.number(scope, then, b);
                 b.else_op();
@@ -230,7 +212,7 @@ impl<'a> Gen<'_, 'a> {
 
     /// `l` and `r` in the unit of `l`.
     fn both(&self, scope: &Scope<'a>, l: &'a Expr, r: &'a Expr, b: &mut Body) {
-        let (left, right) = sides(self.unit(scope, l), self.unit(scope, r));
+        let (left, right) = (self.unit(scope, l), self.unit(scope, r));
         self.number(scope, l, b);
         self.number(scope, r, b);
         convert(right, left, b);
@@ -275,7 +257,7 @@ impl<'a> Gen<'_, 'a> {
         wanted: bool,
         b: &mut Body,
     ) {
-        let (left, right) = sides(self.unit(scope, l), self.unit(scope, r));
+        let (left, right) = (self.unit(scope, l), self.unit(scope, r));
         self.finite(scope, l, b);
         self.finite(scope, r, b);
         convert(right, left, b);
@@ -353,7 +335,7 @@ impl<'a> Gen<'_, 'a> {
     }
 
     fn call(&self, scope: &Scope<'a>, name: &str, args: &'a [Expr], b: &mut Body) {
-        let short = last(name);
+        let short = called_name(name);
         if let Some(function) = self.calc_fns.get(short) {
             let params = self.calcs.get(short).map(|sig| &sig.params);
             for (i, arg) in args.iter().enumerate() {
@@ -396,7 +378,11 @@ impl<'a> Gen<'_, 'a> {
 
 /// The unit in which a function of the language takes each argument, so that its result is in the
 /// one that [`math_unit`] tells.
-fn argument_units<'a>(name: &str, args: &[Expr], units: &[DimVal<'a>]) -> Vec<DimVal<'a>> {
+pub(crate) fn argument_units<'a>(
+    name: &str,
+    args: &[Expr],
+    units: &[DimVal<'a>],
+) -> Vec<DimVal<'a>> {
     match name {
         "abs" | "floor" | "ceil" | "trunc" | "nearest" | "round" | "copysign" => units.to_vec(),
         "min" | "max" | "clamp" | "atan2" => {
@@ -435,7 +421,7 @@ pub(crate) fn require_math(expr: &Expr, math: &mut MathLib) {
         }
         Expr::If(c, t, e) => [c, t, e].into_iter().for_each(|e| require_math(e, math)),
         Expr::Call(name, args) => {
-            if let Some((function, _)) = MathFn::for_call(last(name), args) {
+            if let Some((function, _)) = MathFn::for_call(called_name(name), args) {
                 math.require(function);
             }
             args.iter().for_each(|a| require_math(a, math));
@@ -456,5 +442,27 @@ pub(crate) fn names_in<'e>(expr: &'e Expr, out: &mut Vec<&'e [String]>) {
         Expr::If(c, t, e) => [c, t, e].into_iter().for_each(|e| names_in(e, out)),
         Expr::Call(_, args) => args.iter().for_each(|a| names_in(a, out)),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_factor_is_whole_where_it_can_be() {
+        let of = |from: &'static str, to: &'static str| {
+            factor(DimVal::from_unit(from), DimVal::from_unit(to))
+        };
+        assert_eq!(of("kg", "g"), Some((1000.0, 1.0)));
+        assert_eq!(of("g", "kg"), Some((1.0, 1000.0)));
+        assert_eq!(of("km", "mm"), Some((1e6, 1.0)));
+        assert_eq!(of("mm", "km"), Some((1.0, 1e6)));
+        let (f, t) = of("km/h", "m/s").unwrap();
+        assert!((f / t - 1.0 / 3.6).abs() < 1e-15);
+        assert_eq!(of("kg", "kg"), None, "the same");
+        assert_eq!(of("km", "g"), None, "another dimension");
+        assert_eq!(factor(DimVal::from_unit("kg"), DimVal::UNKNOWN), None);
+        assert_eq!(factor(DimVal::UNKNOWN, DimVal::from_unit("kg")), None);
     }
 }

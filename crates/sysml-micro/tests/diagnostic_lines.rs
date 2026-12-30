@@ -57,12 +57,12 @@ fn a_syntax_error_has_its_line_too() {
 /// of the text that the author wrote.
 #[test]
 fn a_late_error_points_at_the_source_and_not_at_the_generated_text() {
-    let src = "pkg P {\n  import Nowhere::*\n  part A {\n    attr m = 1.0 [kg]\n  }\n}";
+    let src = "pkg P {\n  part A {}\n  part B {\n    part A : A\n    part A2 : A\n  }\n}";
     let found = problems(src, true);
     let late = found.iter().find(|d| d.code == "audit").expect("an error");
     assert!(!late.element.contains("micro"), "{late:#?}");
     assert!(!late.problem.contains("micro.sysml"), "{late:#?}");
-    assert_eq!(late.line, Some(2), "{late:#?}");
+    assert_eq!(late.line, Some(3), "{late:#?}");
 }
 
 #[test]

@@ -304,3 +304,31 @@ fn each_action_keeps_its_own_steps() {
     assert!(left.contains("fan.speed = 0.0;"), "{left}");
     assert!(right.contains("pump.speed = 9.0;"), "{right}");
 }
+
+/// A name whose only definition is in a package that is not imported is told with where it is; one that
+/// is imported, written in full, or of nowhere is not.
+#[test]
+fn a_name_that_is_out_of_sight_is_told() {
+    let text = |import: &str, base: &str| {
+        format!(
+            "package Drives {{ part def Motor; package Small {{ part def Gear; }} }}
+             package Car {{ {import} part def Big :> {base}; }}"
+        )
+    };
+    let unseen = |import: &str, base: &str| {
+        let model = sysml_lift::lift_sysml_source("m.sysml", &text(import, base)).model;
+        let found = sysml_ir::scope::out_of_sight(&model).into_iter();
+        found
+            .map(|f| (f.scope, f.name, f.package))
+            .collect::<Vec<_>>()
+    };
+    let told = |scope: &str, name: &str, package: &str| {
+        vec![(scope.to_string(), name.to_string(), package.to_string())]
+    };
+    assert_eq!(unseen("", "Motor"), told("Car", "Motor", "Drives"));
+    assert_eq!(unseen("", "Gear"), told("Car", "Gear", "Drives::Small"));
+    assert_eq!(unseen("private import Drives::*;", "Motor"), []);
+    assert_eq!(unseen("private import Drives::Motor;", "Motor"), []);
+    assert_eq!(unseen("", "Drives::Motor"), []);
+    assert_eq!(unseen("", "Nowhere"), []);
+}

@@ -346,3 +346,92 @@ fn a_written_whole_power_is_the_same_number_for_less_work() {
         "{written} and {general} units of work"
     );
 }
+
+/// `formula` of `x`, as the only calculation of a model.
+fn alone(formula: &str) -> impl Fn(f64) -> f64 {
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(
+        &format!("pkg P {{ calc f(x: 1) -> 1 {{ {formula} }} }}"),
+        false,
+    );
+    assert!(report.ok, "{formula}: {:?}", report.diagnostics);
+    let bytes = session.emit_wasm().bytes;
+    move |x| {
+        let mut vm = WasmRunner::new(&bytes, 1_000_000).expect("loads");
+        vm.call_f64_n("calc_f", &[x]).expect("runs")
+    }
+}
+
+type Function = fn(f64) -> f64;
+
+/// A function brings those that it is made of with it, also where nothing else uses them.
+#[test]
+fn a_function_works_alone() {
+    let functions: [(&str, Function); 9] = [
+        ("exp(x)", f64::exp),
+        ("ln(x)", f64::ln),
+        ("log10(x)", f64::log10),
+        ("sin(x)", f64::sin),
+        ("cos(x)", f64::cos),
+        ("tan(x)", f64::tan),
+        ("atan(x)", f64::atan),
+        ("atan2(x, 2.0)", |x| x.atan2(2.0)),
+        ("pow(2.0, x)", f64::exp2),
+    ];
+    for (formula, expected) in functions {
+        assert_close(formula, alone(formula)(1.3), expected(1.3), 1e-9);
+    }
+}
+
+/// To the last bits, where the last terms of the series count most.
+#[test]
+fn an_angle_has_an_exact_sine() {
+    let (sin, cos) = (alone("sin(x)"), alone("cos(x)"));
+    for x in [0.78_f64, -0.78, 0.7, 2.3, -2.3] {
+        assert_close("sin", sin(x), x.sin(), 5e-15);
+        assert_close("cos", cos(x), x.cos(), 5e-15);
+    }
+}
+
+/// A whole exponent is multiplied out: exact, and also of a negative number.
+#[test]
+fn a_whole_power_is_exact() {
+    for (formula, expected) in [
+        ("pow(x, 2.0)", 9.0),
+        ("pow(x, 3.0)", -27.0),
+        ("pow(x, 16.0)", 43_046_721.0),
+        ("pow(x, -1.0)", 1.0 / -3.0),
+        ("pow(x, -2.0)", 1.0 / 9.0),
+    ] {
+        assert_eq!(alone(formula)(-3.0), expected, "{formula}");
+    }
+}
+
+#[test]
+fn very_large_and_very_small_numbers_are_right_too() {
+    let (exp, ln) = (alone("exp(x)"), alone("ln(x)"));
+    assert_eq!(exp(1e300), f64::INFINITY);
+    assert_eq!(exp(710.0), f64::INFINITY);
+    assert_eq!((exp(-1e300), exp(-746.0)), (0.0, 0.0));
+    for x in [1e300, 1e10, 70_000.0, 60_000.0, 1e-4, 1e-10, 1e-300] {
+        assert_close("ln", ln(x), x.ln(), 1e-9);
+    }
+    assert_close("exp", exp(700.0) / 700_f64.exp(), 1.0, 1e-9);
+}
+
+#[test]
+fn a_calculation_is_not_called_like_a_function() {
+    for (name, is_free) in [
+        ("sqrt", false),
+        ("clamp", false),
+        ("max", false),
+        ("root", true),
+    ] {
+        let src = format!("pkg P {{ calc {name}(x: 1) -> 1 {{ x * 2.0 }} }}");
+        assert_eq!(
+            MicroSession::new().apply_patch(&src, false).ok,
+            is_free,
+            "{name}"
+        );
+    }
+}

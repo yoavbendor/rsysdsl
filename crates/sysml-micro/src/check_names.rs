@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    AttrDecl, CalcDecl, InterfaceDecl, MicroScript, PartDecl, PkgItem, PkgMode, PkgStmt, PortDecl,
-    ReqDecl, ScriptItem, StateDecl,
+    ActionLine, AttrDecl, CalcDecl, ConnectDecl, InterfaceDecl, MicroScript, PartDecl, PkgItem,
+    PkgMode, PkgStmt, PortDecl, ReqDecl, ScriptItem, StateDecl,
 };
 use crate::diag::MicroDiagnostic;
 use crate::source_map::SourceMap;
@@ -39,6 +39,9 @@ fn check_package(pkg: &PkgStmt, path: &str, source: &SourceMap, out: &mut Vec<Mi
         if let PkgItem::SubPkg(sub) = item {
             check_package(sub, &element, source, out);
         }
+        for line_twice in repeated(item) {
+            out.push(written_twice(&element, &line_twice));
+        }
         for (kind, members) in members(item) {
             check_members(&element, kind, &members, *line, source, out);
         }
@@ -54,6 +57,77 @@ fn twice_defined(element: &str, name: &str, line: usize) -> MicroDiagnostic {
     );
     d.line = Some(line);
     d
+}
+
+fn written_twice(element: &str, what: &str) -> MicroDiagnostic {
+    MicroDiagnostic::error(
+        "written_twice",
+        element,
+        format!("`{what}` is written twice"),
+        "remove one of them, or change what the copy should say",
+    )
+}
+
+/// The lines of `item` that say again what one before them says: often a copy that was not changed.
+fn repeated(item: &PkgItem) -> Vec<String> {
+    let mut out = Vec::new();
+    match item {
+        PkgItem::Part(d) => {
+            let connect = |c: &ConnectDecl| format!("connect {} -> {}", c.from, c.to);
+            twice(&d.connects, connect, &mut out);
+            twice(
+                &d.fmea,
+                |f| format!("@fmea(mode: {})", f.failure_mode),
+                &mut out,
+            );
+            twice(&d.exhibits, |s| format!("exhibit {s}"), &mut out);
+            twice(&d.performs, |a| format!("perform {a}"), &mut out);
+            twice(&d.satisfies, |s| format!("satisfy {}", s.req), &mut out);
+            twice(
+                &d.allocates,
+                |(f, t)| format!("allocate {f} -> {t}"),
+                &mut out,
+            );
+            twice(
+                &d.independent,
+                |(a, b)| format!("@independent({a}, {b})"),
+                &mut out,
+            );
+            twice(
+                &d.asil_decomps,
+                |a| format!("@asil_decompose(goal: {})", a.goal),
+                &mut out,
+            );
+        }
+        PkgItem::Req(d) => {
+            twice(&d.requires, |r| format!("require {r}"), &mut out);
+            twice(&d.logic_lines, |l| format!("logic {l}"), &mut out);
+        }
+        PkgItem::State(d) => {
+            twice(
+                &d.transitions,
+                |t| format!("from {} -> {}", t.from, t.to),
+                &mut out,
+            );
+        }
+        PkgItem::Action(d) => {
+            // `h.power = 1.0` can stand again after something else.
+            for pair in d.lines.windows(2) {
+                if let [ActionLine::Assign { target, value }, again] = pair {
+                    let is_again = pair[0] == *again;
+                    out.extend(is_again.then(|| format!("{target} = {value}")));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn twice<T: PartialEq>(all: &[T], say: impl Fn(&T) -> String, out: &mut Vec<String>) {
+    let is_again = |(i, one): &(usize, &T)| all[..*i].contains(one);
+    let again = all.iter().enumerate().filter(is_again);
+    out.extend(again.map(|(_, one)| say(one)));
 }
 
 fn check_members(

@@ -68,15 +68,6 @@ impl WasmRunner {
             .map_err(|e| format!("trap in `{name}`: {e}"))
     }
 
-    pub fn call_i32_void(&mut self, name: &str, arg: i32) -> Result<(), String> {
-        let f = self
-            .instance
-            .get_typed_func::<i32, ()>(&self.store, name)
-            .map_err(|e| format!("missing/mismatched export `{name}`: {e}"))?;
-        f.call(&mut self.store, arg)
-            .map_err(|e| format!("trap in `{name}`: {e}"))
-    }
-
     pub fn call_f64_void(&mut self, name: &str, arg: f64) -> Result<(), String> {
         let f = self
             .instance
