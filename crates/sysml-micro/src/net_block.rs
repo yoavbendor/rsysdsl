@@ -1,0 +1,122 @@
+//! A `net Name { ... }` beside the packages of a text. The packages are read here; the network is
+//! `sysml_net::net::text`.
+
+use sysml_ir::Severity;
+
+use crate::diag::MicroDiagnostic;
+
+/// The text without its network, and the network alone. In both, each line has the number that it
+/// has in `text`.
+///
+/// ```
+/// let (packages, net) = sysml_micro::split_net("pkg P {}\nnet N {\n  ecu a\n}");
+/// assert_eq!(packages, "pkg P {}\n\n\n");
+/// assert_eq!(net.unwrap(), "\nnet N {\n  ecu a\n}");
+/// ```
+pub fn split_net(text: &str) -> (String, Option<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut depth = 0;
+    let mut at = lines.iter().map(|line| {
+        let before = depth;
+        depth += braces(line);
+        (before, depth)
+    });
+    let is_net = |line: &str| line.split_whitespace().next() == Some("net");
+    let begin = at
+        .by_ref()
+        .zip(&lines)
+        .position(|((before, _), line)| before == 0 && is_net(line));
+    let Some(begin) = begin else {
+        return (text.to_string(), None);
+    };
+    // To the line of the last `}`; to the end when it is missing, which is then an error there.
+    let end = match braces(lines[begin]) {
+        0 => begin + 1,
+        _ => at
+            .position(|(_, after)| after <= 0)
+            .map_or(lines.len(), |n| begin + n + 2),
+    };
+    let only = |keep: &dyn Fn(usize) -> bool| {
+        let line = |(i, line): (usize, &&str)| if keep(i) { *line } else { "" }.to_string();
+        lines
+            .iter()
+            .enumerate()
+            .map(line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let packages = only(&|i| i < begin || i >= end);
+    let net = only(&|i| i >= begin && i < end);
+    (packages, Some(net.trim_end().to_string()))
+}
+
+/// An error of the network, with the line that it begins with.
+pub fn net_error(error: &str) -> MicroDiagnostic {
+    let numbered = error.strip_prefix("line ").and_then(|e| e.split_once(": "));
+    let line = numbered.and_then(|(n, _)| n.parse().ok());
+    let problem = match (line, numbered) {
+        (Some(_), Some((_, problem))) => problem,
+        _ => error,
+    };
+    MicroDiagnostic {
+        line,
+        ..net_finding("syntax", Severity::Error, problem, "")
+    }
+}
+
+/// What the check `check` found in the network `net`, the text of [`split_net`].
+pub fn net_finding(check: &str, severity: Severity, problem: &str, net: &str) -> MicroDiagnostic {
+    MicroDiagnostic {
+        severity,
+        line: net.lines().position(|l| !l.is_empty()).map(|i| i + 1),
+        ..MicroDiagnostic::error(
+            format!("net_{check}"),
+            "net",
+            problem,
+            "change the `net Name { ... }`; see \"A network\" in docs/MSYSML.md",
+        )
+    }
+}
+
+/// How many more `{` than `}` the line has, outside of quotes and its comment.
+fn braces(line: &str) -> i32 {
+    let mut quoted = false;
+    let mut depth = 0;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '/' if line[i..].starts_with("//") => break,
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_net;
+
+    #[test]
+    fn a_network_between_two_packages_is_cut_out_with_its_braces() {
+        let text = "pkg A { // {\n  part P { attr net = 1.0 [1] }\n}\nnet N { // }\n  ecu a [e] {\n    allow \"x:}\"\n  }\n}\npkg B {}";
+        let (packages, net) = split_net(text);
+        let of = |s: &str| -> Vec<usize> {
+            let full = |(i, l): (usize, &str)| (!l.is_empty()).then_some(i + 1);
+            s.lines().enumerate().filter_map(full).collect()
+        };
+        assert_eq!(of(&packages), [1, 2, 3, 9]);
+        assert_eq!(of(&net.unwrap()), [4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_text_without_one_stays_as_it_is_and_one_without_an_end_goes_to_the_end() {
+        let text = "pkg A {\n  net x\n}\n";
+        assert_eq!(split_net(text), (text.to_string(), None));
+        let (packages, net) = split_net("net N {\n  ecu a\npkg A {}");
+        assert_eq!(packages, "\n\n");
+        assert_eq!(net.unwrap(), "net N {\n  ecu a\npkg A {}");
+    }
+}

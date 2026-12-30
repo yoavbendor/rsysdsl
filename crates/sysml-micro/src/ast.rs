@@ -432,8 +432,16 @@ pub(crate) struct ActionDecl {
     pub name: String,
     pub subject_param: Option<ActionParam>,
     pub doc: Option<String>,
-    pub steps: Vec<String>,
-    pub assigns: Vec<(String, String)>,
+    /// In the order of the text.
+    pub lines: Vec<ActionLine>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ActionLine {
+    /// `step warmUp`: something that is done here, without saying how.
+    Step { name: String, doc: Option<String> },
+    /// `h.power = 5.0`
+    Assign { target: String, value: String },
 }
 
 #[derive(Debug, Clone)]

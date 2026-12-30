@@ -8,6 +8,7 @@ For people and coding agents that write models. You need the program `rsysdsl` a
 | `rsysdsl check m.msysml` | reads and checks the model, in well under a second: do it after every step |
 | `rsysdsl run m.msysml --steps 600 --dt 0.1` | compiles the model to WebAssembly and runs it here: values, modes and requirements |
 | `rsysdsl run m.msysml --steps 0 --emit-wasm m.wasm` | writes the compiled WebAssembly binary |
+| `rsysdsl net-sim m.msysml` | simulates the network of the model (see "A network"): lost and late frames, clocks, requirements |
 | `rsysdsl view m.msysml -o m.html` | diagrams; `paint` instead of `view`: parts that move, with the model running in the page |
 
 `check` prints JSON. Each of the `diagnostics` has the `line`, the `problem` and a `fix`. The model is finished when it
@@ -114,7 +115,8 @@ pkg Cooler {
 | a requirement met by a value of a part inside | inside the part: `satisfy R id: "R-1" by fan (bind actual = fan.speed)` |
 | a formula | `calc heat(p: W, t: s) -> J { p * t }`, with `let x = ...;` before the result |
 | functions | `sqrt abs min max floor round sin cos tan pow`, and `if a > b then a else b` |
-| an action | `action Heat(h: &mut Heater) { h.power = 5.0; h.count = h.count + 1.0 }`: only assignments |
+| an action | `action Heat(h: &mut Heater) { h.power = 5.0; h.count = h.count + 1.0 }`: assignments, and steps |
+| a thing that is done, without saying how | `step warmUp` in an action. Steps and assignments happen in the order in which they are written; each step has its own name. A `run` computes the assignments and lists the steps in `not_simulated` |
 | a package that uses another | `pkg B { import A::* }` |
 
 **States.** `state S on Part { ... }` with `initial`, `mode M entry: A exit: B do: C` (each optional, each an action), and
@@ -133,6 +135,65 @@ its own part only: what another part has to know goes there as an event, or both
 
 **Laws.** `calc f(...) -> K/s (rate_of: Part::temp)` is how `temp` changes. The parameters are values of the same part,
 by name, and the result is per second. A value has one law: add up all that changes it.
+
+## A network
+
+An Ethernet network stands beside the packages, one in a file, or alone in a `.net` file. `check` reads it too, `emit`
+writes it as SysML, and `net-sim` runs it; add `--strict` for exit code 1 when a requirement fails. What is not in these
+tables is an error with its line.
+
+```
+net Lab {
+  duration 2 s
+  gptp grandmaster host
+  sensor cam [eth: 1 Gbps vlan 100] { drift_ppm 8 }
+  ecu host [eth: 1 Gbps vlan 100]
+  switch sw [a b: 1 Gbps vlan 100] { kind time_aware; management 2000 }
+  link cable1 cam.eth <-> sw.a delay 20 ns
+  link cable2 sw.b <-> host.eth
+  stream video cam.eth -> host.eth vlan 100 pcp 5 { bytes 40000; period 33 ms; deadline 10 ms }
+  req R_SYNC: sync_accuracy max_offset 1 us settle 1 s
+  req R_VIDEO: stream_deadline video max_loss 0.0
+}
+```
+
+A statement ends with its line or with `;`. A time has a unit (`s ms us ns`), a rate too (`Gbps Mbps Kbps`), a size is in
+bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
+
+| Statement | Meaning |
+| --- | --- |
+| `duration`, `warmup` | how long it runs (1 s if not given), and how long nothing is counted |
+| `seed 42`, `trace off\|summary\|events\|full` | the same seed gives the same run; how much `--out` records |
+| `gptp grandmaster N sync_interval 125 ms kp 0.7 ki 0.3` | the clock that all follow; the interval is 1 s, 500 ms, 250 ms, 125 ms, ...; `kp` and `ki` are for the control loop of every clock |
+| `sync_domain backup domain 1 gm N log_sync -3` | one more time, with its own grandmaster; the interval is 2 to the power of `log_sync` seconds |
+| `sensor ecu mcu actuator station switch` | a node with its ports: `[p1 p2: 1 Gbps vlan 100 vlan 200]`. The first `vlan` is that of frames without a tag |
+| `link name a.p <-> b.q delay 20 ns` | a cable |
+| `stream name a.p -> b.q vlan 100 pcp 5 { ... }` | data that is sent again and again; `pcp` from 0 to 7, 7 goes first |
+| `mipi name from cam to ecu.csi0 fps 30 bytes 2073600 transfer 12 ms fifo 4` | a camera that is wired to the ECU: one frame takes `transfer`, and `fifo` frames have room |
+| `pipeline name on ecu in video emit a, b proc 3 ms inflight 4` | work on each frame of a stream or `mipi`, which then sends the streams `a` and `b` |
+| `service name id 101 provider N subs a, b offer_at 10 ms` | a SOME/IP service; its events are the streams from `N` to `a` and `b` |
+| `req ID: sync_accuracy max_offset 1 us settle 1 s domain backup` | no clock is further off after `settle`; without `domain`, for the clock of `gptp` |
+| `req ID: stream_deadline video max_loss 0.01` | at most this share of the frames is lost or late |
+
+| In the `{ }` of a node | Meaning |
+| --- | --- |
+| `drift_ppm 8`, `start_offset 4 us` | what its clock really does; if not given, the seed decides |
+| `port eth vlan 100 mac "02:00:00:00:00:01" ip "10.0.0.1"` | more about one port |
+| `queue_capacity 65536` | bytes that each queue holds |
+| `shaper 400 Mbps` | not a switch: the most that it sends |
+| `allow "ip_clash: why"` | a finding of the network check that is meant so |
+| `kind time_aware\|transparent` | switch: has its own clock in step, or only corrects the messages |
+| `forwarding store_and_forward\|cut_through`, `loop_protection none\|stp\|rstp\|mstp\|erps`, `shared_buffer 262144` | switch |
+| `management 2000` | switch: its small processor, which handles the clock messages, takes 2000 of them per second, and is slower to sync when it has more to do. Without a number: the times of the library |
+| `rule name [a] vlan 100 pcp 5 -> drop` | switch: what happens to such frames from port `a`: `drop`, `redirect b` or `requeue 3`. What is left out matches all; the first rule that matches decides |
+
+| In the `{ }` of a stream | Meaning |
+| --- | --- |
+| `bytes 40000`, `period 33 ms`, `phase 2 ms` | size and time of each frame (1400 bytes and 10 ms if not given), and when the first is sent |
+| `deadline 10 ms` | a later frame counts as late |
+| `pattern paced\|single_burst\|per_line_burst`, `active_fraction 0.8`, `lines 32` | how a frame is spread over its period |
+| `udp_payload 1400`, `ip v4\|v6` | how it is cut into packets |
+| `group "video"`, `broadcast` | sent once to all with the same group, or to all |
 
 ## Try it
 

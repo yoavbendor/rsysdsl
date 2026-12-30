@@ -735,3 +735,74 @@ pkg TbdPkg {
         "got: {bad_ev2_msg} (bad_ev was: {bad_ev_msg})"
     );
 }
+
+const WITH_A_NETWORK: &str = "pkg Lab { part Host { attr mass = 1.0 [kg] } }
+net LabNet {
+  duration 0.3 s
+  gptp grandmaster host
+  sensor cam [eth: 1 Gbps vlan 100]
+  ecu host [eth: 1 Gbps vlan 100]
+  switch sw [a b: 1 Gbps vlan 100] {
+    forwarding store_and_forward
+  }
+  link l1 cam.eth <-> sw.a
+  link l2 sw.b <-> host.eth
+  stream video cam.eth -> host.eth vlan 100 { bytes 40000; period 33 ms; deadline 10 ms }
+  req R_VID: stream_deadline video max_loss 0.0
+}
+";
+
+/// One file has the parts and their network: each command takes it, and none leaves the network
+/// out without a word.
+#[test]
+fn a_network_beside_the_packages_is_checked_written_and_simulated() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lab.msysml");
+    let run = |text: &str, args: &[&str]| {
+        std::fs::write(&file, text).unwrap();
+        let mut command = Command::new(bin_path());
+        let out = command.args(args).arg(&file).output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let (ok, checked, _) = run(WITH_A_NETWORK, &["check"]);
+    assert!(ok, "{checked}");
+    let (ok, sysml, _) = run(WITH_A_NETWORK, &["emit"]);
+    assert!(ok && sysml.contains("package Lab {") && sysml.contains("package LabNetModel"));
+    let (ok, met, _) = run(WITH_A_NETWORK, &["net-sim", "--strict"]);
+    assert!(ok && met.contains("R_VID"), "{met}");
+
+    let dropping = WITH_A_NETWORK.replace("forwarding store_and_forward", "rule all -> drop");
+    let (ok, failed, _) = run(&dropping, &["net-sim", "--strict"]);
+    assert!(!ok && failed.contains("R_VID"), "{failed}");
+
+    let typo = WITH_A_NETWORK.replace("store_and_forward", "cut_trough");
+    let (ok, checked, _) = run(&typo, &["check"]);
+    let report: serde_json::Value = serde_json::from_str(&checked).unwrap();
+    assert!(!ok);
+    assert_eq!(report["diagnostics"][0]["line"], 8, "{checked}");
+    assert!(checked.contains("cut_trough"));
+    let (ok, _, error) = run(&typo, &["net-sim"]);
+    assert!(!ok && error.contains("line 8: "), "{error}");
+}
+
+#[test]
+fn a_network_alone_is_a_model_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("net.msysml");
+    let (_, net) = WITH_A_NETWORK.split_once('\n').unwrap();
+    std::fs::write(&file, net).unwrap();
+    let out = Command::new(bin_path())
+        .arg("check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

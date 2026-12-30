@@ -362,6 +362,12 @@ impl LiveSim {
         Ok(summary)
     }
 
+    /// Each requirement as the run has met it until now: `Unknown` while nothing was measured.
+    /// At the end these are the verdicts of [`Self::finish`].
+    pub fn verdicts(&self) -> Vec<super::RequirementVerdict> {
+        self.sim.verdicts()
+    }
+
     /// Stop a continuing run at its current simulation time.
     pub fn stop(&mut self) -> Result<RunSummary, String> {
         let now = self.now_s();

@@ -176,12 +176,72 @@ pub(crate) fn load_msysml_session(
             }
         };
         let audit_here = audit_stdlib && idx + 1 == files.len();
-        last_report = session.apply_patch(&content, audit_here);
+        last_report = apply_msysml(&mut session, &content, audit_here);
         if !last_report.ok {
             return Err(last_report);
         }
     }
     Ok((session, last_report))
+}
+
+/// Add the packages of a `.msysml` text to the session, and check them and its `net Name { ... }`.
+pub(crate) fn apply_msysml(
+    session: &mut sysml_micro::MicroSession,
+    text: &str,
+    audit_stdlib: bool,
+) -> sysml_micro::MicroReport {
+    let (packages, net) = sysml_micro::split_net(text);
+    let mut report = session.apply_patch(&packages, audit_stdlib);
+    for d in net.iter().flat_map(|net| network_findings(net)) {
+        match d.severity {
+            sysml_ir::Severity::Error => report.error_count += 1,
+            _ => report.warning_count += 1,
+        }
+        report.ok &= d.severity != sysml_ir::Severity::Error;
+        report.diagnostics.push(d);
+    }
+    report
+}
+
+#[cfg(feature = "net")]
+fn network_findings(net: &str) -> Vec<sysml_micro::MicroDiagnostic> {
+    match sysml_net::net::text::check(net) {
+        Err(e) => vec![sysml_micro::net_error(&e)],
+        Ok((_, findings)) => findings
+            .iter()
+            .map(|f| sysml_micro::net_finding(&f.check, f.severity, &f.message, net))
+            .collect(),
+    }
+}
+
+#[cfg(not(feature = "net"))]
+fn network_findings(_: &str) -> Vec<sysml_micro::MicroDiagnostic> {
+    vec![sysml_micro::net_error(NO_NETWORKS)]
+}
+
+#[cfg(not(feature = "net"))]
+const NO_NETWORKS: &str = "this `rsysdsl` was built without networks (feature `net`)";
+
+/// The networks of `.msysml` files as SysML.
+fn network_units(files: &[PathBuf]) -> Result<Units, String> {
+    let mut units = Units::new();
+    for (name, text) in read_units(files)? {
+        if let (_, Some(net)) = sysml_micro::split_net(&text) {
+            let sysml = network_sysml(&net).map_err(|e| format!("'{name}': {e}"))?;
+            units.push((format!("{name}#net"), sysml));
+        }
+    }
+    Ok(units)
+}
+
+#[cfg(feature = "net")]
+fn network_sysml(net: &str) -> Result<String, String> {
+    crate::net::network_sysml(net)
+}
+
+#[cfg(not(feature = "net"))]
+fn network_sysml(_: &str) -> Result<String, String> {
+    Err(NO_NETWORKS.into())
 }
 
 fn read_msysml_units(files: &[PathBuf]) -> Result<Units, String> {
@@ -199,6 +259,7 @@ fn read_msysml_units(files: &[PathBuf]) -> Result<Units, String> {
     }
     let label = msysml[0].display().to_string();
     units.push((label, sysml_emit::emit_model(&Model::new(user_pkgs))));
+    units.extend(network_units(&msysml)?);
     if !tool_pkgs.is_empty() {
         units.push((
             SYSML_STD_UNIT.to_string(),

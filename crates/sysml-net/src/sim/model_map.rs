@@ -49,7 +49,11 @@ impl ModelMap {
         let streams = model
             .streams
             .iter()
-            .map(|s| sim.spec.streams.iter().position(|x| x.name == s.name))
+            .map(|s| {
+                // Not the place in the spec: a stream without a route is not simulated.
+                let is = |x: &StreamRt| sim.spec.streams[x.spec_ix].name == s.name;
+                sim.streams.iter().position(is)
+            })
             .collect();
         let laws = model
             .nodes
