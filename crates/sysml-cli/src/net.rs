@@ -166,6 +166,23 @@ pub enum CliFeedPtp {
     Ignore,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum CliCaptureTimebase {
+    Elapsed,
+    Port,
+    Host,
+}
+
+impl From<CliCaptureTimebase> for sysml_net::capture::CaptureTimebase {
+    fn from(value: CliCaptureTimebase) -> Self {
+        match value {
+            CliCaptureTimebase::Elapsed => Self::Elapsed,
+            CliCaptureTimebase::Port => Self::Port,
+            CliCaptureTimebase::Host => Self::Host,
+        }
+    }
+}
+
 #[derive(Args)]
 pub struct NetSimArgs {
     /// Model `.sysml` files. `SysmlStdNet` is added automatically when no file defines it.
@@ -201,6 +218,9 @@ pub struct NetSimArgs {
     /// (`--capture '*.sw1.*'`); repeatable; default every port.
     #[arg(long, value_name = "GLOB", requires = "pcapng")]
     capture: Vec<String>,
+    /// PCAPNG timestamp clock: simulation elapsed time, port TAI, or native host UTC.
+    #[arg(long, value_enum, default_value = "elapsed", requires = "pcapng")]
+    capture_timebase: CliCaptureTimebase,
     /// Stream external Ethernet/gPTP packets from a PCAPNG file, FIFO, or `-` (stdin).
     #[arg(long, value_name = "FILE|-")]
     feed: Option<PathBuf>,
@@ -555,7 +575,10 @@ fn net_sim(a: &NetSimArgs, pretty: bool) -> Result<bool, String> {
     if stream.is_some() {
         bound_heap_growth();
     }
-    let capture = a.pcapng.as_deref().map(|p| capture_to(p, &a.capture));
+    let capture = a
+        .pcapng
+        .as_deref()
+        .map(|p| capture_to(p, &a.capture, a.capture_timebase.into()));
     let capture = capture.transpose()?;
     let shown = spec.warnings.clone();
     let (summary, mut obs, captured) = match interactive_options(a)? {
@@ -654,10 +677,14 @@ fn table_format(a: &NetSimArgs) -> Result<Option<RunFormat>, String> {
     }
 }
 
-fn capture_to(file: &Path, ports: &[String]) -> Result<sysml_net::sim::CaptureRequest, String> {
+fn capture_to(
+    file: &Path,
+    ports: &[String],
+    timebase: sysml_net::capture::CaptureTimebase,
+) -> Result<sysml_net::sim::CaptureRequest, String> {
     let writer = fs::File::create(file)
         .map(std::io::BufWriter::new)
-        .and_then(sysml_net::capture::PcapNgWriter::new);
+        .and_then(|w| sysml_net::capture::PcapNgWriter::with_timebase(w, timebase));
     let writer = writer.map_err(|e| format!("failed to create '{}': {e}", file.display()))?;
     Ok(sysml_net::sim::CaptureRequest {
         ports: ports.to_vec(),

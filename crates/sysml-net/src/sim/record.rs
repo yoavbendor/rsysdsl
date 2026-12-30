@@ -20,6 +20,7 @@ pub(super) struct PendingRecord {
     pub(super) t: u64,
     pub(super) seq: u64,
     pub(super) rec: CaptureRecord,
+    pub(super) times: crate::capture::CaptureTimes,
 }
 
 impl PartialEq for PendingRecord {
@@ -50,7 +51,7 @@ impl CaptureRt {
                 break;
             }
             let std::cmp::Reverse(p) = self.pending.pop().unwrap();
-            match self.sink.record(&p.rec) {
+            match self.sink.record_with_times(&p.rec, p.times) {
                 Ok(()) => self.records += 1,
                 Err(e) => self.error = Some(e),
             }
@@ -194,10 +195,40 @@ impl NetSim {
             packet: PacketBytes::new(bytes, len, PacketProvenance::Synthetic)
                 .expect("stored length equals frame length"),
         };
+        let port_rt = &self.ports[port];
+        let node = &self.nodes[port_rt.node];
+        let uses_port_clock =
+            |&(_, g): &(usize, &domains::NodeDomain)| g.member && g.clk == port_rt.clock;
+        let port_tai = node
+            .domains
+            .iter()
+            .enumerate()
+            .filter(uses_port_clock)
+            .min_by_key(|(d, _)| *d != node.app_domain)
+            .and_then(|(d, g)| {
+                let spec = self.spec.domain(d);
+                let ns = spec.ptp_epoch_s as i128 * 1_000_000_000 + g.clock.read(t).round() as i128;
+                Some((spec.profile.domain_number, u64::try_from(ns).ok()?))
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        let host_utc_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_nanos()).ok());
+        #[cfg(target_arch = "wasm32")]
+        let host_utc_ns = None;
+        let times = crate::capture::CaptureTimes {
+            port_tai,
+            host_utc_ns,
+        };
         let c = self.capture.as_mut().unwrap();
         c.seq += 1;
-        c.pending
-            .push(std::cmp::Reverse(PendingRecord { t, seq: c.seq, rec }));
+        c.pending.push(std::cmp::Reverse(PendingRecord {
+            t,
+            seq: c.seq,
+            rec,
+            times,
+        }));
         // Records made from now on are stamped no earlier than now - horizon.
         let before = now.saturating_sub(c.horizon_ns);
         c.release(before);
