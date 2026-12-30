@@ -4,7 +4,9 @@
 `cargo test` runs one test program after another, and most of ours keep one processor busy. This builds them as cargo
 does, runs as many at a time as there are processors (or JOBS), and then the examples in the documentation with cargo
 itself. Each program runs in the folder and with the variables that cargo gives it. A program that fails is shown in
-full at the end. The times are kept in target/test-times.json, so that the longest begin first the next time.
+full at the end. The tests that check a model against the SysML library read it from a cache (~/.cache/sysmlv2),
+which costs half a second; making it costs twelve. One program makes it before the others start, or each of them would.
+The times are kept in target/test-times.json, so that the longest begin first the next time.
 """
 import json
 import os
@@ -17,6 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CARGO = os.environ.get("CARGO", "cargo")
+# A quick program that needs the SysML library.
+FILLS_THE_LIBRARY_CACHE = "crates/sysml-micro/tests/audited_behavior.rs"
 
 
 def build(arguments: list) -> list:
@@ -49,6 +53,9 @@ def surroundings(package: dict, target: Path, tools: tuple) -> dict:
     return {
         **os.environ,
         "CARGO": str(tools[0] / "bin/cargo"),
+        # A package may bring a `rust-toolchain.toml` (`quote` does). Without this, a test that compiles such a
+        # package lets rustup download what the file names, and two that do so at once disturb each other.
+        "RUSTUP_TOOLCHAIN": tools[0].name,
         "CARGO_MANIFEST_DIR": str(Path(package["manifest_path"]).parent),
         "CARGO_PKG_NAME": package["name"],
         "CARGO_PKG_VERSION": package["version"],
@@ -72,17 +79,18 @@ def run(program: dict, package: dict, target: Path, tools: tuple) -> dict:
             "code": done.returncode}
 
 
-def main() -> int:
-    arguments = sys.argv[1:] or ["--workspace"]
-    os.chdir(ROOT)
-    programs = build(arguments)
-    (known, target), tools = packages(), compiler()
+def run_all(programs: list, known: dict, target: Path, tools: tuple) -> tuple:
+    """Runs the programs, the longest first, and gives their results and whether all are good."""
     kept = target / "test-times.json"
     times = json.loads(kept.read_text()) if kept.exists() else {}
     programs.sort(key=lambda p: -times.get(p["target"]["src_path"], 1e9))
     start = time.monotonic()
+    one = lambda program: run(program, known[program["package_id"]], target, tools)
+    fills = [p for p in programs if p["target"]["src_path"] == str(ROOT / FILLS_THE_LIBRARY_CACHE)]
+    programs = fills + [p for p in programs if p not in fills]
+    results = [one(p) for p in fills]
     with ThreadPoolExecutor(int(os.environ.get("JOBS") or os.cpu_count() or 1)) as pool:
-        results = list(pool.map(lambda p: run(p, known[p["package_id"]], target, tools), programs))
+        results += pool.map(one, programs[len(fills):])
     times.update({p["target"]["src_path"]: round(r["seconds"], 2) for p, r in zip(programs, results)})
     kept.write_text(json.dumps(times, indent=0))
     failed = [r for r in results if not r["good"]]
@@ -90,8 +98,17 @@ def main() -> int:
         print(f"\n===== {result['name']} (exit {result['code']})\n{result['text']}")
     print(f"\n{len(results)} programs, {sum(r['passed'] for r in results)} tests passed, {len(failed)} programs failed: "
           f"{sum(r['seconds'] for r in results):.0f} s of work in {time.monotonic() - start:.0f} s", flush=True)
+    return results, not failed
+
+
+def main() -> int:
+    arguments = sys.argv[1:] or ["--workspace"]
+    os.chdir(ROOT)
+    programs = build(arguments)
+    known, target = packages()
+    _, is_good = run_all(programs, known, target, compiler())
     documentation = subprocess.run([CARGO, "test", *arguments, "--doc"]).returncode
-    return 1 if failed else documentation
+    return documentation if is_good else 1
 
 
 if __name__ == "__main__":
