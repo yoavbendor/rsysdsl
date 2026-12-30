@@ -209,9 +209,9 @@ fn a_new_model_runs_with_the_commands_that_new_names() {
     assert!((temp - expected).abs() < 1e-4, "{temp}, not {expected}");
 
     rsysdsl(paint);
-    let files = fs::read_dir(dir.path()).unwrap().flatten();
+    let mut files = fs::read_dir(dir.path()).unwrap().flatten();
     let is_page = |f: fs::DirEntry| f.path().extension().is_some_and(|e| e == "html");
-    assert!(files.map(is_page).any(|is| is), "no page");
+    assert!(files.any(is_page), "no page");
 }
 
 /// A step that only has a name does nothing in a run, and what comes after it still happens.
