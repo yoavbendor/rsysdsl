@@ -148,13 +148,30 @@ fn collect_write_page_and_write_index_generate_valid_html() {
 
     let collected = live::collect(scenarios.clone(), &model);
     assert_eq!(collected.len(), 2);
-    assert_eq!(collected[0].diagram.blocks.len(), 2);
-    assert_eq!(collected[0].diagram.flows.len(), 1);
-    assert!(
-        collected[1].run.trace.time_s.len() <= 20_001,
-        "expected decimated trace, got {}",
-        collected[1].run.trace.time_s.len()
-    );
+    // What flows starts on the left; the arrow carries the first value of the block it starts at.
+    let diagram = serde_json::to_value(&collected[0].diagram).unwrap();
+    let block = |name: &str, x: f64| {
+        let signals = [format!("{name}.temp")];
+        serde_json::json!({ "id": name, "label": name, "x": x, "y": 70.0, "signals": signals })
+    };
+    let expected = serde_json::json!({
+        "width": 370.0,
+        "height": 260.0,
+        "blocks": [block("dst", 280.0), block("src", 90.0)],
+        "flows": [{ "from": "src", "to": "dst", "signal": "src.temp", "label": "thermal" }],
+    });
+    assert_eq!(diagram, expected);
+
+    // A short run is whole. Of a long one every second sample is left, and the last, for each signal.
+    assert_eq!(collected[0].run.trace.time_s.len(), 50);
+    let (long, whole) = (&collected[1].run.trace, long_fault_run().run.trace);
+    let kept: Vec<usize> = (0..20_050).step_by(2).chain([20_049]).collect();
+    let of = |all: &[f64]| kept.iter().map(|&i| all[i]).collect::<Vec<_>>();
+    assert_eq!(long.time_s, of(&whole.time_s));
+    for (signal, all) in long.signals.iter().zip(&whole.signals) {
+        assert_eq!(signal.values, of(&all.values), "{}", signal.name);
+    }
+    assert_eq!(long.events.len(), 1);
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

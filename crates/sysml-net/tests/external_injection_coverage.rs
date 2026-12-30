@@ -39,54 +39,55 @@ fn two_switch_net(tcam_only: bool) -> Network {
     net
 }
 
+/// Each refusal says what is wrong; one refused for another reason would hide the check meant.
+#[track_caller]
+fn refused<T: std::fmt::Debug>(got: Result<T, String>, reason: &str) {
+    let found = got.expect_err("accepted");
+    assert!(found.contains(reason), "`{found}`, expected: {reason}");
+}
+
 #[test]
 fn external_validation_and_mode_toggles() {
     let spec = two_switch_net(false).to_spec().unwrap();
     let mut sim = NetSim::new(spec).unwrap();
 
-    // Short packet rejected
     let tiny = Arc::new(Packet::whole(vec![0u8; 10]));
-    assert!(sim.inject_external(0, "cam", "eth", tiny, 0).is_err());
-
-    // Unknown node / port rejected
+    refused(sim.inject_external(0, "cam", "eth", tiny, 0), "length 10 B");
     let ok_pkt = Arc::new(Packet::whole(eth_frame([0x02; 6], [0x04; 6], 0x0800, 46)));
-    assert!(sim
-        .inject_external(0, "ghost", "eth", ok_pkt.clone(), 0)
-        .is_err());
-    assert!(sim.inject_external(0, "cam", "nope", ok_pkt, 0).is_err());
+    let ghost = sim.inject_external(0, "ghost", "eth", ok_pkt.clone(), 0);
+    refused(ghost, "unknown node `ghost`");
+    let no_port = sim.inject_external(0, "cam", "nope", ok_pkt, 0);
+    refused(no_port, "node `cam` has no port `nope`");
 
-    // Port external mode get/set
-    assert_eq!(
-        sim.port_external_mode("cam", "eth").unwrap(),
-        (false, false)
-    );
-    sim.set_port_external_mode("cam", "eth", true, true)
-        .unwrap();
-    assert_eq!(sim.port_external_mode("cam", "eth").unwrap(), (true, true));
-    assert!(sim
-        .set_port_external_mode("cam", "nope", true, false)
-        .is_err());
+    let mode = |sim: &NetSim| sim.port_external_mode("cam", "eth").unwrap();
+    assert_eq!(mode(&sim), (false, false));
+    for (replace_tx, ptp_channel) in [(true, false), (false, true), (true, true)] {
+        sim.set_port_external_mode("cam", "eth", replace_tx, ptp_channel)
+            .unwrap();
+        assert_eq!(mode(&sim), (replace_tx, ptp_channel));
+    }
+    let no_port = sim.set_port_external_mode("cam", "nope", true, false);
+    refused(no_port, "has no port `nope`");
 
-    // gPTP injection error paths
-    let bad_ethertype = eth_frame([0x01, 0x80, 0xc2, 0, 0, 0x0e], [0x02; 6], 0x0800, 46);
-    assert!(sim
-        .inject_external_ptp(0, "cam", "eth", bad_ethertype)
-        .is_err());
-
-    let short_ptp = eth_frame([0x01, 0x80, 0xc2, 0, 0, 0x0e], [0x02; 6], 0x88f7, 10);
-    assert!(sim.inject_external_ptp(0, "cam", "eth", short_ptp).is_err());
-
-    let mut wrong_dom = eth_frame([0x01, 0x80, 0xc2, 0, 0, 0x0e], [0x02; 6], 0x88f7, 44);
+    let to_ptp = [0x01, 0x80, 0xc2, 0, 0, 0x0e];
+    let not_ptp = eth_frame(to_ptp, [0x02; 6], 0x0800, 46);
+    let not_ptp = sim.inject_external_ptp(0, "cam", "eth", not_ptp);
+    refused(not_ptp, "not EtherType 0x88f7");
+    let short = eth_frame(to_ptp, [0x02; 6], 0x88f7, 10);
+    let short = sim.inject_external_ptp(0, "cam", "eth", short);
+    refused(short, "too short (10 bytes)");
+    let mut wrong_dom = eth_frame(to_ptp, [0x02; 6], 0x88f7, 44);
     wrong_dom[14] = 0x10; // Sync (not pdelay)
-    wrong_dom[18] = 99; // unknown domainNumber
-    assert!(sim.inject_external_ptp(0, "cam", "eth", wrong_dom).is_err());
+    wrong_dom[18] = 99;
+    let wrong_dom = sim.inject_external_ptp(0, "cam", "eth", wrong_dom);
+    refused(wrong_dom, "no gPTP domain matches domainNumber 99");
 
-    // Unlinked port rejected for gPTP injection
     let mut unlinked = two_switch_net(false);
     unlinked.add_node("spare", EcuPart::default());
     let mut sim_u = NetSim::new(unlinked.to_spec().unwrap()).unwrap();
-    let sync = eth_frame([0x01, 0x80, 0xc2, 0, 0, 0x0e], [0x02; 6], 0x88f7, 44);
-    assert!(sim_u.inject_external_ptp(0, "spare", "eth", sync).is_err());
+    let sync = eth_frame(to_ptp, [0x02; 6], 0x88f7, 44);
+    let no_link = sim_u.inject_external_ptp(0, "spare", "eth", sync);
+    refused(no_link, "port `spare.eth` is not linked");
 
     sim.set_external_ptp_tx_handler(Box::new(|_| {}));
     sim.clear_external_ptp_tx_handler();
@@ -123,21 +124,17 @@ fn external_without_l2_forwards_multicast_unicast_and_drops_on_tcam_only() {
         0x0800,
         64,
     )));
-    let _id_drop = sim
-        .inject_external(3_000, "cam", "eth", unknown_uni, 0)
+    sim.inject_external(3_000, "cam", "eth", unknown_uni, 0)
         .unwrap();
 
     let summary = sim.run();
 
-    let got = delivered.lock().unwrap();
-    assert!(
-        got.iter().any(|(n, id)| n == "ecu" && *id == id_uni),
-        "delivered={got:?} summary={summary:?}"
-    );
-    assert!(
-        got.iter().any(|(n, id)| n == "mon" && *id == id_mcast),
-        "delivered={got:?} summary={summary:?}"
-    );
+    // The one frame only where it is addressed to, the other once to everybody else, the third nowhere.
+    let mut got = delivered.lock().unwrap().clone();
+    got.sort();
+    let expected = [("ecu", id_uni), ("ecu", id_mcast), ("mon", id_mcast)];
+    let expected = expected.map(|(node, id)| (node.to_string(), id));
+    assert_eq!(got, expected, "{summary:?}");
 
     // tcam_only switch drops external frames without L2
     let tcam_spec = two_switch_net(true).to_spec().unwrap();

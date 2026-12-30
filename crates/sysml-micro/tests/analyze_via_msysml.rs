@@ -31,6 +31,9 @@ pkg BrakeSafety {
   part BackupPath @fmea(mode: "short circuit", effect: "degraded braking", s: 7, o: 2, d: 3, asil: "ASIL_B") {
     attr mass = 0.6 [kg] @role(mass)
   }
+  part Pedal @fmea(mode: "jammed", effect: "late braking", s: 8, o: 1, d: 6, asil: "ASIL_C") {
+    attr mass = 0.4 [kg] @role(mass)
+  }
   part BrakeSystem @asil_decompose(goal: SG_STOP, left: primary(ASIL_B), right: backup(ASIL_B)) @independent(primary, backup) {
     part primary : PrimaryPath
     part backup : BackupPath
@@ -113,42 +116,88 @@ pkg Drone {
 }
 "#;
 
-#[test]
-fn safety_report_builds_and_renders_from_msysml() {
-    let model = model_from(SAFETY_MODEL);
-    let report = build_safety_report("BrakeSafety", &model);
-    assert_eq!(report.model_name, "BrakeSafety");
-    assert_eq!(report.safety_goals.len(), 2);
-    assert_eq!(report.fmea_entries.len(), 2);
-    assert_eq!(report.total_decompositions, 1);
-    let md = render_safety_report_markdown(&report);
-    assert!(md.contains("BrakeSafety"));
-    assert!(md.contains("SG_STOP"));
-    assert!(md.contains("stuck open"));
-    assert!(md.contains("ASIL"));
+/// The rows of the tables, without their head and the line below it.
+fn rows(markdown: &str) -> Vec<&str> {
+    let lines = markdown.lines().collect::<Vec<_>>();
+    let is_row = |i: &usize| lines[*i].starts_with('|') && !lines[*i].starts_with("| ---");
+    let is_head = |i: &usize| lines.get(i + 1).is_some_and(|l| l.starts_with("| ---"));
+    let of_table = (0..lines.len()).filter(|i| is_row(i) && !is_head(i));
+    of_table.map(|i| lines[i]).collect()
 }
 
 #[test]
-fn refactor_elevate_classify_and_slice_from_msysml() {
+fn safety_report_names_goals_risks_and_what_fails_alone() {
+    let report = build_safety_report("BrakeSafety", &model_from(SAFETY_MODEL));
+    // The two channels fail only together; the pedal, which no other part backs, fails alone.
+    let (alone, together) = (
+        report.single_point_fault_count,
+        report.dual_channel_cut_set_count,
+    );
+    assert_eq!((alone, together, report.max_rpn), (1, 1, 108));
+    let found = render_safety_report_markdown(&report);
+    let expected = [
+        "| `SG-1` | `SG_STOP` | **ASIL_D** | `mechanical brake engaged` | 50 | BrakeSystem | PrimaryPath (ASIL_B) + BackupPath (ASIL_B) |",
+        "| `SG-2` | `R_UNVERIFIED` | **ASIL_B** | `alert driver` | unknown (TBD) | — | — |",
+        "| `PrimaryPath` | `stuck open` | `loss of braking` | 9 | 3 | 4 | **108** | ASIL_D |",
+        "| `Pedal` | `jammed` | `late braking` | 8 | 1 | 6 | **48** | ASIL_C |",
+        "| `BackupPath` | `short circuit` | `degraded braking` | 7 | 2 | 3 | **42** | ASIL_B |",
+        "| 2 | `dual_channel_decomposed` | `SG-1` | `PrimaryPath:stuck open ∧ BackupPath:short circuit` | Independent ASIL decomposition (PrimaryPath [ASIL_B] + BackupPath [ASIL_B]) inside BrakeSystem |",
+        "| 1 | `single_point_fault` | `late braking` | `Pedal:jammed` | Unmitigated single-point fault (RPN=48, S=8, O=1, D=6) |",
+    ];
+    assert_eq!(rows(&found), expected);
+}
+
+/// The names of the definitions in a model, or in a part of it.
+fn names(model: &sysml_ir::Model) -> Vec<&str> {
+    use sysml_ir::PackageMember::*;
+    let members = model.packages.iter().flat_map(|p| &p.members);
+    let mut names: Vec<_> = members
+        .filter_map(|m| match m {
+            PartDef(d) => Some(d.name.as_str()),
+            PortDef(d) => Some(d.name.as_str()),
+            InterfaceDef(d) => Some(d.name.as_str()),
+            RequirementDef(d) => Some(d.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn alike_parts_are_named_with_what_they_share_and_a_slice_holds_one_aspect() {
     let model = model_from(REFACTOR_MODEL);
     let elev = elevate_model(&model);
-    assert!(elev.parts_analyzed >= 3);
-    assert!(
-        elev.proposal_count >= 1,
-        "expected SensorA/B/C elevation proposal"
-    );
+    assert_eq!(elev.parts_analyzed, 6);
+    let [alike] = elev.proposals.as_slice() else {
+        panic!("one group of alike parts: {elev:#?}");
+    };
+    assert_eq!(alike.member_parts, ["SensorA", "SensorB", "SensorC"]);
+    assert_eq!(alike.shared_attributes, ["mass", "power", "voltage"]);
+    assert_eq!(alike.shared_ports, ["pwr:PwrPort", "sig:SigPort"]);
     let md = render_elevate_markdown(&elev);
-    assert!(md.contains("Extract"));
+    let title = "## 1. Extract `SensorABase` from `SensorA`, `SensorB`, `SensorC`";
+    assert!(md.contains(title), "{md}");
 
-    let cls = classify_model(&model);
-    assert!(cls.parts.contains_key("Supply"));
-    assert!(cls.requirements.contains_key("R_PWR"));
+    let powered = ["SensorA", "SensorB", "SensorC", "Sink", "Supply"];
+    let aspects = classify_model(&model).parts;
+    let of_power = |(name, of): (&String, &std::collections::BTreeSet<_>)| {
+        of.contains(&ModelAspect::Power).then(|| name.clone())
+    };
+    assert_eq!(
+        aspects.iter().filter_map(of_power).collect::<Vec<_>>(),
+        powered
+    );
 
-    let (power_slice, _unclassified) = slice_model_report(&model, ModelAspect::Power);
-    assert!(!power_slice.packages.is_empty());
-
-    let (mech_slice, _) = slice_model_report(&model, ModelAspect::Mechanics);
-    assert!(!mech_slice.packages.is_empty());
+    // With the assembly that holds the powered parts, and without the part that has no power.
+    let (power, no_aspect) = slice_model_report(&model, ModelAspect::Power);
+    let ports = ["PwrPort", "SigPort"];
+    let mut expected = [&ports[..], &["Rig"], &powered].concat();
+    expected.sort();
+    assert_eq!(names(&power), expected);
+    assert!(no_aspect.contains(&"Fleet::PlainUnclassified".to_string()));
+    let (mechanics, _) = slice_model_report(&model, ModelAspect::Mechanics);
+    assert_eq!(names(&mechanics), ports);
 }
 
 #[test]
@@ -181,26 +230,22 @@ fn design_space_sweeps_and_evaluates_msysml_ranges() {
     assert!(space.has_space());
     assert_eq!(space.point_count(), 9);
     let base = space.base_point();
-    let _base_id = space.point_id(&base);
-    let _base_choices = space.choices(&base);
     let points = space.grid_points();
     assert_eq!(points.len(), 9);
 
-    let mut feasible = 0usize;
-    let mut infeasible = 0usize;
-    for pt in &points {
+    // Battery 0.5, 1.0, 1.5 kg with a frame of 0.4, 0.6, 0.8 kg: at most 1.9 kg.
+    let of = |pt: &_| {
         let ev = space.evaluate(pt);
         let active: Vec<usize> = (0..ev.outcomes.len()).collect();
-        if ev.feasible(&active) {
-            feasible += 1;
-        } else {
-            infeasible += 1;
-        }
-    }
-    assert!(
-        feasible > 0 && infeasible > 0,
-        "expected mix of feasible/infeasible points"
-    );
+        let grams = (ev.totals.mass_kg.unwrap() * 1000.0).round() as u32;
+        (grams, ev.feasible(&active))
+    };
+    let mut found: Vec<_> = points.iter().map(of).collect();
+    found.sort();
+    let light = [900, 1100, 1300, 1400, 1600, 1800, 1900].map(|g| (g, true));
+    let heavy = [2100, 2300].map(|g| (g, false));
+    assert_eq!(found, [&light[..], &heavy[..]].concat());
+    assert_eq!(of(&base), (1500, true));
 
     let inst = space.instantiate(&points[0]);
     let ev_inst = space.evaluate_model(&inst);
