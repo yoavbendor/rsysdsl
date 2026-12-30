@@ -141,4 +141,24 @@ impl WasmRunner {
             .map_err(|e| format!("memory read_i32@{byte_off} failed: {e}"))?;
         Ok(i32::from_le_bytes(buf))
     }
+
+    pub fn read_bytes(&self, byte_off: u32, len: usize) -> Result<Vec<u8>, String> {
+        let mem = self
+            .instance
+            .get_memory(&self.store, "memory")
+            .ok_or_else(|| "missing `memory` export".to_string())?;
+        let mut buf = vec![0u8; len];
+        mem.read(&self.store, byte_off as usize, &mut buf)
+            .map_err(|e| format!("memory read_bytes@{byte_off}..+{len} failed: {e}"))?;
+        Ok(buf)
+    }
+
+    pub fn write_bytes(&mut self, byte_off: u32, data: &[u8]) -> Result<(), String> {
+        let mem = self
+            .instance
+            .get_memory(&self.store, "memory")
+            .ok_or_else(|| "missing `memory` export".to_string())?;
+        mem.write(&mut self.store, byte_off as usize, data)
+            .map_err(|e| format!("memory write_bytes@{byte_off}..+{} failed: {e}", data.len()))
+    }
 }
