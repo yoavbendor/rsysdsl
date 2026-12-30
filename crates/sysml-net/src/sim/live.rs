@@ -318,31 +318,6 @@ impl LiveSim {
         Ok(())
     }
 
-    /// [`Self::run_until`], also publishing the run state into the model every `sample_s` of
-    /// true time on the way and handing the simulation to `f` each time.
-    pub(crate) fn sample_until(
-        &mut self,
-        t_s: f64,
-        sample_s: f64,
-        mut f: impl FnMut(&Self),
-    ) -> Result<(), String> {
-        let target = s_to_ns(Seconds(t_s)).min(self.sim.time.end_ns);
-        let step = s_to_ns(Seconds(sample_s)).max(1);
-        while self.sim.time.now_ns < target {
-            let t = (self.sim.time.now_ns + step).min(target);
-            while self.next_law_ns <= t {
-                let law = self.next_law_ns;
-                self.sim.advance_to(law);
-                self.law_step(law)?;
-                self.next_law_ns += self.law_step_ns;
-            }
-            self.sim.advance_to(t);
-            self.publish_all();
-            f(self);
-        }
-        Ok(())
-    }
-
     /// Apply model changes, run to the end and summarize. The requirements' `evidence` is
     /// filled in from the verdicts.
     pub fn finish(&mut self) -> Result<RunSummary, String> {

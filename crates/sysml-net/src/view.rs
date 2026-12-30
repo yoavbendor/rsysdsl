@@ -703,6 +703,9 @@ pub struct LiveView {
     next: usize,
     last_busy_s: Vec<f64>,
     last_cpu_s: Vec<f64>,
+    samples: usize,
+    offset_min: Vec<f64>,
+    offset_max: Vec<f64>,
 }
 
 /// `(ingress or clock, egress or clock, on-wire domain number, frames, bytes)`.
@@ -766,7 +769,7 @@ impl LiveView {
             .iter()
             .map(|m| node_at(&spec.nodes[m.node].name))
             .collect();
-        let (np, nm) = (bundle.ports.len(), mcu_at.len());
+        let (np, nm, nc) = (bundle.ports.len(), mcu_at.len(), bundle.clocks.len());
         Self {
             bundle,
             port_at,
@@ -774,6 +777,9 @@ impl LiveView {
             next: 0,
             last_busy_s: vec![0.0; np],
             last_cpu_s: vec![0.0; nm],
+            samples: 0,
+            offset_min: vec![f64::INFINITY; nc],
+            offset_max: vec![f64::NEG_INFINITY; nc],
         }
     }
 
@@ -813,28 +819,67 @@ impl LiveView {
         Ok(rows)
     }
 
-    fn bucket(&mut self, live: &mut crate::sim::LiveSim) -> Result<BucketRow, String> {
-        let b = self.next;
+    fn bucket_bounds(&self) -> (f64, f64) {
         let dt = self.bundle.dt_s;
-        let start = b as f64 * dt;
-        let boundary = (b + 1) as f64 * dt;
+        let start = self.next as f64 * dt;
+        let boundary = (self.next + 1) as f64 * dt;
         let end = if self.bundle.rolling {
             boundary
         } else {
             boundary.min(self.bundle.duration_s.0)
         };
-        let clocks = &self.bundle.clocks;
-        let mut offsets = vec![(f64::INFINITY, f64::NEG_INFINITY); clocks.len()];
-        let sample = ((end - start) / Self::SAMPLES_PER_BUCKET as f64).max(1e-9);
+        (start, end)
+    }
+
+    /// Advance the engine to a scheduling deadline without flushing partial telemetry buckets.
+    /// Clock samples still land on the fixed display grid, independently of how often this is called.
+    pub fn advance_to(
+        &mut self,
+        live: &mut crate::sim::LiveSim,
+        deadline_ns: u64,
+    ) -> Result<Vec<BucketRow>, String> {
+        let mut rows = Vec::new();
         live.count_traffic();
-        live.sample_until(end, sample, |live| {
-            for (c, (min, max)) in clocks.iter().zip(&mut offsets) {
-                if let Some((dom, _)) = c.source {
-                    let offset = live.clock_in(c.node, dom).true_offset_s;
-                    (*min, *max) = (min.min(offset), max.max(offset));
+        while !self.done() {
+            let (start, end) = self.bucket_bounds();
+            let i = self.samples + 1;
+            let fraction = i as f64 / Self::SAMPLES_PER_BUCKET as f64;
+            let sample_ns = ((start + (end - start) * fraction) * 1e9).round() as u64;
+            if sample_ns > deadline_ns {
+                if deadline_ns > live.sim().now_ns() {
+                    live.run_until(deadline_ns as f64 * 1e-9)?;
+                }
+                break;
+            }
+            if sample_ns > live.sim().now_ns() {
+                live.run_until(sample_ns as f64 * 1e-9)?;
+            }
+            for (ci, clock) in self.bundle.clocks.iter().enumerate() {
+                if let Some((domain, _)) = clock.source {
+                    let offset = live.clock_in(clock.node, domain).true_offset_s;
+                    self.offset_min[ci] = self.offset_min[ci].min(offset);
+                    self.offset_max[ci] = self.offset_max[ci].max(offset);
                 }
             }
-        })?;
+            self.samples = i;
+            if i == Self::SAMPLES_PER_BUCKET {
+                rows.push(self.finish_bucket(live, end - start));
+                self.samples = 0;
+                self.offset_min.fill(f64::INFINITY);
+                self.offset_max.fill(f64::NEG_INFINITY);
+            }
+        }
+        Ok(rows)
+    }
+
+    fn bucket(&mut self, live: &mut crate::sim::LiveSim) -> Result<BucketRow, String> {
+        let (_, end) = self.bucket_bounds();
+        self.advance_to(live, (end * 1e9).round() as u64)?
+            .pop()
+            .ok_or_else(|| "display bucket could not be completed".into())
+    }
+
+    fn finish_bucket(&mut self, live: &mut crate::sim::LiveSim, duration_s: f64) -> BucketRow {
         // Both lists enumerate each spec node's ports in order.
         let queue_peaks = live.take_queue_peaks();
         let task_peaks = live.take_management_peaks();
@@ -848,7 +893,7 @@ impl LiveView {
             wire_activity,
             ..BucketRow::default()
         };
-        let span = (end - start).max(1e-12);
+        let span = duration_s.max(1e-12);
         for (pi, at) in self.port_at.iter().enumerate() {
             let port = at
                 .map(|(ni, k)| model.nodes[ni].part.device().ports_and_clock().0[k].live)
@@ -863,7 +908,12 @@ impl LiveView {
                 .push(queue_peaks[pi].into_iter().max().unwrap_or(0) as f32);
             row.drops.push(drops as f32);
         }
-        for (c, (min, max)) in self.bundle.clocks.iter().zip(offsets) {
+        for (c, (min, max)) in self.bundle.clocks.iter().zip(
+            self.offset_min
+                .iter()
+                .copied()
+                .zip(self.offset_max.iter().copied()),
+        ) {
             let state = c.source.map(|(d, _)| live.clock_in(c.node, d).servo_state);
             let servo = crate::sim::SERVO_STATES
                 .iter()
@@ -892,6 +942,6 @@ impl LiveView {
             });
         }
         self.next += 1;
-        Ok(row)
+        row
     }
 }
