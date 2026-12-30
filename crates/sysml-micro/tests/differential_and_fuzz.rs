@@ -172,6 +172,10 @@ fn parser_fuzzer_500_hostile_inputs_never_panics() {
         "*/",
         "foo",
         "bar.baz",
+        "°",
+        "“quoted”",
+        "\"\\é\"",
+        "µm",
     ];
     let mut rng = Rng(0x1234_5678_9ABC_DEF0);
     for _ in 0..500 {
