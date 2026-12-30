@@ -82,10 +82,7 @@ impl NetSim {
         let bytes = u32::try_from(packet.wire_len() + 4)
             .map_err(|_| "external packet length exceeds u32".to_string())?;
         let id = self.external.next_id();
-        let frame = Frame {
-            switch_hops: self.nodes[ni].bridge.as_ref().map(|_| MAX_SWITCH_HOPS),
-            ..Frame::new(bytes, pcp.min(7), Some(packet), Payload::External { id })
-        };
+        let frame = Frame::new(bytes, pcp.min(7), Some(packet), Payload::External { id });
         let port = global as u32;
         self.time.add(at_ns, Ev::Enqueue { port, frame });
         Ok(id)
@@ -182,25 +179,14 @@ impl NetSim {
         let (peer_node, route) =
             if let Some(pd) = self.nodes[ni].pdelay.iter().find(|pd| pd.port == global) {
                 (pd.peer, pd.r_out)
-            } else if let Some(down) = self.nodes[ni].domains[dom]
-                .downstream
-                .iter()
-                .find(|d| self.routes[d.route as usize].first() == Some(&(global as u32)))
-            {
-                (down.peer, down.route)
             } else {
                 let pnode = self.ports[peer_port].node;
-                let route = if let Some(ix) = self
-                    .routes
-                    .iter()
-                    .position(|r| r.len() == 1 && r[0] == global as u32)
-                {
-                    ix as u32
-                } else {
-                    let ix = self.routes.len() as u32;
-                    self.routes.push(vec![global as u32]);
-                    ix
-                };
+                let over = [global as u32];
+                let known = self.routes.iter().position(|r| *r == over);
+                let route = known.unwrap_or_else(|| {
+                    self.routes.push(over.to_vec());
+                    self.routes.len() - 1
+                }) as u32;
                 (pnode, route)
             };
         let seq = header.sequence_id as u32;
@@ -229,10 +215,7 @@ impl NetSim {
             },
         };
         let bytes = (raw_eth_frame.len().max(60) + 4) as u32;
-        let pkt = Arc::new(Packet::whole(wire::pad_to(
-            raw_eth_frame,
-            (bytes - 4) as usize,
-        )));
+        let pkt = Arc::new(Packet::whole(raw_eth_frame));
         let pcp = tag
             .map_or(self.spec.domain(dom).profile.ptp_pcp, |(p, _)| p)
             .min(7);

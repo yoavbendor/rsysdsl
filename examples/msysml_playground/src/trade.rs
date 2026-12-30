@@ -25,6 +25,8 @@ pub struct TradePointSummary {
     pub feasible: bool,
     pub pareto_optimal: bool,
     pub failed_checks: Vec<String>,
+    /// What cannot be decided. Such a variant is not feasible, and has not failed.
+    pub unknown_checks: Vec<String>,
     pub margins: Vec<TradeMarginSummary>,
 }
 
@@ -48,15 +50,12 @@ fn has_variation(packages: &[Package]) -> bool {
 }
 
 /// Evaluate all variation combinations when the model declares at least one `variation`.
-/// Returns `None` immediately when no variations exist so non-variant models incur zero overhead.
-pub fn evaluate_trade_study(model: &Model) -> Option<TradeStudySummary> {
+/// `None` when no variations exist, so that other models cost nothing; an error says why there is no table.
+pub fn evaluate_trade_study(model: &Model) -> Result<Option<TradeStudySummary>, String> {
     if !has_variation(&model.packages) {
-        return None;
+        return Ok(None);
     }
-    let report = run_trade_study_with(model, &TradeOptions::default()).ok()?;
-    if report.points.is_empty() {
-        return None;
-    }
+    let report = run_trade_study_with(model, &TradeOptions::default())?;
     let variations = report
         .variations
         .iter()
@@ -93,14 +92,15 @@ pub fn evaluate_trade_study(model: &Model) -> Option<TradeStudySummary> {
                 feasible: p.feasible,
                 pareto_optimal: p.pareto_optimal,
                 failed_checks: p.failed_checks,
+                unknown_checks: p.unknown_checks,
                 margins,
             }
         })
         .collect();
-    Some(TradeStudySummary {
+    Ok(Some(TradeStudySummary {
         variations,
         feasible_count: report.feasible_count,
         pareto_count: report.pareto_count,
         points,
-    })
+    }))
 }

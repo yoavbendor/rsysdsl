@@ -63,13 +63,7 @@ fn parse_req_tags(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, Stri
             }
             "strength" => {
                 c.expect_sym('(')?;
-                decl.strength = Some(match c.peek().kind.clone() {
-                    Tok::Ident(s) | Tok::Str(s) => {
-                        c.bump();
-                        s
-                    }
-                    _ => return c.err("expected strength name"),
-                });
+                decl.strength = Some(parse_strength(c)?);
                 c.expect_sym(')')?;
             }
             "safety_goal" => decl.safety_goal = Some(parse_safety_goal(c)?),
@@ -78,6 +72,18 @@ fn parse_req_tags(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, Stri
         }
     }
     Ok(())
+}
+
+/// How binding a requirement is; without one it is `required`.
+const STRENGTHS: [&str; 5] = ["required", "goal", "option", "assumption", "info"];
+
+fn parse_strength(c: &mut Cursor) -> Result<String, (usize, String)> {
+    let name = c.expect_ident()?;
+    if !STRENGTHS.contains(&name.as_str()) {
+        let known = STRENGTHS.join(", ");
+        return c.err(format!("unknown strength `{name}`: use one of {known}"));
+    }
+    Ok(name)
 }
 
 fn parse_safety_goal(c: &mut Cursor) -> Result<SafetyGoalMeta, (usize, String)> {
@@ -189,11 +195,13 @@ pub(crate) fn parse_calc_decl(
     })
 }
 
+/// `m/s`, `J/(kg*K)`. After a whole unit a `(` begins something else, such as `(rate_of: temp)`.
 fn parse_unit_text(c: &mut Cursor) -> Result<String, (usize, String)> {
     let mut out = String::new();
     let mut depth = 0usize;
-    while !c.at_eof() {
-        if depth == 0 && (c.at_sym(',') || c.at_sym(')') || c.at_sym('{') || c.at_sym('(')) {
+    loop {
+        let is_whole = !out.is_empty() && !out.ends_with(['*', '/', '^', '(']);
+        if (depth == 0 && c.at_sym(')')) || (is_whole && c.at_sym('(')) {
             break;
         }
         match c.peek().kind.clone() {
@@ -205,7 +213,7 @@ fn parse_unit_text(c: &mut Cursor) -> Result<String, (usize, String)> {
                 if ch == '(' {
                     depth += 1;
                 } else if ch == ')' {
-                    depth = depth.saturating_sub(1);
+                    depth -= 1;
                 }
                 c.bump();
                 out.push(ch);

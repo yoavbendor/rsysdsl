@@ -97,7 +97,8 @@ fn braces(line: &str) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::split_net;
+    use super::{net_error, net_finding, split_net};
+    use sysml_ir::Severity;
 
     #[test]
     fn a_network_between_two_packages_is_cut_out_with_its_braces() {
@@ -118,5 +119,35 @@ mod tests {
         let (packages, net) = split_net("net N {\n  ecu a\npkg A {}");
         assert_eq!(packages, "\n\n");
         assert_eq!(net.unwrap(), "net N {\n  ecu a\npkg A {}");
+    }
+
+    #[test]
+    fn a_network_of_one_line_ends_there_and_a_slash_is_not_a_comment() {
+        for net in ["net N {}", "net N"] {
+            let (packages, found) = split_net(&format!("pkg A {{ a / b }}\n{net}\npkg B {{\n}}"));
+            assert_eq!(packages, "pkg A { a / b }\n\npkg B {\n}");
+            assert_eq!(found.unwrap(), format!("\n{net}"));
+        }
+    }
+
+    #[test]
+    fn a_finding_has_the_line_and_the_words_of_the_network_reader() {
+        let of = |e: &str| {
+            let d = net_error(e);
+            (d.code, d.severity, d.line, d.problem)
+        };
+        let syntax = |line, problem: &str| {
+            let code = "net_syntax".to_string();
+            (code, Severity::Error, line, problem.to_string())
+        };
+        assert_eq!(of("line 7: bad: word"), syntax(Some(7), "bad: word"));
+        assert_eq!(of("line x: bad"), syntax(None, "line x: bad"));
+        assert_eq!(of("no network"), syntax(None, "no network"));
+
+        // What is found in the network as a whole is shown where it begins.
+        let (_, net) = split_net("pkg A {}\n\nnet N {\n}");
+        let found = net_finding("mac_clash", Severity::Warning, "two", &net.unwrap());
+        let found = (found.code.as_str(), found.severity, found.line);
+        assert_eq!(found, ("net_mac_clash", Severity::Warning, Some(3)));
     }
 }

@@ -696,7 +696,7 @@ impl<'m> DesignSpace<'m> {
         let n = space.point_count();
         if n > MAX_POINTS {
             return Err(format!(
-                "the design space has {n} points (> {MAX_POINTS}): reduce --grid or the number of ranges"
+                "the design space has {n} points (> {MAX_POINTS}): reduce the variants, the ranges or --grid"
             ));
         }
         Ok(space)

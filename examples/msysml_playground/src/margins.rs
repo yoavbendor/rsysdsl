@@ -30,17 +30,14 @@ pub struct RequirementMargin {
     pub unit: String,
     /// One of `"pass"`, `"thin"`, `"fail"`, or `"unknown"`.
     pub status: &'static str,
+    /// Why the status is `"unknown"`, or what fails.
+    pub reasons: Vec<String>,
 }
 
 /// Evaluate all bound requirements at the model's default values.
-/// Returns an empty list if the model has no bound requirements or cannot build a `DesignSpace`.
-pub fn evaluate_margins(model: &Model) -> Vec<RequirementMargin> {
-    let Ok(space) = DesignSpace::new(model, &SpaceOptions::default()) else {
-        return Vec::new();
-    };
-    if space.constraints.is_empty() {
-        return Vec::new();
-    }
+/// The list is empty if the model has no bound requirements; an error says why nothing could be calculated.
+pub fn evaluate_margins(model: &Model) -> Result<Vec<RequirementMargin>, String> {
+    let space = DesignSpace::new(model, &SpaceOptions::default())?;
     let eval = space.evaluate(&space.base_point());
     let mut out = Vec::with_capacity(space.constraints.len());
 
@@ -84,7 +81,8 @@ pub fn evaluate_margins(model: &Model) -> Vec<RequirementMargin> {
             margin_pct,
             unit: c.unit.clone(),
             status,
+            reasons: outcome.reasons.clone(),
         });
     }
-    out
+    Ok(out)
 }
