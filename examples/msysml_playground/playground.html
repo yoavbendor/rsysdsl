@@ -231,7 +231,7 @@
   }
   .vpill.PASS { background: rgba(21, 128, 61, 0.25); border-color: #22c55e; color: #86efac; }
   .vpill.FAIL { background: rgba(185, 28, 28, 0.35); border-color: #ef4444; color: #fca5a5; }
-  .vpill.SETTLING, .vpill.WAIT { background: rgba(217, 119, 6, 0.22); border-color: #f59e0b; color: #fde68a; }
+  .vpill.WAIT { background: rgba(217, 119, 6, 0.22); border-color: #f59e0b; color: #fde68a; }
   .net-trace {
     height: 48px; overflow-y: auto; padding: 3px 7px; border-radius: 5px;
     background: #070d18; border: 1px solid #1a2742;
@@ -596,6 +596,7 @@ let debounceTimer = null;
 
 // Live network animation state
 let netState = null;
+let netRuns = false;
 let netPlaying = true;
 let netOtaActive = false;
 let netFaultActive = false;
@@ -625,6 +626,34 @@ function showToast(msg) {
 
 function escHtml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/// What a call to the module leaves, or `null` when it failed; then the page says so and shows
+/// nothing old as if it were true.
+function callWasm(call, good = [0]) {
+  let problem;
+  try {
+    const rc = call(wasmExports);
+    const res = readWasmJson();
+    if (good.includes(rc)) return res;
+    problem = res.error || `code ${rc}`;
+  } catch (err) {
+    // The module's memory cannot be trusted after a crash: begin with a new one.
+    problem = `the program crashed: ${err.message || err}`;
+    wasmExports = null;
+    newWasm().then((exports) => { wasmExports = exports; });
+  }
+  initNetState(null);
+  netVerdictsEl.innerHTML = "";
+  rightBody.classList.add("stale");
+  reqMarginsEl.classList.add("stale");
+  tradeStudyEl.classList.add("stale");
+  renderDiagnostics({
+    error_count: 1,
+    diagnostics: [{ code: "playground", severity: "error", problem, fix: "undo the last change; if the text is right, this is a bug of the page" }],
+  }, 0);
+  renderOverlay();
+  return null;
 }
 
 function readWasmJson() {
@@ -1014,7 +1043,11 @@ function ingestNetStep(data) {
 
   if (data.verdicts) {
     netVerdictsEl.innerHTML = data.verdicts
-      .map((v) => `<span class="vpill ${escHtml(v.status)}" title="${escHtml(v.measured)} / ${escHtml(v.limit)}">${escHtml(v.id)}: ${escHtml(v.status)} (${escHtml(v.measured)})</span>`)
+      .map((v) => {
+        const word = { pass: "PASS", fail: "FAIL" }[v.status] || "WAIT";
+        const measured = `${v.measured}; limit ${v.limit}`;
+        return `<span class="vpill ${word}" title="${escHtml(measured)}">${escHtml(v.id)}: ${word} (${escHtml(measured)})</span>`;
+      })
       .join("");
   }
   renderNetTrace();
@@ -1272,13 +1305,13 @@ function tickNet(ts) {
   if (!netLastFrameTs) netLastFrameTs = ts;
   const dt = Math.min(0.05, (ts - netLastFrameTs) / 1000);
   netLastFrameTs = ts;
-  if (wasmExports && netState && netPlaying) {
+  if (wasmExports && netState && netRuns && netPlaying) {
     const speed = Number(netSpeedSel.value) || 1;
     netStepAccum += dt * speed;
     if (netStepAccum >= 0.12) {
       netStepAccum = 0;
-      const rc = wasmExports.net_step(1);
-      if (rc === 0) ingestNetStep(readWasmJson());
+      const step = callWasm((wasm) => wasm.net_step(1));
+      if (step) ingestNetStep(step);
     }
   }
   drawNetFrame(dt);
@@ -1374,20 +1407,21 @@ netPlayBtn.addEventListener("click", () => {
   netPlayBtn.textContent = netPlaying ? "Pause" : "Play";
 });
 netResetBtn.addEventListener("click", () => {
-  if (!wasmExports || !netState) return;
-  if (wasmExports.net_reset() === 0) initNetState(readWasmJson());
+  if (!wasmExports || !netState || !netRuns) return;
+  const fresh = callWasm((wasm) => wasm.net_reset());
+  if (fresh) initNetState(fresh);
 });
 netOtaBtn.addEventListener("click", () => {
-  if (!wasmExports || !netState) return;
+  if (!wasmExports || !netState || !netRuns) return;
   netOtaActive = !netOtaActive;
-  wasmExports.net_set_ota_burst(netOtaActive ? 1 : 0);
+  if (!callWasm((wasm) => wasm.net_set_ota_burst(netOtaActive ? 1 : 0))) return;
   netOtaBtn.classList.toggle("active-storm", netOtaActive);
   showToast(netOtaActive ? "OTA Storm active (VLAN 400 burst)" : "OTA Storm stopped");
 });
 netFaultBtn.addEventListener("click", () => {
-  if (!wasmExports || !netState) return;
+  if (!wasmExports || !netState || !netRuns) return;
   netFaultActive = !netFaultActive;
-  wasmExports.net_set_bottleneck(netFaultActive ? 1 : 0);
+  if (!callWasm((wasm) => wasm.net_set_bottleneck(netFaultActive ? 1 : 0))) return;
   netFaultBtn.classList.toggle("active-fault", netFaultActive);
   showToast(netFaultActive ? "Core trunk throttled to 40 Mbps" : "Core trunk restored");
 });
@@ -1513,18 +1547,24 @@ reqMarginsEl.addEventListener("click", (ev) => {
 function runCompile(autoJump) {
   if (!wasmExports) return;
   const bytes = new TextEncoder().encode(editor.value);
-  const ptr = wasmExports.alloc(bytes.length || 1);
-  new Uint8Array(wasmExports.memory.buffer, ptr, bytes.length).set(bytes);
   const t0 = performance.now();
-  wasmExports.compile(ptr, bytes.length);
+  // 1: the text has errors, which are in the result.
+  const res = callWasm((wasm) => {
+    const ptr = wasm.alloc(bytes.length || 1);
+    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+    const rc = wasm.compile(ptr, bytes.length);
+    wasm.dealloc(ptr, bytes.length || 1);
+    return rc;
+  }, [0, 1]);
+  if (!res) return;
   const ms = performance.now() - t0;
-  wasmExports.dealloc(ptr, bytes.length || 1);
-  const res = readWasmJson();
 
   currentSymbols = res.symbols || [];
   renderDiagnostics(res, ms);
   renderOverlay();
 
+  // With an error in the text there is no network to run: the last picture stays, marked as old.
+  netRuns = res.ok;
   if (res.ok) {
     rightBody.classList.remove("stale");
     renderMargins(res.margins || []);
@@ -1541,10 +1581,12 @@ function runCompile(autoJump) {
     initNetState(res.net_init || null);
     if (hasNet) {
       // Immediately advance 2 buckets so packets, clocks, and verdicts appear right away.
-      if (wasmExports.net_step(2) === 0) ingestNetStep(readWasmJson());
+      const step = callWasm((wasm) => wasm.net_step(2));
+      if (step) ingestNetStep(step);
     }
   } else {
     rightBody.classList.add("stale");
+    netVerdictsEl.innerHTML = "";
     if (!reqMarginsEl.hidden) reqMarginsEl.classList.add("stale");
     if (!tradeStudyEl.hidden) tradeStudyEl.classList.add("stale");
     if (!res.has_network && !netState && simPaintFrame.hidden) initNetState(null);
@@ -1624,19 +1666,23 @@ function loadInitialSource() {
   return LESSONS[0].src;
 }
 
+let wasmModule = null;
+async function newWasm() {
+  const imports = {};
+  for (const imp of WebAssembly.Module.imports(wasmModule)) {
+    if (!imports[imp.module]) imports[imp.module] = {};
+    if (imp.kind === "function") imports[imp.module][imp.name] = () => 0;
+  }
+  return (await WebAssembly.instantiate(wasmModule, imports)).exports;
+}
+
 async function initWasm() {
   editor.value = loadInitialSource();
   renderOverlay();
   resizeNetCanvas();
   const bin = Uint8Array.from(atob(WASM_BASE64), (c) => c.charCodeAt(0));
-  const mod = await WebAssembly.compile(bin);
-  const imports = {};
-  for (const imp of WebAssembly.Module.imports(mod)) {
-    if (!imports[imp.module]) imports[imp.module] = {};
-    if (imp.kind === "function") imports[imp.module][imp.name] = () => 0;
-  }
-  const instance = await WebAssembly.instantiate(mod, imports);
-  wasmExports = instance.exports;
+  wasmModule = await WebAssembly.compile(bin);
+  wasmExports = await newWasm();
   runCompile(false);
   requestAnimationFrame(tickNet);
 }

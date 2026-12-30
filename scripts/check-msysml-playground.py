@@ -15,6 +15,68 @@ def chromium_executable() -> str | None:
     return None
 
 
+DROPPING = """pkg P {}
+net T {
+  gptp grandmaster host
+  sensor cam [eth: 1 Gbps vlan 100]
+  ecu host [eth: 1 Gbps vlan 100]
+  switch sw [a b: 1 Gbps vlan 100] { rule noCam [a] -> drop }
+  link l1 cam.eth <-> sw.a
+  link l2 sw.b <-> host.eth
+  stream video cam.eth -> host.eth vlan 100 { bytes 40000; period 33 ms; deadline 10 ms }
+  req R_VID: stream_deadline video max_loss 0.0
+}"""
+
+
+def edit(page, text: str) -> None:
+    page.eval_on_selector(
+        "#editor",
+        "(el, text) => { el.value = text; el.dispatchEvent(new Event('input', { bubbles: true })); }",
+        text,
+    )
+
+
+def wait_for_verdict(page, word: str) -> None:
+    page.wait_for_function(
+        "word => [...document.querySelectorAll('#net-verdicts .vpill')].some(el => el.textContent.includes('R_VID: ' + word))",
+        arg=word,
+        timeout=10000,
+    )
+
+
+def check_network_verdicts(page) -> None:
+    """The rule of a switch that drops every frame fails the requirement on the page."""
+    edit(page, DROPPING)
+    wait_for_verdict(page, "FAIL")
+    edit(page, DROPPING.replace("-> drop", "-> requeue 3"))
+    wait_for_verdict(page, "PASS")
+    # A mistake in the text stays on the page as what it is, and no verdict stays beside it.
+    edit(page, DROPPING.replace("-> drop", "-> dorp"))
+    page.wait_for_function(
+        "() => document.getElementById('status-badge').classList.contains('err')", timeout=5000
+    )
+    page.wait_for_timeout(500)
+    assert "dorp" in page.locator("#diag-list").inner_text(), "expected the misspelled action in the list"
+    assert page.locator("#net-verdicts .vpill").count() == 0, "a verdict stays beside an error"
+
+
+def check_a_crash_is_shown(page) -> None:
+    """When the module crashes, no old result stays, and the next text is read again."""
+    page.evaluate(
+        """() => { const real = wasmExports;
+          wasmExports = { ...real, compile: () => { throw new WebAssembly.RuntimeError('unreachable'); } }; }"""
+    )
+    edit(page, DROPPING)
+    page.wait_for_function(
+        "() => document.getElementById('diag-list').textContent.includes('crashed')", timeout=5000
+    )
+    assert "err" in (page.get_attribute("#status-badge", "class") or ""), "expected an error badge"
+    assert page.locator("#net-verdicts .vpill").count() == 0, "a verdict stays after a crash"
+    assert "stale" in (page.get_attribute("#right-body", "class") or ""), "expected stale after a crash"
+    edit(page, DROPPING + "\n")
+    wait_for_verdict(page, "FAIL")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: check-msysml-playground.py PAGE.html", file=sys.stderr)
@@ -38,11 +100,11 @@ def main() -> int:
             timeout=20000,
         )
 
-        # Verify SysML v2 Text tab emits both SDV architecture and SdvNetworkPkg.
+        # Verify SysML v2 Text tab emits both SDV architecture and SdvNetworkModel.
         page.click("#tab-sysml")
         sysml_text = page.locator("#sysml-code").inner_text()
         assert "package SoftwareDefinedVehicle" in sysml_text, f"missing SDV package: {sysml_text[:200]}"
-        assert "package SdvNetworkPkg" in sysml_text, f"missing SdvNetworkPkg: {sysml_text[-300:]}"
+        assert "package SdvNetworkModel" in sysml_text, f"missing SdvNetworkModel: {sysml_text[-300:]}"
 
         # Verify Diagram and Live Paint iframes have compiled srcdoc content.
         view_len = page.eval_on_selector("#view-frame", "el => (el.srcdoc || '').length")
@@ -205,6 +267,9 @@ def main() -> int:
         )
         assert "fix:" in page.locator("#diag-list").inner_text(), "expected fix hint on ebike-7 break"
         assert page.locator("#editor-backdrop .squiggle-err").count() >= 1, "expected red squiggle on ebike-7 break"
+
+        check_network_verdicts(page)
+        check_a_crash_is_shown(page)
 
         browser.close()
 

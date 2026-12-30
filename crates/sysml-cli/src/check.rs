@@ -206,7 +206,9 @@ pub(crate) fn run_check_msysml(
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
         let is_last = i == options.patches.len();
-        let micro = session.apply_patch(&text, !options.no_stdlib && is_last);
+        let audit = !options.no_stdlib && is_last;
+        let micro = crate::source::apply_msysml(&mut session, &text, audit);
+        let has_network = sysml_micro::split_net(&text).1.is_some();
         sources.push((path, text));
         diagnostics = micro_diagnostics_to_check(path, &micro, options.skip_lint);
         if micro.stdlib_audited {
@@ -214,7 +216,8 @@ pub(crate) fn run_check_msysml(
         }
         ok = micro.ok;
         if ok && i == 0 {
-            diagnostics.extend(is_empty(&session).then(|| nothing_in(path)));
+            let empty = !has_network && is_empty(&session);
+            diagnostics.extend(empty.then(|| nothing_in(path)));
             diagnostics.extend(freeze(&mut session, options.freezes));
             ok = diagnostics.iter().all(|d| d.severity != Severity::Error);
         }

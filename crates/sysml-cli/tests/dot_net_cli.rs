@@ -193,13 +193,13 @@ net ADASNet {
   stream video: cam1.eth -> ecu1.eth vlan 10 pcp 5 {
     bytes 400000
     period 33.333 [ms]
-    pattern burst
+    pattern single_burst
     deadline 5 [ms]
   }
   stream video2: cam2.eth -> ecu1.eth vlan 10 pcp 5 {
     bytes 400000
     period 33.333 [ms]
-    pattern burst
+    pattern single_burst
     deadline 5 [ms]
   }
   req sync_ok: sync_accuracy max_offset 1 [us] settle 500 [ms]

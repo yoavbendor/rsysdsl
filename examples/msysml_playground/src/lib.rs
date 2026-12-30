@@ -8,7 +8,8 @@
 use std::cell::{Cell, RefCell};
 
 use serde::Serialize;
-use sysml_micro::{emit_net_sysml, parse_network, MicroDiagnostic, MicroSession};
+use sysml_ir::Severity;
+use sysml_micro::{MicroDiagnostic, MicroSession};
 use sysml_paint::paint_model_html;
 use sysml_sim::bfs::check_ir_state_machines;
 use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView};
@@ -17,6 +18,8 @@ mod margins;
 mod net_bridge;
 mod symbols;
 mod trade;
+
+use net_bridge::NetSession;
 
 /// JSON payload returned by [`compile_playground`] and the WASM `compile` export.
 #[derive(Debug, Clone, Serialize)]
@@ -35,13 +38,23 @@ pub struct PlaygroundOutput {
     pub net_init: Option<serde_json::Value>,
 }
 
-fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSession>) {
-    let (msysml_src, net_block) = net_bridge::split_msysml_and_net(src);
+/// The SysML, the run and the findings of the page's `net { ... }`.
+fn read_network(text: &str) -> Result<(String, NetSession, Vec<MicroDiagnostic>), String> {
+    let (net, findings) = sysml_net::net::text::check(text)?;
+    let diagnostic = |f: &sysml_net::check::Finding| {
+        sysml_micro::net_finding(&f.check, f.severity, &f.message, text)
+    };
+    let findings = findings.iter().map(diagnostic).collect();
+    Ok((net.to_sysml()?, NetSession::new(net)?, findings))
+}
+
+fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<NetSession>) {
+    let (msysml_src, net_block) = sysml_micro::split_net(src);
     let mut session = MicroSession::new();
     let report = session.apply_patch(&msysml_src, false);
     let mut diagnostics = report.diagnostics;
     let mut error_count = report.error_count;
-    let warning_count = report.warning_count;
+    let mut warning_count = report.warning_count;
 
     if report.ok {
         let model = session.model();
@@ -50,30 +63,24 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSessi
         diagnostics.extend(bfs_diags);
     }
 
-    let mut net_sysml = None;
-    let mut net_session = None;
-    let mut net_init = None;
-    if let Some((start_line, raw_net)) = net_block {
-        match parse_network(&raw_net) {
-            Ok(spec) => {
-                net_sysml = Some(emit_net_sysml(&spec));
-                match net_bridge::NetSession::from_spec(spec, start_line) {
-                    Ok(ns) => {
-                        net_init = Some(ns.initial_json());
-                        net_session = Some(ns);
-                    }
-                    Err(diags) => {
-                        error_count += diags.len();
-                        diagnostics.extend(diags);
-                    }
-                }
-            }
-            Err(e) => {
-                error_count += 1;
-                diagnostics.push(net_bridge::net_parse_diagnostic(&e, start_line));
-            }
+    let network = net_block.map(|text| read_network(&text));
+    let (net_sysml, net_session) = match network {
+        None => (None, None),
+        Some(Ok((text, session, findings))) => {
+            let is_error = |d: &&MicroDiagnostic| d.severity == Severity::Error;
+            let errors = findings.iter().filter(is_error).count();
+            error_count += errors;
+            warning_count += findings.len() - errors;
+            diagnostics.extend(findings);
+            (Some(text), (errors == 0).then_some(session))
         }
-    }
+        Some(Err(e)) => {
+            error_count += 1;
+            diagnostics.push(sysml_micro::net_error(&e));
+            (None, None)
+        }
+    };
+    let net_init = net_session.as_ref().map(NetSession::initial_json);
 
     let ok = error_count == 0;
     let has_network = net_init.is_some();
@@ -212,7 +219,7 @@ fn starts_with_word(line: &str, prefix: &str) -> bool {
 thread_local! {
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUT_LEN: Cell<usize> = const { Cell::new(0) };
-    static NET_SESSION: RefCell<Option<net_bridge::NetSession>> = const { RefCell::new(None) };
+    static NET_SESSION: RefCell<Option<NetSession>> = const { RefCell::new(None) };
 }
 
 fn store_json(bytes: Vec<u8>, status: i32) -> i32 {
@@ -262,11 +269,8 @@ pub unsafe extern "C" fn compile(ptr: *const u8, len: usize) -> i32 {
     };
     let src = std::str::from_utf8(bytes).unwrap_or("");
     let (out, net_session) = compile_with_net(src);
-    if out.ok {
-        NET_SESSION.with(|cell| *cell.borrow_mut() = net_session);
-    } else if net_session.is_none() && !out.has_network {
-        NET_SESSION.with(|cell| *cell.borrow_mut() = None);
-    }
+    let runs = net_session.filter(|_| out.ok);
+    NET_SESSION.with(|cell| *cell.borrow_mut() = runs);
     let json = serde_json::to_vec(&out).unwrap_or_else(|e| {
         format!(r#"{{"ok":false,"error_count":1,"warning_count":0,"diagnostics":[{{"code":"internal","severity":"error","element":"","problem":"{e}","fix":""}}],"has_network":false}}"#).into_bytes()
     });
@@ -390,7 +394,7 @@ mod tests {
         assert!(out.has_network);
         let sysml = out.sysml_text.expect("sysml_text");
         assert!(sysml.contains("package SoftwareDefinedVehicle"), "{sysml}");
-        assert!(sysml.contains("package SdvNetworkPkg"), "{sysml}");
+        assert!(sysml.contains("package SdvNetworkModel"), "{sysml}");
 
         let step = ns.step(10).expect("step 10 buckets");
         let rows = step["rows"].as_array().expect("rows array");
@@ -601,5 +605,82 @@ mod tests {
                 assert!((eb1.limit.unwrap() - 7.0).abs() < 1e-6, "{eb1:?}");
             }
         }
+    }
+
+    fn through_the_cli(text: &str) -> sysml_net::spec::NetSpec {
+        use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
+        let (_, net) = sysml_micro::split_net(text);
+        let sysml = sysml_net::net::text::parse(&net.unwrap())
+            .unwrap()
+            .to_sysml()
+            .unwrap();
+        let units = [
+            ("SysmlStdNet.sysml".into(), sysml_net::STD_NET_SYSML.into()),
+            ("net.sysml".into(), sysml),
+        ];
+        elaborate_units(&units, &ElaborateOptions::default()).unwrap()
+    }
+
+    /// The page runs what `rsysdsl net-sim` runs. Only the end and the trace are its own.
+    #[test]
+    fn the_page_and_the_command_line_run_the_same_network() {
+        let src = include_str!("../../sdv/sdv.msysml");
+        let mut expected = through_the_cli(src);
+        let (_, net) = sysml_micro::split_net(src);
+        let net = sysml_net::net::text::parse(&net.unwrap()).unwrap();
+        let page = net_bridge::shown(&net).to_spec().unwrap();
+        assert_ne!(expected.sim, page.sim);
+        expected.sim.duration_s = page.sim.duration_s;
+        expected.sim.trace_level = page.sim.trace_level;
+        assert_eq!(expected, page);
+    }
+
+    const DROPS: &str = "pkg P {}
+net T {
+  gptp grandmaster host
+  sensor cam [eth: 1 Gbps vlan 100]
+  ecu host [eth: 1 Gbps vlan 100]
+  switch sw [a b: 1 Gbps vlan 100] { rule noCam [a] -> drop }
+  link l1 cam.eth <-> sw.a
+  link l2 sw.b <-> host.eth
+  stream video cam.eth -> host.eth vlan 100 { bytes 40000; period 33 ms; deadline 10 ms }
+  req R_VID: stream_deadline video max_loss 0.0
+}";
+
+    fn status(src: &str, buckets: usize) -> String {
+        let (out, ns) = compile_with_net(src);
+        assert!(out.ok, "{:#?}", out.diagnostics);
+        let mut ns = ns.unwrap();
+        let mut last = serde_json::Value::Null;
+        for _ in 0..buckets / 20 {
+            last = ns.step(20).unwrap();
+        }
+        last["verdicts"][0]["status"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_rule_that_drops_the_frames_fails_the_requirement_on_the_page() {
+        assert_eq!(status(DROPS, 60), "fail");
+        assert_eq!(
+            status(&DROPS.replace("-> drop", "-> requeue 3"), 60),
+            "pass"
+        );
+    }
+
+    #[test]
+    fn errors_and_warnings_of_the_network_are_shown_with_their_line() {
+        let typo = compile_playground(&DROPS.replace("rule noCam", "kind transparnt; rule noCam"));
+        assert_eq!((typo.ok, typo.diagnostics.len()), (false, 1));
+        assert_eq!(typo.diagnostics[0].line, Some(6));
+        assert!(typo.diagnostics[0].problem.contains("transparnt"));
+        // A stream that no link carries is a warning or an error, never a crash.
+        let island =
+            "  ecu island [eth: 1 Gbps]\n  stream lost island.eth -> host.eth\n  req R_VID";
+        let out = compile_playground(&DROPS.replacen("  req R_VID", island, 1));
+        assert!(
+            out.warning_count + out.error_count > 0,
+            "{:#?}",
+            out.diagnostics
+        );
     }
 }

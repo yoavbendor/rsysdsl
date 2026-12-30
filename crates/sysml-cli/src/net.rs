@@ -454,16 +454,20 @@ fn print_findings(findings: &[sysml_net::check::Finding], info: bool) {
     }
 }
 
-/// Model files (`.sysml` or `.net`) plus the bundled SysmlStdNet when none of them defines it.
+/// Model files (`.sysml`, or `.net` and `.msysml` with a `net Name { ... }`) plus the bundled
+/// SysmlStdNet when none of them defines it.
 pub fn net_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
     let mut units = Vec::new();
     for f in files {
         let raw =
             fs::read_to_string(f).map_err(|e| format!("failed to read '{}': {e}", f.display()))?;
+        let in_file = |e| format!("'{}': {e}", f.display());
         let text = if f.extension().is_some_and(|e| e == "net") {
-            let spec = sysml_micro::parse_network(&raw)
-                .map_err(|e| format!("failed to parse '{}': {e}", f.display()))?;
-            sysml_micro::emit_net_sysml(&spec)
+            network_sysml(&raw).map_err(in_file)?
+        } else if crate::source::is_msysml(f) {
+            let (_, net) = sysml_micro::split_net(&raw);
+            let net = net.ok_or_else(|| in_file("there is no `net Name { ... }`".into()))?;
+            network_sysml(&net).map_err(in_file)?
         } else {
             raw
         };
@@ -476,6 +480,17 @@ pub fn net_units(files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
         ));
     }
     Ok(units)
+}
+
+/// The SysML of a `net Name { ... }`, or of a network's spec as JSON.
+pub(crate) fn network_sysml(text: &str) -> Result<String, String> {
+    let net = if text.trim_start().starts_with('{') {
+        let spec = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        sysml_net::net::Network::from_spec(&spec)?
+    } else {
+        sysml_net::net::text::parse(text)?
+    };
+    net.to_sysml()
 }
 
 /// Streaming a run frees a chunk-sized buffer per column and per page on three threads. glibc

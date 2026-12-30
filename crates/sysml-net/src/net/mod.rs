@@ -40,6 +40,7 @@ pub mod lower;
 pub mod management;
 pub mod packet;
 pub mod reference;
+pub mod text;
 mod to_sysml;
 pub mod typed;
 pub mod vocabulary;

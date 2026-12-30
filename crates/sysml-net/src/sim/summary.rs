@@ -201,9 +201,7 @@ impl NetSim {
             .collect();
         let clocks = self.clock_summaries();
         let management = self.management_summaries();
-        let requirements: Vec<_> = (self.spec.requirements.iter())
-            .map(|r| self.verdict(r, &streams, &clocks))
-            .collect();
+        let requirements = self.verdicts_of(&streams, &clocks);
         RunSummary {
             system: self.spec.system.clone(),
             duration_s: self.spec.sim.duration_s.0,
@@ -234,6 +232,21 @@ impl NetSim {
             .concat(),
             management,
         }
+    }
+
+    /// Each requirement as the run has met it until now.
+    pub(super) fn verdicts(&self) -> Vec<RequirementVerdict> {
+        let streams = self.streams.iter().map(|s| self.stream_summary(s));
+        self.verdicts_of(&streams.collect::<Vec<_>>(), &self.clock_summaries())
+    }
+
+    fn verdicts_of(
+        &self,
+        streams: &[StreamSummary],
+        clocks: &[ClockSummary],
+    ) -> Vec<RequirementVerdict> {
+        let verdict = |r| self.verdict(r, streams, clocks);
+        self.spec.requirements.iter().map(verdict).collect()
     }
 
     fn unchecked(&self) -> Vec<String> {
@@ -290,7 +303,7 @@ impl NetSim {
             released.max().unwrap_or(f.release_t)
         };
         self.counted_in_flight(s)
-            .filter(|f| self.time.end_ns - last(f) > deadline)
+            .filter(|f| self.time.now_ns.saturating_sub(last(f)) > deadline)
             .count() as u64
     }
 
@@ -408,7 +421,7 @@ impl NetSim {
         }
         let synchronized = self.gptp.domains[domain].gm.is_some() && never.is_empty();
         let status = match samples {
-            0 if synchronized => Verdict::Unknown,
+            0 if synchronized || self.time.now_ns < self.time.end_ns => Verdict::Unknown,
             _ => Verdict::of(synchronized && m <= max_offset_s.0),
         };
         let failure = match status {
@@ -437,7 +450,7 @@ impl NetSim {
         let at = if was_measured {
             worst.worst_offset_ns
         } else {
-            self.time.end_ns
+            self.time.now_ns
         };
         self.failure(worst.ids.as_ref()?.true_off, at)
     }
@@ -450,7 +463,7 @@ impl NetSim {
             .filter_map(|s| s.first_bad)
             .min_by_key(|(t, _)| *t);
         let late = || streams().find(|s| self.overdue(s) > 0 || s.released_counted == 0);
-        let (at, id) = first.or_else(|| late().map(|s| (self.time.end_ns, s.id_delivered)))?;
+        let (at, id) = first.or_else(|| late().map(|s| (self.time.now_ns, s.id_delivered)))?;
         self.failure(id, at)
     }
 
