@@ -147,6 +147,45 @@ fn safety_report_names_goals_risks_and_what_fails_alone() {
     assert_eq!(rows(&found), expected);
 }
 
+/// Two statements that exclude each other are an error only if both are required.
+#[test]
+fn the_strength_of_a_requirement_decides_what_a_contradiction_is() {
+    let codes = |strength: &str| {
+        let text = format!(
+            "pkg P {{ req Lit \"R1\" {{ logic \"on(lamp)\" }}
+              req Dark \"R2\" {strength} {{ logic \"on(lamp) => false\" }} }}"
+        );
+        let report = MicroSession::new().apply_patch(&text, false);
+        let diagnostics = report.diagnostics.into_iter();
+        diagnostics.map(|d| (d.code, d.problem)).collect::<Vec<_>>()
+    };
+    let found = ["", "@strength(required)", "@strength(goal)"].map(|s| codes(s).remove(0).0);
+    assert_eq!(
+        found,
+        [
+            "logic_contradiction",
+            "logic_contradiction",
+            "logic_tradeoff"
+        ]
+    );
+    let expected =
+        "unknown strength `requird`: use one of required, goal, option, assumption, info";
+    assert_eq!(
+        codes("@strength(requird)"),
+        [("parse_error".into(), expected.into())]
+    );
+}
+
+#[test]
+fn a_safety_goal_can_be_unfinished() {
+    let model = model_from(
+        "pkg P { req A \"R1\" @safety_goal() {} req B \"R2\" @safety_goal(asil: ASIL_B,) {} }",
+    );
+    let goals = build_safety_report("P", &model).safety_goals;
+    let goals: Vec<_> = goals.iter().map(|g| (&*g.req_name, &*g.asil)).collect();
+    assert_eq!(goals, [("A", ""), ("B", "ASIL_B")]);
+}
+
 /// The names of the definitions in a model, or in a part of it.
 fn names(model: &sysml_ir::Model) -> Vec<&str> {
     use sysml_ir::PackageMember::*;

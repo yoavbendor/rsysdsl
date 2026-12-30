@@ -434,3 +434,94 @@ fn what_a_step_that_is_not_simulated_can_change_is_no_number() {
     assert_eq!(sim.get("H::low"), 1.0);
     assert!(sim.get("H::peak").is_nan());
 }
+
+fn problems(sim: &Sim) -> Vec<(&str, &str)> {
+    let problems = sim.compiled.layout.problems.iter();
+    problems
+        .map(|p| (p.element.as_str(), p.problem.as_str()))
+        .collect()
+}
+
+/// `first start` and `then done` say where the steps begin and end, and only there.
+#[test]
+fn the_begin_and_the_end_of_an_action_do_nothing() {
+    let is_known = |steps: &str| {
+        let mut sim = with_steps(steps);
+        sim.steps(1, 1.0);
+        let is_number = !sim.get("H::peak").is_nan();
+        assert_eq!(is_number, problems(&sim).is_empty(), "{:?}", problems(&sim));
+        is_number
+    };
+    let set = "then assign h.peak := 1.0;";
+    assert!(is_known(&format!("first start; {set} then done;")));
+    assert!(is_known(&format!("first start; {set}")));
+    // An order that the simulation does not follow.
+    assert!(!is_known(&format!("first other; {set} action other;")));
+    assert!(!is_known(&format!(
+        "assign h.low := 1.0; first start; {set}"
+    )));
+    assert!(!is_known(&format!("assign h.low := 1.0; then done; {set}")));
+    let named = "action a : B; action other; ";
+    assert!(!is_known(&format!("{named} {set} first a then done;")));
+}
+
+#[test]
+fn a_step_that_is_only_a_name_changes_nothing() {
+    let mut sim = with_steps("action warmUp { doc /* Slowly. */ } then assign h.peak := 1.0;");
+    let named = "the step `warmUp` has only a name: it changes nothing";
+    assert_eq!(problems(&sim), [("Watch", named)]);
+    sim.steps(1, 1.0);
+    assert_eq!(sim.get("H::peak"), 1.0);
+    // This one does something, which is not simulated.
+    let mut sim = with_steps("action warmUp : Watch; then assign h.peak := 1.0;");
+    sim.steps(1, 1.0);
+    assert!(sim.get("H::peak").is_nan());
+}
+
+/// A transition at a time of day, or to a state that is not there, never happens.
+#[test]
+fn a_transition_that_cannot_be_simulated_is_left_out() {
+    let mut sim = Sim::of_sysml(
+        "package P { item def Go;
+    state def M { entry; then a;
+        state a; state b;
+        transition first a accept at 1.0 then b;
+        transition first a accept Go then nowhere;
+        transition first nowhere accept Go then b; } }",
+    );
+    let at = "`a` -> `b` is at a time of day";
+    assert_eq!(problems(&sim), [("M", at)]);
+    sim.steps(3, 1.0);
+    sim.event("M", "Go");
+    assert_eq!(sim.state("M"), "a");
+}
+
+/// A guard sees what the values are now, also those that are formulas.
+#[test]
+fn a_guard_reads_a_formula() {
+    let mut sim = Sim::new(
+        "pkg P { item Go {}
+        part Box { attr count = 1.0 [1]; attr twice = count * 2.0 [1] }
+        state M on Box { initial A; mode A; mode B; on Go from A -> B when target.twice > 5.0 } }",
+    );
+    sim.event("M", "Go");
+    assert_eq!(sim.state("M"), "A");
+    sim.set("Box::count", 3.0);
+    sim.event("M", "Go");
+    assert_eq!(sim.state("M"), "B");
+}
+
+/// Brackets can be empty, end with a comma, or stand in a unit.
+#[test]
+fn brackets_of_a_calculation_can_be_empty_or_nested() {
+    let mut sim = Sim::new(
+        "pkg P {
+          calc one() -> 1 { 1.0 }
+          calc half(a: 1,) -> 1 { a / 2.0 }
+          calc heat(c: J/(kg*K), m: kg, dt: K) -> J { c * m * dt }
+        }",
+    );
+    assert_eq!(sim.calc("one", &[]), 1.0);
+    assert_eq!(sim.calc("half", &[3.0]), 1.5);
+    assert_eq!(sim.calc("heat", &[4186.0, 2.0, 10.0]), 83720.0);
+}
