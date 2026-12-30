@@ -16,7 +16,8 @@ fn text(expr: &Expr, outer: u8) -> String {
         Expr::Ref(path) => (9, path.join(".")),
         Expr::WithUnit(e, unit) => (8, format!("{} [{unit}]", text(e, 9))),
         Expr::Neg(e) => (7, format!("-{}", text(e, 7))),
-        Expr::Not(e) => (3, format!("not {}", text(e, 4))),
+        // `not a < b` is `(not a) < b`.
+        Expr::Not(e) => (7, format!("not {}", text(e, 7))),
         Expr::Bin(op, l, r) => {
             let own = strength(*op);
             let (l, r) = (text(l, own), text(r, own + 1));

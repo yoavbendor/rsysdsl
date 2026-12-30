@@ -256,3 +256,118 @@ fn after_a_run(compiled: &CompiledWasm) -> std::collections::BTreeMap<String, f6
     }
     out
 }
+
+/// Writes formulas at random: the same ones in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % sides
+    }
+
+    fn mass(&mut self, depth: u32) -> String {
+        if depth == 0 {
+            return ["m", "g", "0.5 [kg]", "300.0 [g]", "m", "g"][self.roll(6) as usize].into();
+        }
+        let one = self.mass(depth - 1);
+        // A plain number has the unit of what it meets.
+        let other = match self.roll(3) {
+            0 => format!("{}.5", self.roll(9)),
+            _ => self.mass(depth - 1),
+        };
+        let (l, r) = match self.roll(2) {
+            0 => (one, other),
+            _ => (other, one),
+        };
+        match self.roll(10) {
+            0 | 1 => format!("({l} + {r})"),
+            2 => format!("({l} - {r})"),
+            3 => format!("({} * {})", self.ratio(depth - 1), self.mass(depth - 1)),
+            4 => format!("({} / {})", self.mass(depth - 1), self.ratio(depth - 1)),
+            5 => format!("(if {} then {l} else {r})", self.truth(depth - 1)),
+            6 => format!("min({l}, {r})"),
+            7 => format!("more({l}, {r})"),
+            8 => format!("(-{})", self.mass(depth - 1)),
+            _ => {
+                let all = self.mass(depth - 1);
+                format!("sqrt({all} * {all})")
+            }
+        }
+    }
+
+    fn ratio(&mut self, depth: u32) -> String {
+        match self.roll(4) {
+            0 => format!("({} / 700.0 [g])", self.mass(depth.saturating_sub(1))),
+            1 => "sin(angle)".into(),
+            2 => "2.0".into(),
+            _ => "count".into(),
+        }
+    }
+
+    fn truth(&mut self, depth: u32) -> String {
+        let depth = depth.saturating_sub(1);
+        let (l, r) = (self.mass(depth), self.mass(depth));
+        match self.roll(4) {
+            0 => format!("{l} < {r}"),
+            1 => format!("{l} >= 1.5"),
+            2 => format!("not ({l} < {r})"),
+            _ => format!("({l} > {r} or {r} > 0.4)"),
+        }
+    }
+}
+
+#[test]
+fn formulas_at_random_are_the_same_as_text() {
+    let mut dice = Dice(0x9E37_79B9_7F4A_7C15);
+    let units = ["g", "kg"];
+    for round in 0..12 {
+        let mut calcs = String::from("calc more(a: g, b: kg) -> g { a + b }\n");
+        let mut values = String::new();
+        for i in 0..25 {
+            let mut unit = || units[dice.roll(2) as usize];
+            let (m, g, out, kept) = (unit(), unit(), unit(), unit());
+            let (angle, body) = (["°", "rad"][dice.roll(2) as usize], dice.mass(3));
+            let params = format!("m: {m}, g: {g}, count: 1, angle: {angle}");
+            calcs += &format!(
+                "calc f{i}({params}) -> {out} {{ let x = {body}; x + {} }}\n",
+                dice.mass(1)
+            );
+            calcs += &format!("calc law{i}({params}) -> {out}/s (rate_of: Tank::x{i}) {{ ({body}) / 1.0 [min] }}\n");
+            values += &format!(
+                "attr x{i} = 1.0 [{kept}]; attr v{i} = f{i}(m, g, count, angle) [{kept}]\n"
+            );
+        }
+        let src = format!(
+            "pkg P {{ part Tank {{ attr m = 2.0 [kg]; attr g = 500.0 [g]; attr count = 4.0 [1]
+               attr angle = 30.0 [°]\n{values} }}\n{calcs} }}"
+        );
+        let mut session = MicroSession::new();
+        let report = session.apply_patch(&src, false);
+        assert!(
+            report.ok,
+            "{:#?}",
+            report.diagnostics.iter().find(|d| d.code != "never_used")
+        );
+        let (expected, got) = (
+            after_a_run(&session.emit_wasm()),
+            after_a_run(&compile_ir_to_wasm(&session.sysml_model())),
+        );
+        for (name, value) in expected {
+            let is_same = (value - got[&name]).abs() <= 1e-9 * value.abs().max(1.0);
+            let number = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+            let is_its = |l: &&str| {
+                l.contains(&format!("f{number}(")) || l.contains(&format!("law{number}("))
+            };
+            let lines: Vec<_> = src.lines().filter(is_its).collect();
+            assert!(
+                is_same,
+                "round {round}: {name} = {value}, but {} \n{lines:#?}\n{}",
+                got[&name],
+                session.emit_sysml()
+            );
+        }
+    }
+}

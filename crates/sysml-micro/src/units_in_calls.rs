@@ -11,7 +11,7 @@ use sysml_ir::{AttributeUsage, CalcDef, Formula, Model, Package, PackageMember};
 
 use crate::check_types::{unit_said, SymIndex};
 use crate::expr_text::text_of;
-use crate::infer::{unit_named, CalcSig, CalcSigs, Env, Infer};
+use crate::infer::{unit_in, unit_named, CalcSig, CalcSigs, Env};
 use crate::wasm_expr::{argument_units, factor};
 use crate::wasm_math::called_name;
 
@@ -119,15 +119,7 @@ struct Written<'i, 'a> {
 
 impl<'a> Written<'_, 'a> {
     fn unit(&self, expr: &'a Expr) -> DimVal<'a> {
-        let mut infer = Infer {
-            idx: self.idx,
-            calcs: self.calcs,
-            env: &self.env,
-            code: "",
-            elem: "",
-            diags: &mut Vec::new(),
-        };
-        infer.unit(expr)
+        unit_in(self.idx, self.calcs, &self.env, expr)
     }
 
     fn values(&self, old: &'a [AttributeUsage], new: &mut [AttributeUsage]) {
@@ -258,7 +250,7 @@ pub(crate) fn converted(expr: Expr, factor: Option<(f64, f64)>) -> Expr {
 }
 
 /// `expr` with `f` of each expression in it.
-fn map<'a>(expr: &'a Expr, f: impl Fn(&'a Expr) -> Expr) -> Expr {
+pub(crate) fn map<'a>(expr: &'a Expr, f: impl Fn(&'a Expr) -> Expr) -> Expr {
     let new = |e: &'a Expr| Box::new(f(e));
     match expr {
         Expr::WithUnit(e, unit) => Expr::WithUnit(new(e), unit.clone()),

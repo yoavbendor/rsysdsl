@@ -69,6 +69,24 @@ impl<'a> Env<'a> {
     }
 }
 
+/// The unit of `expr`; what is wrong in it was told before.
+pub(crate) fn unit_in<'a>(
+    idx: &SymIndex<'a>,
+    calcs: &'a CalcSigs,
+    env: &Env<'a>,
+    expr: &'a Expr,
+) -> DimVal<'a> {
+    let mut infer = Infer {
+        idx,
+        calcs,
+        env,
+        code: "",
+        elem: "",
+        diags: &mut Vec::new(),
+    };
+    infer.unit(expr)
+}
+
 /// Reads one formula of `elem`; what is wrong goes to `diags` with `code`.
 pub(crate) struct Infer<'i, 'a> {
     pub idx: &'i SymIndex<'a>,
@@ -157,7 +175,21 @@ impl<'a> Infer<'_, 'a> {
                 unit_named(Some(unit))
             }
             Expr::Ref(path) => self.name(path),
-            Expr::Neg(e) | Expr::Not(e) => self.unit(e),
+            Expr::Neg(e) => self.unit(e),
+            Expr::Not(e) => {
+                let before = self.diags.len();
+                let unit = self.unit(e);
+                if self.diags.len() == before && unit.kind != DimKind::Unknown && !self.is_truth(e)
+                {
+                    let of = text_of(e);
+                    self.error(
+                        "not_a_condition",
+                        format!("`not {of}` is not of something true or false"),
+                        format!("put what `not` is of in brackets: `not ({of} > 3.0)`"),
+                    );
+                }
+                unit
+            }
             Expr::If(c, t, e) => {
                 self.unit(c);
                 let (then, other) = (self.unit(t), self.unit(e));

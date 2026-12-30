@@ -11,7 +11,7 @@ use sysml_ir::Formula;
 
 use crate::check_types::SymIndex;
 use crate::expr_text::text_of;
-use crate::infer::{math_unit, unit_named, CalcSigs, Env, Infer};
+use crate::infer::{math_unit, unit_in, unit_named, CalcSigs, Env};
 use crate::wasm_encode::Body;
 use crate::wasm_math::{called_name, MathFn, MathLib};
 use crate::wasm_objects::{Kind, Objects, Slot, Start};
@@ -139,15 +139,7 @@ impl<'a> Gen<'_, 'a> {
     }
 
     pub fn unit(&self, scope: &Scope<'a>, expr: &'a Expr) -> DimVal<'a> {
-        let mut infer = Infer {
-            idx: self.idx,
-            calcs: self.calcs,
-            env: &scope.env,
-            code: "",
-            elem: "",
-            diags: &mut Vec::new(),
-        };
-        infer.unit(expr)
+        unit_in(self.idx, self.calcs, &scope.env, expr)
     }
 
     /// The value of `formula` in `unit`.

@@ -428,3 +428,29 @@ fn two_ports_that_fit_are_connected() {
     assert_eq!(rails("symmetric", ""), 1);
     assert_eq!(rails("symmetric", "connect a.r -> b.r"), 0);
 }
+
+/// `not a > b` is `(not a) > b`.
+#[test]
+fn not_needs_brackets() {
+    let src = |condition: &str| {
+        format!(
+            "pkg P {{ req R \"R-1\" {{ attr t = 0.0 [kg]; attr on : Boolean = true; require {condition} }}
+             part A {{ attr m = 1.0 [kg]; satisfy R id: \"R-1\" (bind t = m) }} }}"
+        )
+    };
+    for right in [
+        "not (t > 3.0)",
+        "not on and t < 3.0",
+        "not not (t > 3.0)",
+        "not (on or t > 3.0)",
+    ] {
+        let report = MicroSession::new().apply_patch(&src(right), false);
+        assert!(report.ok, "{right}: {:#?}", report.diagnostics);
+    }
+    for wrong in ["not t > 3.0", "not (t) > 3.0", "on and not t > 3.0"] {
+        let report = MicroSession::new().apply_patch(&src(wrong), false);
+        let found = &report.diagnostics[0];
+        assert_eq!(found.code, "not_a_condition", "{wrong}: {found:#?}");
+        assert!(found.fix.contains("not (t > 3.0)"), "{found:#?}");
+    }
+}

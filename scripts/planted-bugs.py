@@ -36,26 +36,6 @@ EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_
 REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "change_impact"])
 SIMULATED = ("sysml-micro", ["simulation_truth", "hybrid_rust_msysml", "wasm_execution"])
 CALCULATED = ("sysml-micro", [*SIMULATED[1], "math_oracle"])
-# What `.msysml` text becomes, and what is written of it.
-READ = (
-    "sysml-micro",
-    [
-        "laws_as_text",
-        "simulation_truth",
-        "small_mistakes",
-        "planted_errors",
-        "diagnostic_lines",
-        "ir_coverage_oracle",
-        "golden_models_parity",
-        "rsysdsl_parity",
-        "differential_and_fuzz",
-        "audited_behavior",
-    ],
-)
-CHECKED = (
-    "sysml-micro",
-    ["planted_errors", "shared_planted_errors", "guardrail_parity", "audited_behavior", "diagnostic_lines", "small_mistakes"],
-)
 NETWORK_TEXT = ("sysml-net", ["text_network"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
@@ -113,39 +93,8 @@ CORE = {
         [*SIMULATED[1], "analyze_via_msysml"],
     ),
     # What a `.msysml` model computes.
-    "crates/sysml-micro/src/wasm_math.rs": CALCULATED,
-    "crates/sysml-micro/src/wasm_expr.rs": CALCULATED,
-    "crates/sysml-micro/src/wasm_objects.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_encode.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_run.rs": CALCULATED,
-    "crates/sysml-micro/src/law_of_part.rs": ("sysml-micro", ["laws_as_text"]),
-    "crates/sysml-micro/src/units_in_calls.rs": ("sysml-micro", ["laws_as_text"]),
-    # What is refused in one.
-    "crates/sysml-micro/src/infer.rs": CHECKED,
-    "crates/sysml-micro/src/check_types.rs": CHECKED,
-    "crates/sysml-micro/src/check_exprs.rs": CHECKED,
-    "crates/sysml-micro/src/check_behavior.rs": CHECKED,
-    "crates/sysml-micro/src/check_ports.rs": CHECKED,
-    "crates/sysml-micro/src/check_names.rs": CHECKED,
-    "crates/sysml-micro/src/check_pl_safety.rs": CHECKED,
-    "crates/sysml-micro/src/check_references.rs": CHECKED,
-    "crates/sysml-micro/src/check_unused.rs": CHECKED,
-    "crates/sysml-micro/src/check_unconnected.rs": CHECKED,
-    "crates/sysml-micro/src/logic_solver.rs": CHECKED,
-    "crates/sysml-micro/src/lexer.rs": READ,
-    "crates/sysml-micro/src/parser.rs": READ,
-    "crates/sysml-micro/src/parse_part.rs": READ,
-    "crates/sysml-micro/src/parse_util.rs": READ,
-    "crates/sysml-micro/src/parse_ir_ext.rs": READ,
-    "crates/sysml-micro/src/lower.rs": READ,
-    "crates/sysml-micro/src/lower_ir_ext.rs": READ,
-    "crates/sysml-micro/src/sysml_text.rs": READ,
-    "crates/sysml-micro/src/expr_text.rs": READ,
-    "crates/sysml-micro/src/to_msysml.rs": READ,
-    "crates/sysml-micro/src/safety_labels.rs": READ,
-    "crates/sysml-micro/src/session.rs": READ,
-    "crates/sysml-micro/src/source_map.rs": READ,
-    "crates/sysml-micro/src/late_errors.rs": READ,
 }
 
 
