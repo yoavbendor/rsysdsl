@@ -521,8 +521,9 @@ fn agents_control_a_run_while_a_live_feed_streams() {
     let mut agent = Agent::connect(&addr, "patcher");
     let mut watcher = Agent::connect(&addr, "watcher");
     let revision = agent.ask(r#""op":"resume""#)["revision"].as_u64().unwrap();
+    let (seen, sees) = std::sync::mpsc::channel::<()>();
     let watch = std::thread::spawn(move || {
-        let (mut last, mut streamed_at) = (0.0, Vec::new());
+        let (mut last, mut injected) = (0.0, 0);
         loop {
             let state = watcher.ask(r#""op":"get_state""#)["result"].clone();
             let now = state["now_s"].as_f64().unwrap();
@@ -537,14 +538,13 @@ fn agents_control_a_run_while_a_live_feed_streams() {
                 now <= horizon + 1e-9,
                 "{now} is ahead of the feed ({horizon})"
             );
-            streamed_at.push(state["feed"]["packets_injected"].as_u64().unwrap());
+            let frames = state["feed"]["packets_injected"].as_u64().unwrap();
+            if frames > injected {
+                injected = frames;
+                let _ = seen.send(());
+            }
             std::thread::sleep(Duration::from_millis(3));
         }
-        streamed_at.dedup();
-        assert!(
-            streamed_at.len() > 3,
-            "not watched while it streamed: {streamed_at:?}"
-        );
         watcher
     });
     for i in 1..=2 {
@@ -555,16 +555,28 @@ fn agents_control_a_run_while_a_live_feed_streams() {
         assert_eq!(resp["result"]["restarted"], false);
         assert_eq!(resp["revision"], revision + i);
     }
+    // The feed goes on until it was watched while it streamed.
+    for _ in 0..4 {
+        let seen = sees.recv_timeout(Duration::from_secs(30));
+        seen.expect("frames arrive while the feed streams");
+    }
     done.send(()).unwrap();
     let frames = producer.join().unwrap();
     let mut watcher = watch.join().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // On a busy machine the run is slower than the clock: it has to go on, not to be there in time.
+    let (mut last, mut moved_at) = (0.0, std::time::Instant::now());
     let state = loop {
         let state = watcher.ask(r#""op":"get_state""#)["result"].clone();
         if state["feed"]["packets_injected"] == frames {
             break state;
         }
-        assert!(std::time::Instant::now() < deadline, "{state}");
+        let now = state["now_s"].as_f64().unwrap();
+        if now > last {
+            (last, moved_at) = (now, std::time::Instant::now());
+        }
+        let is_moving = moved_at.elapsed() < Duration::from_secs(10);
+        assert!(is_moving && now < 60.0, "{state}");
+        std::thread::sleep(Duration::from_millis(5));
     };
     assert_eq!(state["feed"]["packets_dropped_backpressure"], 0);
     assert_eq!(state["changes"].as_array().unwrap().len(), 2);

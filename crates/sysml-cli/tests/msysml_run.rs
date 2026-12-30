@@ -171,6 +171,49 @@ fn a_new_model_is_checked_and_converted() {
     assert!(is_ok, "{trip:#} {errors}");
 }
 
+/// The commands that `new` tells a user to go on with work: the full check, a simulation in WebAssembly
+/// that computes what the model says, and the page.
+#[test]
+fn a_new_model_runs_with_the_commands_that_new_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let rsysdsl = |line: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rsysdsl"));
+        let out = command.current_dir(&dir).args(line.split(' ')).output();
+        let out = out.unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{line}: {errors}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap_or_default()
+    };
+    let new = rsysdsl("new tea_boiler.msysml");
+    let next = new["next_steps"].as_array().unwrap().iter();
+    let next: Vec<_> = next
+        .map(|l| l.as_str().unwrap().strip_prefix("rsysdsl ").unwrap())
+        .collect();
+    let [check, run, paint] = next[..] else {
+        panic!("{next:?}");
+    };
+
+    let checked = rsysdsl(check);
+    assert_eq!(checked["ok"], true, "{checked:#}");
+    assert_eq!(checked["stage_reached"], "model-check", "{checked:#}");
+
+    // 10 s: the fan goes on, and off again after 5 s; the plate cools from 350 K to the air's 300 K.
+    let ran = rsysdsl(run);
+    assert_eq!(ran["requirements"]["PlateLimit"], true, "{ran:#}");
+    assert_eq!(ran["requirements"]["PowerLimit"], true, "{ran:#}");
+    let modes = ran["history"].as_array().unwrap().iter();
+    let modes: Vec<_> = modes.map(|h| h["mode"].as_str().unwrap()).collect();
+    assert_eq!(modes, ["Off", "On", "Off"], "{ran:#}");
+    let temp = ran["attrs"]["Plate::temp"].as_f64().unwrap();
+    let expected = 300.0 + 50.0 * (-1.0_f64).exp();
+    assert!((temp - expected).abs() < 1e-4, "{temp}, not {expected}");
+
+    rsysdsl(paint);
+    let mut files = fs::read_dir(dir.path()).unwrap().flatten();
+    let is_page = |f: fs::DirEntry| f.path().extension().is_some_and(|e| e == "html");
+    assert!(files.any(is_page), "no page");
+}
+
 /// A step that only has a name does nothing in a run, and what comes after it still happens.
 #[test]
 fn a_run_goes_on_after_a_step_that_has_only_a_name() {

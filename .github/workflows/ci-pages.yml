@@ -159,6 +159,12 @@ jobs:
           fi
           cargo test -p sysml-lift --test damaged_input --test agreement -- --nocapture
 
+      # What `rsysdsl new` writes for a Rust model and for a product line builds, tests and audits.
+      # The `.msysml` one is in the suite above: `a_new_model_runs_with_the_commands_that_new_names`.
+      - name: Rust starter projects (nightly)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: cargo test -p sysml-cli --test cli_e2e scaffold_builds -- --ignored --nocapture
+
       - name: Measure sysml-net test coverage (at least 93 % of the lines)
         if: github.event_name != 'pull_request'
         run: python3 scripts/coverage.py -p sysml-net --min sysml-net=93
