@@ -63,6 +63,7 @@ const JOBS: &[(&str, &[&str])] = &[
             "net-import",
             "net-export",
             "net-config",
+            "net-wasm",
         ],
     ),
 ];

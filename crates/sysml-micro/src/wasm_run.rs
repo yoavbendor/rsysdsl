@@ -3,7 +3,7 @@
 //! Runs `asysdsl`-generated `.wasm` modules directly in-process with zero external runtime,
 //! identical behavior across Linux/macOS/Windows/CI/sandboxes, and guaranteed fuel termination.
 
-use wasmi::{Config, Engine, Instance, Linker, Module, Store, Val};
+use wasmi::{Config, Engine, ExternType, Instance, Linker, Module, Store, Val, ValType};
 
 /// In-process deterministic WebAssembly runner backed by `wasmi`.
 pub struct WasmRunner {
@@ -26,7 +26,37 @@ impl WasmRunner {
         store
             .set_fuel(fuel)
             .map_err(|e| format!("wasmi set_fuel error: {e}"))?;
-        let linker = Linker::new(&engine);
+        let mut linker = Linker::new(&engine);
+        for imp in module.imports() {
+            if let ExternType::Func(ft) = imp.ty() {
+                let res_tys: Vec<ValType> = ft.results().to_vec();
+                linker
+                    .func_new(
+                        imp.module(),
+                        imp.name(),
+                        ft.clone(),
+                        move |_caller, _params, results| {
+                            for (slot, ty) in results.iter_mut().zip(&res_tys) {
+                                *slot = match ty {
+                                    ValType::I32 => Val::I32(0),
+                                    ValType::I64 => Val::I64(0),
+                                    ValType::F32 => Val::F32(0.0.into()),
+                                    ValType::F64 => Val::F64(0.0.into()),
+                                    _ => Val::I32(0),
+                                };
+                            }
+                            Ok(())
+                        },
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "wasmi stub import `{}`.`{}` error: {e}",
+                            imp.module(),
+                            imp.name()
+                        )
+                    })?;
+            }
+        }
         let instance = linker
             .instantiate_and_start(&mut store, &module)
             .map_err(|e| format!("wasmi instantiate error: {e}"))?;
@@ -92,6 +122,24 @@ impl WasmRunner {
             .get_typed_func::<i32, i32>(&self.store, name)
             .map_err(|e| format!("missing/mismatched export `{name}`: {e}"))?;
         f.call(&mut self.store, arg)
+            .map_err(|e| format!("trap in `{name}`: {e}"))
+    }
+
+    pub fn call_i32_i32_i32(&mut self, name: &str, a: i32, b: i32) -> Result<i32, String> {
+        let f = self
+            .instance
+            .get_typed_func::<(i32, i32), i32>(&self.store, name)
+            .map_err(|e| format!("missing/mismatched export `{name}`: {e}"))?;
+        f.call(&mut self.store, (a, b))
+            .map_err(|e| format!("trap in `{name}`: {e}"))
+    }
+
+    pub fn call_i32_i32_void(&mut self, name: &str, a: i32, b: i32) -> Result<(), String> {
+        let f = self
+            .instance
+            .get_typed_func::<(i32, i32), ()>(&self.store, name)
+            .map_err(|e| format!("missing/mismatched export `{name}`: {e}"))?;
+        f.call(&mut self.store, (a, b))
             .map_err(|e| format!("trap in `{name}`: {e}"))
     }
 

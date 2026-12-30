@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Headless Chromium smoke check for the 3-panel `.msysml` + live SDV network playground."""
 
+import argparse
+import json
 import os
+import struct
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -109,11 +114,112 @@ def check_a_phone(browser, url: str, errors: list) -> None:
     page.close()
 
 
+def _pad4(data: bytes) -> bytes:
+    rem = len(data) & 3
+    return data + (b"\x00" * ((4 - rem) & 3))
+
+
+def _pcapng_block(btype: int, body: bytes) -> bytes:
+    padded = _pad4(body)
+    total = 12 + len(padded)
+    return struct.pack("<II", btype, total) + padded + struct.pack("<I", total)
+
+
+def build_synthetic_pcapng(if_name: str = "frontCamL", frames: int = 4) -> bytes:
+    shb = _pcapng_block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1))
+    name_b = if_name.encode("utf-8")
+    opts = (
+        struct.pack("<HH", 2, len(name_b))
+        + _pad4(name_b)
+        + struct.pack("<HHBxxx", 9, 1, 9)
+        + struct.pack("<HH", 0, 0)
+    )
+    idb = _pcapng_block(0x00000001, struct.pack("<HHI", 1, 0, 65535) + opts)
+    out = bytearray(shb + idb)
+    for i in range(frames):
+        frame = bytearray(64)
+        frame[0:6] = b"\xff\xff\xff\xff\xff\xff"
+        frame[6:12] = b"\x02\x00\x00\x00\x00\x02"
+        struct.pack_into(">HHH", frame, 12, 0x8100, (5 << 13) | 100, 0x0800)
+        frame[18:22] = b"PIPE"
+        struct.pack_into(">I", frame, 22, i)
+        ts = (i + 1) * 10_000_000
+        body = struct.pack("<IIIII", 0, (ts >> 32) & 0xFFFFFFFF, ts & 0xFFFFFFFF, len(frame), len(frame)) + bytes(frame)
+        out.extend(_pcapng_block(0x00000006, body))
+    return bytes(out)
+
+
+def check_browser_pcapng(page) -> None:
+    """Verify browser Rec/Save .pcapng and Feed .pcapng controls on the SDV network."""
+    page.click("#net-cap-btn")
+    page.wait_for_function(
+        "() => document.getElementById('net-cap-btn').classList.contains('active-rec')",
+        timeout=5000,
+    )
+    page.wait_for_timeout(450)
+    page.click("#net-cap-btn")
+    cap = page.evaluate(
+        "() => window.__rsysdslLastCapture ? { total: window.__rsysdslLastCapture.totalBytes, magic: Array.from(window.__rsysdslLastCapture.bytes.slice(0, 4)) } : null"
+    )
+    assert cap and cap["total"] > 64, f"expected captured PCAPNG > 64 B, got {cap}"
+    assert cap["magic"] == [0x0A, 0x0D, 0x0D, 0x0A], f"bad PCAPNG SHB magic: {cap['magic']}"
+
+    with tempfile.NamedTemporaryFile(suffix=".pcapng", delete=False) as tf:
+        tf.write(build_synthetic_pcapng("frontCamL", 4))
+        feed_path = tf.name
+    try:
+        page.set_input_files("#net-feed-file", feed_path)
+        page.wait_for_function("() => (window.__rsysdslFeedInjected || 0) >= 4", timeout=8000)
+    finally:
+        os.unlink(feed_path)
+
+
+def check_cli_net_wasm(cli_bin: Path, wasm_path: Path) -> None:
+    """Verify localhost `rsysdsl net-wasm` streams PCAPNG from stdin into wasmi and captures to disk."""
+    repo = Path(__file__).resolve().parent.parent
+    model = repo / "examples/sdv/sdv.msysml"
+    pcap_in = build_synthetic_pcapng("frontCamL", 4)
+    with tempfile.TemporaryDirectory() as tmp:
+        out_pcap = Path(tmp) / "sdv_out.pcapng"
+        proc = subprocess.run(
+            [
+                str(cli_bin),
+                "net-wasm",
+                "--wasm",
+                str(wasm_path),
+                "--model",
+                str(model),
+                "--duration",
+                "0.2",
+                "--feed",
+                "-",
+                "--feed-map",
+                "frontCamL=frontCamL.eth",
+                "--pcapng",
+                str(out_pcap),
+                "--capture",
+                "*.swCore.*",
+            ],
+            input=pcap_in,
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"rsysdsl net-wasm failed ({proc.returncode}): {proc.stderr.decode()}"
+        summary = json.loads(proc.stdout.decode())
+        assert summary["feed_injected"] >= 4, f"expected >= 4 fed frames, got {summary}"
+        assert summary["captured_bytes"] > 64, f"expected captured bytes > 64, got {summary}"
+        raw = out_pcap.read_bytes()
+        assert raw[:4] == b"\x0a\x0d\x0d\x0a", "captured PCAPNG missing SHB magic"
+        assert raw.count(b"PIPE") >= 4, f"expected >= 4 PIPE frames in captured PCAPNG, found {raw.count(b'PIPE')}"
+
+
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: check-msysml-playground.py PAGE.html", file=sys.stderr)
-        return 2
-    page_path = Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser(description="Smoke check for the .msysml playground and WASM PCAPNG I/O.")
+    parser.add_argument("page", help="Path to msysml-playground.html")
+    parser.add_argument("--cli", type=Path, default=None, help="Optional path to rsysdsl binary to test `net-wasm` pipe")
+    parser.add_argument("--wasm", type=Path, default=None, help="Optional path to msysml_playground.wasm for `net-wasm`")
+    args = parser.parse_args()
+    page_path = Path(args.page).resolve()
     if not page_path.is_file():
         print(f"missing page: {page_path}", file=sys.stderr)
         return 1
@@ -224,6 +330,9 @@ def main() -> int:
         page.wait_for_timeout(450)
         assert "active-storm" in (page.get_attribute("#net-ota-btn", "class") or "")
 
+        # Verify browser Rec/Save .pcapng and Feed .pcapng controls on the live SDV simulation.
+        check_browser_pcapng(page)
+
         # Switch back to Diagram tab, break the model, assert red underline & jump.
         page.click("#tab-diagram")
         page.click("#break-btn")
@@ -311,6 +420,8 @@ def main() -> int:
     if errors:
         print("browser errors:\n" + "\n".join(errors), file=sys.stderr)
         return 1
+    if args.cli and args.wasm:
+        check_cli_net_wasm(args.cli.resolve(), args.wasm.resolve())
     print(
         f"OK: {page_path} (view={view_len} B, paint={paint_len} B, "
         f"net={int(box['width'])}x{int(box['height'])}, frames={frames}, "

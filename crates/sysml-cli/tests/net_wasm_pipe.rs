@@ -1,0 +1,177 @@
+//! CLI tests for `rsysdsl net-wasm` (streaming PCAPNG stdin/file feed & capture via `wasmi`).
+#![cfg(feature = "net")]
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use sysml_net::pcapng::{self, CapturedPacket, LINKTYPE_ETHERNET};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_rsysdsl")
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn synthetic_sensor_pcapng(if_name: &str, frames: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    pcapng::write_section(&mut out, Some("net-wasm-pipe-test")).expect("shb");
+    pcapng::write_interface(&mut out, (LINKTYPE_ETHERNET, 0), if_name, &[]).expect("idb");
+    for i in 0..frames {
+        let mut frame = vec![0u8; 64];
+        frame[0..6].copy_from_slice(&[0xff; 6]);
+        frame[6..12].copy_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        frame[12..14].copy_from_slice(&0x8100u16.to_be_bytes());
+        frame[14..16].copy_from_slice(&((5u16 << 13) | 100u16).to_be_bytes());
+        frame[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
+        frame[18..22].copy_from_slice(b"PIPE");
+        frame[22..26].copy_from_slice(&(i as u32).to_be_bytes());
+        let pkt = CapturedPacket {
+            interface: 0,
+            raw_time: (i as u64 + 1) * 10_000_000,
+            original_len: frame.len() as u32,
+            bytes: &frame,
+        };
+        pcapng::write_packet(&mut out, &pkt, &[]).expect("epb");
+    }
+    out
+}
+
+#[test]
+fn net_wasm_help_and_missing_wasm_report_clean_errors() {
+    let help = Command::new(bin())
+        .args(["net-wasm", "--help"])
+        .output()
+        .expect("run rsysdsl net-wasm --help");
+    assert!(help.status.success(), "help failed: {:?}", help);
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(stdout.contains("--feed"), "missing --feed in help");
+    assert!(stdout.contains("--pcapng"), "missing --pcapng in help");
+
+    let missing = Command::new(bin())
+        .args([
+            "net-wasm",
+            "--wasm",
+            "/nonexistent/msysml_playground.wasm",
+            "--model",
+            "examples/sdv/sdv.msysml",
+        ])
+        .current_dir(repo_root())
+        .output()
+        .expect("run rsysdsl net-wasm with missing wasm");
+    assert_eq!(missing.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains("failed to read wasm"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
+#[test]
+fn net_wasm_streams_pcapng_from_stdin_and_captures_to_disk_when_wasm_built() {
+    let wasm = std::env::var_os("RSYSDSL_PLAYGROUND_WASM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            repo_root().join("target/wasm32-unknown-unknown/release/msysml_playground.wasm")
+        });
+    if !wasm.is_file() {
+        // `msysml_playground.wasm` is built by `scripts/build-msysml-playground.py` in the `pages`
+        // CI job; `rust-tests` validates the CLI surface above while `pages` runs this full pipe.
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let model_path = tmp.path().join("mini_net.msysml");
+    std::fs::write(
+        &model_path,
+        r#"pkg MiniNet {}
+net Mini {
+  gptp grandmaster host
+  sensor frontCamL [eth: 1 Gbps vlan 100]
+  switch swCore [a b: 1 Gbps vlan 100]
+  ecu host [eth: 1 Gbps vlan 100]
+  link l1 frontCamL.eth <-> swCore.a
+  link l2 swCore.b <-> host.eth
+  stream cam frontCamL.eth -> host.eth vlan 100 { bytes 512; period 50 ms; deadline 20 ms }
+}
+"#,
+    )
+    .expect("write mini_net.msysml");
+    let out_pcap = tmp.path().join("mini_capture.pcapng");
+    let input_pcap = synthetic_sensor_pcapng("frontCamL", 4);
+
+    let mut child = Command::new(bin())
+        .args([
+            "net-wasm",
+            "--wasm",
+            wasm.to_str().expect("wasm path"),
+            "--model",
+            model_path.to_str().expect("model path"),
+            "--duration",
+            "0.2",
+            "--feed",
+            "-",
+            "--feed-map",
+            "frontCamL=frontCamL.eth",
+            "--pcapng",
+            out_pcap.to_str().expect("out path"),
+            "--capture",
+            "*.swCore.*",
+        ])
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn rsysdsl net-wasm");
+
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(&input_pcap)
+        .expect("write pcapng to stdin");
+
+    let output = child.wait_with_output().expect("wait rsysdsl net-wasm");
+    assert!(
+        output.status.success(),
+        "net-wasm failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let summary: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("valid JSON summary");
+    assert!(
+        summary["feed_injected"].as_u64().unwrap_or(0) >= 4,
+        "expected >= 4 fed frames, got {summary}"
+    );
+    assert!(
+        summary["captured_bytes"].as_u64().unwrap_or(0) > 64,
+        "expected captured PCAPNG bytes, got {summary}"
+    );
+
+    let captured = std::fs::read(&out_pcap).expect("read captured pcapng");
+    let mut off = 0usize;
+    let mut le = None;
+    let mut found_pipe = 0usize;
+    while let Ok(Some((block, next))) = pcapng::next_block(&captured[off..], &mut le) {
+        off += next;
+        if block.kind == pcapng::PACKET {
+            if let Ok(pkt) = CapturedPacket::read(&block) {
+                if pkt.bytes.windows(4).any(|w| w == b"PIPE") {
+                    found_pipe += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        found_pipe >= 4,
+        "expected replayed PIPE frames in captured PCAPNG, found {found_pipe}"
+    );
+}
