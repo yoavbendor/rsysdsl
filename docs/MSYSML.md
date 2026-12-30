@@ -191,8 +191,8 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | --- | --- |
 | `bytes 40000`, `period 33 ms`, `phase 2 ms` | size and time of each frame (1400 bytes and 10 ms if not given), and when the first is sent |
 | `deadline 10 ms` | a later frame counts as late |
-| `pattern paced\|single_burst\|per_line_burst`, `active_fraction 0.8`, `lines 32` | how a frame is spread over its period |
-| `udp_payload 1400`, `ip v4\|v6` | how it is cut into packets |
+| `pattern paced\|single_burst\|per_line_burst`, `active_fraction 0.8`, `lines 32` | how a frame is spread over its period; `paced`, evenly, if not given |
+| `udp_payload 1400`, `ip v4\|v6` | how it is cut into packets; these are IPv4 with 1400 bytes each if not given |
 | `group "video"`, `broadcast` | sent once to all with the same group, or to all |
 
 ## Try it

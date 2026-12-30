@@ -190,6 +190,17 @@ fn what_the_text_says_of_the_stations_is_in_them() {
     assert_eq!(diag.eth.link_speed_bps, kbps(500.0));
 }
 
+/// The port `eth` is the main one wherever it stands; without one, the first is.
+#[test]
+fn the_main_port_of_a_station_is_eth_or_the_first() {
+    let net = parse("net N {\n  ecu a [aux eth]\n  ecu b [p0 p1]\n}").unwrap();
+    let ports = |i: usize| {
+        let (ports, _) = net.nodes[i].part.device().ports_and_clock();
+        ports.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!((ports(0), ports(1)), (vec!["eth", "aux"], vec!["p0", "p1"]));
+}
+
 #[test]
 fn what_the_text_says_of_the_switches_is_in_them() {
     let net = parse(FULL).unwrap();
@@ -314,6 +325,20 @@ fn what_the_text_says_of_the_traffic_is_in_it() {
         (service.events.as_slice(), service.ready_time_s),
         (&["brakeCmd".to_string()][..], ms(10.0))
     );
+}
+
+/// What a stream does not say, the guide does: 1400 B every 10 ms, evenly sent, in VLAN 1.
+#[test]
+fn a_stream_without_settings_has_those_of_the_guide() {
+    let net = "net N {\n  ecu a [eth]\n  ecu b [eth]\n  stream s a.eth -> b.eth\n}";
+    let stream = &parse(net).unwrap().streams[0];
+    assert_eq!(stream.bytes_per_frame, Some(Bytes(1400.0)));
+    let release = stream.release.as_ref().unwrap();
+    assert_eq!(release.period_s, Some(ms(10.0)));
+    assert_eq!(release.pattern, TxPattern::Paced);
+    let packets = stream.packetization.as_ref().unwrap();
+    assert_eq!(packets.udp_payload_b, Bytes(1400.0));
+    assert_eq!((packets.vid, packets.pcp), (Some(1), 0));
 }
 
 /// A camera, a switch and an ECU; `IN_SWITCH` and `IN_CAM` stand where a test adds a line.
@@ -545,6 +570,10 @@ fn a_wrong_statement_is_an_error_with_its_line() {
         ("mipi m from cam", "needs `to ecu.input`"),
         (
             "mipi m from cam to host.c fps 30 transfer 50 ms",
+            "transfer must fit in a frame's time",
+        ),
+        (
+            "mipi m from cam to host.c fps 30 transfer 0 ms",
             "transfer must fit in a frame's time",
         ),
         ("pipeline p on host", "needs `in` an input"),
