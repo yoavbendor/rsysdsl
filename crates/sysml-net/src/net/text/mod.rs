@@ -140,14 +140,14 @@ fn main_domain(line: &mut Line, gptp: &mut GptpDomain, later: &mut Later) -> Res
             "grandmaster" => gptp.grandmaster = Some(later.node(line)?),
             "sync_interval" => {
                 let s = line.time("sync_interval")?.0;
-                let log = s.log2().round();
-                if s.is_nan() || s <= 0.0 || (s.log2() - log).abs() > 1e-3 {
+                let log = s.log2().round() as i32;
+                if s <= 0.0 || f64::powi(2.0, log) != s {
                     return Err(line.error(
                         "sync_interval is a power of two in seconds: 1 s, 500 ms, 250 ms, \
                          125 ms, 62.5 ms, 31.25 ms",
                     ));
                 }
-                gptp.profile.log_sync_interval = log as i32;
+                gptp.profile.log_sync_interval = log;
             }
             "kp" => later.kp = Some(line.number("kp")?),
             "ki" => later.ki = Some(line.number("ki")?),

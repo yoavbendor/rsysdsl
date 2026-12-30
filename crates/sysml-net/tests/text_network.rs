@@ -2,8 +2,9 @@
 //! the language does not have is an error with its line.
 
 use sysml_ir::Verdict;
+use sysml_net::check::{check_all, Finding, Severity};
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
-use sysml_net::net::text::parse;
+use sysml_net::net::text::{check, parse};
 use sysml_net::net::*;
 use sysml_net::sim::{LiveSim, RunSummary};
 use sysml_net::spec::NetSpec;
@@ -478,15 +479,21 @@ fn a_wrong_statement_is_an_error_with_its_line() {
     let wrong = [
         ("bogus 1", "unknown network keyword `bogus`"),
         ("duration nope", "invalid number `nope`"),
+        ("duration :", "expected duration, found `:`"),
         ("trace other", "unknown trace level `other`"),
         ("gptp grandmaster nobody", "there is no node `nobody`"),
         (
             "gptp sync_interval 100 ms",
             "sync_interval is a power of two",
         ),
+        ("gptp sync_interval 0", "sync_interval is a power of two"),
+        ("gptp sync_interval -1 s", "sync_interval is a power of two"),
         ("sync_domain", "expected sync_domain name"),
         ("sensor", "expected node name"),
+        ("sensor 9s", "expected node name, found `9s`"),
+        ("sensor s-1", "expected node name, found `s-1`"),
         ("sensor s [eth", "expected a port name"),
+        ("sensor s [eth: 0 Gbps]", "speed must be above 0, not 0"),
         ("sensor s []", "`[ ]` names no port"),
         ("sensor s [a a]", "two ports `a`"),
         ("ecu cam", "`cam` is already the name in line 4"),
@@ -495,6 +502,14 @@ fn a_wrong_statement_is_an_error_with_its_line() {
             "expected `<->`, found `host.eth`",
         ),
         ("link l cam <-> host.eth", "expected `node.port`"),
+        (
+            "link l cam. <-> host.eth",
+            "expected `node.port`, got `cam.`",
+        ),
+        (
+            "link l .eth <-> host.eth",
+            "expected `node.port`, got `.eth`",
+        ),
         (
             "link l cam.eth <-> host.p7",
             "`host` has no port `p7`; it has eth",
@@ -612,4 +627,36 @@ fn the_network_of_the_guide_meets_its_requirements() {
     let (net, _) = after.split_once("```").unwrap();
     let summary = run(&format!("net {net}"));
     assert_eq!(summary.status, Verdict::Pass, "{:#?}", summary.requirements);
+}
+
+/// A check of the text gives what must be changed, and not what the text allows or a mere note.
+#[test]
+fn a_check_gives_what_the_text_does_not_allow() {
+    // 10.2 Mbit/s on average.
+    let slow = |allowed: &str| {
+        small("", "")
+            .replace("cam [eth: 1 Gbps", "cam [eth: 5 Mbps")
+            .replace("sw.a delay 20 ns", &format!("sw.a delay 20 ns {allowed}"))
+    };
+    let found = |text: &str| {
+        let (net, found) = check(text).unwrap();
+        assert_eq!(net.streams[0].name, "video");
+        let of = |f: Finding| (f.check, f.severity);
+        found.into_iter().map(of).collect::<Vec<_>>()
+    };
+    let overload = ("link_overload".to_string(), Severity::Error);
+    assert_eq!(found(&slow("")), [overload]);
+    assert_eq!(found(&slow("allow \"link_overload:a test\"")), []);
+    // Two streams that meet are worth a note, and no more.
+    let two = small("", "").replace("[a b:", "[a b c:").replace(
+        "  req R_VID",
+        "  sensor cam2 [eth: 1 Gbps vlan 100]
+  link l3 cam2.eth <-> sw.c
+  stream more cam2.eth -> host.eth vlan 100 pcp 5
+  req R_VID",
+    );
+    let (all, _) = check_all(&parse(&two).unwrap().to_spec().unwrap());
+    let notes: Vec<_> = all.iter().map(|f| f.severity).collect();
+    assert_eq!(notes, [Severity::Info]);
+    assert_eq!(found(&two), []);
 }
