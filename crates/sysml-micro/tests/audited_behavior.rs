@@ -101,3 +101,57 @@ fn a_calc_has_a_name_of_its_own() {
     let src = "pkg P { calc max(a: W, b: W) -> W { a } }";
     assert_eq!(first_code(src), "reserved_name");
 }
+
+fn sysml(body: &str) -> String {
+    let src = format!(
+        "pkg P {{\n  part H {{ attr p = 1.0 [W]; attr step = 1.0 [1] }}\n  action Do(h: &mut H) {{\n{body}\n  }}\n}}"
+    );
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(&src, true);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    session.emit_sysml()
+}
+
+/// Steps and assignments happen in the order of the text, and all before `done`.
+#[test]
+fn an_action_keeps_the_order_of_its_steps_and_assignments() {
+    let text = sysml(
+        "    step begin\n    h.p = 2.0\n    /// Until it is warm.\n    step second\n    h.p = 3.0",
+    );
+    let at = |what: &str| {
+        text.find(what)
+            .unwrap_or_else(|| panic!("no {what} in\n{text}"))
+    };
+    let order = [
+        "first start",
+        "action begin",
+        ":= 2.0",
+        "action second",
+        ":= 3.0",
+        "done;",
+    ];
+    let places: Vec<_> = order.iter().map(|w| at(w)).collect();
+    assert!(places.is_sorted(), "{places:?}\n{text}");
+    assert!(text.contains("Until it is warm."), "{text}");
+}
+
+#[test]
+fn a_value_may_be_named_step() {
+    let text = sysml("    h.step = h.step + 1.0");
+    assert!(text.contains("h.step := h.step + 1"), "{text}");
+    let own = "pkg P { part H { attr step = 1.0 [1] } action Do(step: &mut H) { step.step = 2.0; step go } }";
+    let mut session = MicroSession::new();
+    assert!(session.apply_patch(own, false).ok);
+    assert!(session.emit_sysml().contains("action go"));
+}
+
+#[test]
+fn two_steps_of_one_name_are_refused() {
+    let src = "pkg P {\n  action Do {\n    step a\n    step a\n  }\n}";
+    let report = MicroSession::new().apply_patch(src, false);
+    let first = &report.diagnostics[0];
+    assert!(
+        !report.ok && first.problem.contains("two steps `a`"),
+        "{first:?}"
+    );
+}

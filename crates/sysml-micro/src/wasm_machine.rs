@@ -264,8 +264,14 @@ impl<'a> Machines<'_, '_, 'a> {
     /// not simulated, nothing may look like a result.
     fn steps(&self, scope: &Scope<'a>, steps: &'a [BodyStep], is_known: bool, b: &mut Body) {
         let mut is_known = is_known;
-        for step in steps {
+        for (i, step) in steps.iter().enumerate() {
             match &step.node {
+                node if is_begin_or_end(node, i, steps.len()) => {}
+                ActionNode::Perform(usage) if is_only_a_name(usage) => {
+                    let name = &usage.name;
+                    let problem = format!("the step `{name}` has only a name: it changes nothing");
+                    self.gen.problem(scope, problem);
+                }
                 ActionNode::Assign { target, value } => {
                     self.assign(scope, target, is_known.then_some(value), b);
                 }
@@ -325,6 +331,27 @@ impl<'a> Machines<'_, '_, 'a> {
         b.f64_store(Slot::offset(slot));
         self.refresh(b);
     }
+}
+
+/// `first start;` as the first, and `then done;` as the last of `count` steps.
+fn is_begin_or_end(node: &ActionNode, i: usize, count: usize) -> bool {
+    match node {
+        ActionNode::First(name) => i == 0 && name == "start",
+        ActionNode::Succession { source, target } => {
+            i + 1 == count && source.is_none() && target == "done"
+        }
+        _ => false,
+    }
+}
+
+/// `then action warmUp;`
+fn is_only_a_name(usage: &ActionUsage) -> bool {
+    let only = ActionUsage {
+        name: usage.name.clone(),
+        doc: usage.doc.clone(),
+        ..ActionUsage::default()
+    };
+    *usage == only
 }
 
 /// The part that an action on a `def` changes: that of the machine, if it is one.

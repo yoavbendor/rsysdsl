@@ -170,3 +170,27 @@ fn a_new_model_is_checked_and_converted() {
     let (is_ok, trip, errors) = rsysdsl(&["roundtrip-check", "tea_boiler.msysml"]);
     assert!(is_ok, "{trip:#} {errors}");
 }
+
+/// A step that only has a name does nothing in a run, and what comes after it still happens.
+#[test]
+fn a_run_goes_on_after_a_step_that_has_only_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("m.msysml");
+    let model = "pkg P {
+  part H { attr p = 1.0 [W]; exhibit S }
+  action Do(h: &mut H) { step warmUp; h.p = h.p + 1.0; step glow; h.p = h.p * 3.0 }
+  state S on H { initial A; mode A entry: Do }
+}";
+    std::fs::write(&file, model).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rsysdsl"))
+        .args(["run", file.to_str().unwrap(), "--steps", "2", "--dt", "0.1"])
+        .output()
+        .unwrap();
+    let run: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(run["attrs"]["H::p"], 6.0, "{run}");
+    let notes = run["not_simulated"].to_string();
+    assert!(
+        notes.contains("`warmUp`") && notes.contains("`glow`"),
+        "{notes}"
+    );
+}

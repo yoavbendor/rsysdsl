@@ -75,6 +75,12 @@ impl Cursor {
         matches!(&self.peek().kind, Tok::Ident(s) if s == kw)
     }
 
+    /// `kw` with a name after it. So `step = step + 1.0` is still about a value named `step`.
+    pub fn eat_kw_before_name(&mut self, kw: &str) -> bool {
+        let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
+        matches!(next, Some(Tok::Ident(_))) && self.eat_kw(kw)
+    }
+
     pub fn eat_sym(&mut self, ch: char) -> bool {
         if self.at_sym(ch) {
             self.bump();

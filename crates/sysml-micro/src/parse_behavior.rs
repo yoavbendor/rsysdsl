@@ -3,7 +3,8 @@
 use sysml_ir::SafetyGoalMeta;
 
 use crate::ast::{
-    ActionDecl, ActionParam, CalcDecl, LogicClauseDecl, ModeDecl, ReqDecl, StateDecl, TransDecl,
+    ActionDecl, ActionLine, ActionParam, CalcDecl, LogicClauseDecl, ModeDecl, ReqDecl, StateDecl,
+    TransDecl,
 };
 use crate::lexer::Tok;
 use crate::parse_util::{
@@ -238,21 +239,19 @@ pub(crate) fn parse_action_decl(
         }
         c.expect_sym(')')?;
     }
-    let mut steps = Vec::new();
-    let mut assigns = Vec::new();
+    let mut lines = Vec::new();
     if c.eat_sym('{') {
         while !c.at_sym('}') && !c.at_eof() {
-            let _ = c.take_docs();
-            if c.eat_kw("step") {
-                steps.push(c.expect_ident()?);
-                c.eat_semi();
-            } else {
-                let lhs = crate::parse_part::parse_dotted(c)?;
-                c.expect_sym('=')?;
-                let rhs = parse_calc_let_expr(c, &[';', '}'])?;
-                c.eat_semi();
-                assigns.push((lhs, rhs));
+            let line = parse_action_line(c)?;
+            c.eat_semi();
+            if let ActionLine::Step { name, .. } = &line {
+                let same =
+                    |l: &ActionLine| matches!(l, ActionLine::Step { name: n, .. } if n == name);
+                if lines.iter().any(same) {
+                    return c.err(format!("two steps `{name}`; give each its own name"));
+                }
             }
+            lines.push(line);
         }
         c.expect_sym('}')?;
     }
@@ -261,9 +260,20 @@ pub(crate) fn parse_action_decl(
         name,
         subject_param,
         doc,
-        steps,
-        assigns,
+        lines,
     })
+}
+
+fn parse_action_line(c: &mut Cursor) -> Result<ActionLine, (usize, String)> {
+    let doc = c.take_docs();
+    if c.eat_kw_before_name("step") {
+        let name = c.expect_ident()?;
+        return Ok(ActionLine::Step { name, doc });
+    }
+    let target = crate::parse_part::parse_dotted(c)?;
+    c.expect_sym('=')?;
+    let value = parse_calc_let_expr(c, &[';', '}'])?;
+    Ok(ActionLine::Assign { target, value })
 }
 
 pub(crate) fn parse_state_decl(

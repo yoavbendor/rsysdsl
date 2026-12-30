@@ -15,9 +15,9 @@ use sysml_ir::{
 };
 
 use crate::ast::{
-    ActionDecl, AttrDecl, AttrValue, CalcDecl, ConnectDecl, InterfaceDecl, ItemDecl, MicroScript,
-    PartDecl, PkgItem, PkgMode, PkgStmt, PortDecl, RemovePatch, ReqDecl, SatisfyDecl, SetAttrPatch,
-    StateDecl, TbdSpec, UnitSpec, VariationDecl,
+    ActionDecl, ActionLine, AttrDecl, AttrValue, CalcDecl, ConnectDecl, InterfaceDecl, ItemDecl,
+    MicroScript, PartDecl, PkgItem, PkgMode, PkgStmt, PortDecl, RemovePatch, ReqDecl, SatisfyDecl,
+    SetAttrPatch, StateDecl, TbdSpec, UnitSpec, VariationDecl,
 };
 use crate::diag::MicroDiagnostic;
 use crate::infer::{CalcSig, CalcSigs};
@@ -932,38 +932,41 @@ fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
     }
 }
 
-fn lower_action(d: &ActionDecl) -> ActionDef {
-    let mut body = Vec::new();
-    if !d.steps.is_empty() {
-        body.push(BodyStep {
-            is_then: false,
-            node: ActionNode::First("start".into()),
-        });
-        for step in &d.steps {
-            body.push(BodyStep {
-                is_then: true,
-                node: ActionNode::Perform(Box::new(ActionUsage {
-                    name: step.clone(),
-                    ..Default::default()
-                })),
-            });
-        }
-        body.push(BodyStep {
-            is_then: false,
-            node: ActionNode::Succession {
-                source: None,
-                target: "done".into(),
-            },
-        });
+fn lower_action_line(line: &ActionLine) -> BodyStep {
+    let node = match line {
+        ActionLine::Step { name, doc } => ActionNode::Perform(Box::new(ActionUsage {
+            name: name.clone(),
+            doc: doc.clone(),
+            ..Default::default()
+        })),
+        ActionLine::Assign { target, value } => ActionNode::Assign {
+            target: target.clone().into(),
+            value: Formula::from(value.as_str()),
+        },
+    };
+    BodyStep {
+        is_then: true,
+        node,
     }
-    for (lhs, rhs) in &d.assigns {
-        body.push(BodyStep {
-            is_then: !body.is_empty(),
-            node: ActionNode::Assign {
-                target: lhs.clone().into(),
-                value: Formula::from(rhs.as_str()),
-            },
-        });
+}
+
+fn lower_action(d: &ActionDecl) -> ActionDef {
+    let mut body: Vec<BodyStep> = d.lines.iter().map(lower_action_line).collect();
+    // Steps are a sequence with a begin and an end; assignments alone need neither.
+    if d.lines.iter().any(|l| matches!(l, ActionLine::Step { .. })) {
+        let start = ActionNode::First("start".into());
+        let done = ActionNode::Succession {
+            source: None,
+            target: "done".into(),
+        };
+        let marker = |node| BodyStep {
+            is_then: false,
+            node,
+        };
+        body.insert(0, marker(start));
+        body.push(marker(done));
+    } else if let Some(first) = body.first_mut() {
+        first.is_then = false;
     }
     let params = d
         .subject_param
