@@ -701,7 +701,8 @@ net T {
     #[test]
     fn variants_that_are_too_many_to_compare_are_a_warning_and_not_an_empty_place() {
         let of = |variations: usize| {
-            let each = |make: &dyn Fn(usize) -> String| (0..variations).map(make).collect::<String>();
+            let each =
+                |make: &dyn Fn(usize) -> String| (0..variations).map(make).collect::<String>();
             format!(
                 "pkg P {{\n  part B {{ attr mass = 1.0 [kg] @role(mass) }}\n  part B1 :> B {{}}\n  part B2 :> B {{}}\n{}  part All {{\n{}  }}\n}}",
                 each(&|i| format!("  variation V{i} : B {{ a: B1, b: B2 }}\n")),
@@ -720,8 +721,14 @@ net T {
         let src = "pkg P {\n  part A { attr mass = TBD(\"not weighed\") [kg] }\n  req R \"R-1\" { attr m = 0.0 [kg]; attr most = 2.0 [kg]; require m <= most }\n  part All {\n    part a : A\n    satisfy R id: \"R-1\" by a (bind m = a.mass)\n  }\n}";
         let found = not_calculated(src);
         assert_eq!(found.len(), 1, "{found:#?}");
-        assert!(found[0].0.contains("R-1 on `All` cannot be decided"), "{found:#?}");
+        assert!(
+            found[0].0.contains("R-1 on `All` cannot be decided"),
+            "{found:#?}"
+        );
         assert_eq!(found[0].1, Some(3));
-        assert_eq!(not_calculated(&src.replace("TBD(\"not weighed\")", "1.0")), []);
+        assert_eq!(
+            not_calculated(&src.replace("TBD(\"not weighed\")", "1.0")),
+            []
+        );
     }
 }
