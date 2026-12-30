@@ -13,6 +13,7 @@ use sysml_paint::paint_model_html;
 use sysml_sim::bfs::check_ir_state_machines;
 use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView};
 
+mod margins;
 mod net_bridge;
 mod symbols;
 
@@ -24,6 +25,7 @@ pub struct PlaygroundOutput {
     pub warning_count: usize,
     pub diagnostics: Vec<MicroDiagnostic>,
     pub symbols: Vec<symbols::SymbolSpan>,
+    pub margins: Vec<margins::RequirementMargin>,
     pub sysml_text: Option<String>,
     pub view_html: Option<String>,
     pub paint_html: Option<String>,
@@ -73,8 +75,9 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSessi
 
     let ok = error_count == 0;
     let has_network = net_init.is_some();
-    let (sysml_text, view_html, paint_html) = if ok {
+    let (sysml_text, view_html, paint_html, margins) = if ok {
         let sysml_model = session.sysml_model();
+        let req_margins = margins::evaluate_margins(&sysml_model);
         let mut text = session.emit_sysml();
         if let Some(ns) = net_sysml {
             text.push_str("\n\n");
@@ -88,9 +91,9 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSessi
         };
         let view = render_standalone_html(&sysml_model, &opts);
         let paint = paint_model_html(&session, "Live Paint", None).ok();
-        (Some(text), Some(view), paint)
+        (Some(text), Some(view), paint, req_margins)
     } else {
-        (None, None, None)
+        (None, None, None, Vec::new())
     };
 
     let symbols = symbols::extract_symbols(src);
@@ -100,6 +103,7 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<net_bridge::NetSessi
         warning_count,
         diagnostics,
         symbols,
+        margins,
         sysml_text,
         view_html,
         paint_html,
@@ -450,5 +454,53 @@ mod tests {
         assert!(out.symbols.iter().any(|s| s.kind == "link"));
         assert!(out.symbols.iter().any(|s| s.kind == "state"));
         assert!(out.symbols.iter().any(|s| s.kind == "req"));
+    }
+
+    #[test]
+    fn sdv_margins_report_thin_and_violated_requirements() {
+        let src = include_str!("../../sdv/sdv.msysml");
+        let out = compile_playground(src);
+        assert!(out.ok, "{:#?}", out.diagnostics);
+        assert_eq!(out.margins.len(), 6, "{:#?}", out.margins);
+
+        let pwr = out
+            .margins
+            .iter()
+            .find(|m| m.id == "PWR-01")
+            .expect("PWR-01 margin");
+        assert_eq!(pwr.req_name, "PWR_Budget");
+        assert_eq!(pwr.status, "thin");
+        assert!((pwr.value.unwrap() - 362.0).abs() < 1e-6, "{pwr:?}");
+        assert!((pwr.limit.unwrap() - 400.0).abs() < 1e-6, "{pwr:?}");
+        assert!((pwr.margin.unwrap() - 38.0).abs() < 1e-6, "{pwr:?}");
+
+        let saf = out
+            .margins
+            .iter()
+            .find(|m| m.id == "SAF-04")
+            .expect("SAF-04 margin");
+        assert_eq!(saf.status, "thin");
+        assert!((saf.value.unwrap() - 8.5).abs() < 1e-6, "{saf:?}");
+        assert!((saf.limit.unwrap() - 8.0).abs() < 1e-6, "{saf:?}");
+
+        let r1 = out
+            .margins
+            .iter()
+            .find(|m| m.id == "R-1")
+            .expect("R-1 margin");
+        assert_eq!(r1.status, "pass");
+
+        // Raising CentralCompute power from 180 W to 230 W pushes total to 412 W > 400 W.
+        let over_budget = src.replace("attr power = 180.0 [W]", "attr power = 230.0 [W]");
+        let out2 = compile_playground(&over_budget);
+        assert!(out2.ok, "{:#?}", out2.diagnostics);
+        let pwr2 = out2
+            .margins
+            .iter()
+            .find(|m| m.id == "PWR-01")
+            .expect("PWR-01 over budget");
+        assert_eq!(pwr2.status, "fail");
+        assert!((pwr2.value.unwrap() - 412.0).abs() < 1e-6, "{pwr2:?}");
+        assert!((pwr2.margin.unwrap() - (-12.0)).abs() < 1e-6, "{pwr2:?}");
     }
 }
