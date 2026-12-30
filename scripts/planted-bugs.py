@@ -34,6 +34,7 @@ LIFT = ("sysml-lift", LIFT_TESTS + ["canonical_roundtrip", "software_rules", "li
 # `behavior_roundtrip` builds a crate that uses the writer, again for each bug in it.
 EMIT = ("sysml-lift,sysml-emit", [test for test in LIFT[1] if test != "behavior_roundtrip"])
 REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "change_impact"])
+NETWORK_TEXT = ("sysml-net", ["text_network"])
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
@@ -73,6 +74,16 @@ CORE = {
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
     "crates/sysml-analyze/src/ir_behavior.rs": ("sysml-micro", ["shared_planted_errors"]),
     "crates/sysml-analyze/src/freeze.rs": ("sysml-micro", ["shared_planted_errors"]),
+    # A network as text: what is read wrong here is simulated wrong, and passes.
+    "crates/sysml-micro/src/net_block.rs": ("sysml-micro", []),
+    "crates/sysml-net/src/net/text/line.rs": NETWORK_TEXT,
+    "crates/sysml-net/src/net/text/mod.rs": NETWORK_TEXT,
+    "crates/sysml-net/src/net/text/node.rs": NETWORK_TEXT,
+    "crates/sysml-net/src/net/text/traffic.rs": NETWORK_TEXT,
+    "crates/sysml-net/src/sim/external.rs": (
+        "sysml-net",
+        ["external_injection_coverage", "feed_and_control"],
+    ),
     "crates/sysml-micro/src/wasm_jit.rs": (
         "sysml-micro",
         ["simulation_truth", "hybrid_rust_msysml", "wasm_execution"],
@@ -108,6 +119,8 @@ def plant(file: str, shard: str | None, jobs: int, out: Path) -> dict[str, str]:
     out.mkdir(parents=True, exist_ok=True)
     # Each copy of the repository builds for itself.
     env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
+    # Only one function changes from bug to bug: 6 s for each and not 20.
+    env["CARGO_INCREMENTAL"] = "1"
     # A bug can make a loop endless that collects something: it ends at 4 GiB, before the machine is full.
     limit = lambda: resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
     done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, env=env, preexec_fn=limit)

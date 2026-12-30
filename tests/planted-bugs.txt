@@ -28,3 +28,4 @@ crates/sysml-core/src/units.rs: replace * with / in Dim::powi  # only ever calle
 crates/sysml-core/src/units.rs: replace < with <= in Unit::powi  # differs only for power 0, where the loop never runs
 crates/sysml-core/src/units.rs: replace && with || in check_unit  # a `^` at the end does not parse, checked before
 crates/sysml-core/src/units.rs: replace < with <= in check_unit  # a `^` at the end does not parse, checked before
+crates/sysml-net/src/net/text/node.rs: replace | with ^ in tag_match  # the two have no bit in common
