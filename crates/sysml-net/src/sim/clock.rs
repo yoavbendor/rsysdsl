@@ -33,7 +33,7 @@ impl Rng {
     }
     pub fn normal(&mut self) -> f64 {
         let (u1, u2) = (self.unit(), self.unit());
-        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+        (-2.0 * math::ln(u1)).sqrt() * math::cos(std::f64::consts::TAU * u2)
     }
     /// Sample a duration distribution, clamped at >= 0 and at `bound` if set.
     pub fn sample(&mut self, d: &Dist) -> Seconds {
@@ -41,7 +41,7 @@ impl Rng {
             DistKind::Fixed => d.mean,
             DistKind::Uniform => d.mean + Seconds(self.symmetric(d.spread.0)),
             DistKind::Normal => d.mean + d.spread * self.normal(),
-            DistKind::Exponential => -d.mean * self.unit().ln(),
+            DistKind::Exponential => -d.mean * math::ln(self.unit()),
         };
         let x = x.max(Seconds(0.0));
         if d.bound > Seconds(0.0) {

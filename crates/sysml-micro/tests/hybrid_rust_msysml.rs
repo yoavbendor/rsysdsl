@@ -1,5 +1,7 @@
 //! Phase 3 tests: multi-instance state machines, parameterized event payloads, and
 //! `.msysml -> Rust DSL` generation used by `sysml_micro_macro::include_msysml!`.
+// The expected numbers come from other functions than the ones under test.
+#![allow(clippy::disallowed_methods)]
 
 use sysml_micro::{validate_wasm_bytes, MicroSession, WasmRunner};
 

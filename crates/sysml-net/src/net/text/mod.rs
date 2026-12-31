@@ -142,7 +142,7 @@ fn main_domain(line: &mut Line, gptp: &mut GptpDomain, later: &mut Later) -> Res
             "grandmaster" => gptp.grandmaster = Some(later.node(line)?),
             "sync_interval" => {
                 let s = line.time("sync_interval")?.0;
-                let log = s.log2().round() as i32;
+                let log = sysml_sim::math::log2(s).round() as i32;
                 if s <= 0.0 || f64::powi(2.0, log) != s {
                     return Err(line.error(
                         "sync_interval is a power of two in seconds: 1 s, 500 ms, 250 ms, \

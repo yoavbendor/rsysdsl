@@ -402,17 +402,7 @@ impl Parse for WithBody {
 
 fn format_si_value(v: f64) -> String {
     // Round to 12 significant digits to eliminate binary-float artifacts like `300.00000000000006`.
-    let cleaned = if v == 0.0 || !v.is_finite() {
-        v
-    } else {
-        let mag = v.abs().log10().floor();
-        let scale = 10f64.powf(11.0 - mag);
-        if scale.is_finite() && scale > 0.0 {
-            (v * scale).round() / scale
-        } else {
-            v
-        }
-    };
+    let cleaned = format!("{v:.11e}").parse().unwrap_or(v);
     let s = format!("{cleaned}");
     if s.contains('.') || s.contains('e') || s.contains('E') {
         s

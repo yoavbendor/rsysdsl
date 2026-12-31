@@ -1,6 +1,8 @@
 //! Differential math oracle: proves `asysdsl` pure-WASM math (native MVP opcodes +
 //! zero-import deterministic transcendentals) matches Rust `f64` libm across 500+ test points
 //! in `wasmi 2.0.6`, and passes `validate_wasm_bytes` + deterministic compilation.
+// The expected numbers come from other functions than the ones under test.
+#![allow(clippy::disallowed_methods)]
 
 use sysml_micro::{validate_wasm_bytes, MicroSession, WasmRunner};
 

@@ -1,0 +1,27 @@
+# The last digit of these differs between processors, and between the command line and a web page:
+# a simulation would not give the same result everywhere. `sysml_ir::math` has the same functions,
+# equal on every computer.
+disallowed-methods = [
+    { path = "f64::ln", reason = "use sysml_ir::math::ln" },
+    { path = "f64::log2", reason = "use sysml_ir::math::log2" },
+    { path = "f64::log10", reason = "use sysml_ir::math::log10" },
+    { path = "f64::ln_1p", reason = "use sysml_ir::math::log1p" },
+    { path = "f64::exp", reason = "use sysml_ir::math::exp" },
+    { path = "f64::exp2", reason = "use sysml_ir::math::exp" },
+    { path = "f64::exp_m1", reason = "use sysml_ir::math::expm1" },
+    { path = "f64::powf", reason = "use sysml_ir::math::pow" },
+    { path = "f64::sin", reason = "use sysml_ir::math::sin" },
+    { path = "f64::cos", reason = "use sysml_ir::math::cos" },
+    { path = "f64::sin_cos", reason = "use sysml_ir::math::sin" },
+    { path = "f64::tan", reason = "use sysml_ir::math::tan" },
+    { path = "f64::asin", reason = "use sysml_ir::math::asin" },
+    { path = "f64::acos", reason = "use sysml_ir::math::acos" },
+    { path = "f64::atan", reason = "use sysml_ir::math::atan" },
+    { path = "f64::atan2", reason = "use sysml_ir::math::atan2" },
+    { path = "f64::sinh", reason = "use sysml_ir::math::sinh" },
+    { path = "f64::cosh", reason = "use sysml_ir::math::cosh" },
+    { path = "f64::tanh", reason = "use sysml_ir::math::tanh" },
+    { path = "f64::cbrt", reason = "use sysml_ir::math::cbrt" },
+    { path = "f64::hypot", reason = "use sysml_ir::math::hypot" },
+    { path = "f64::log", reason = "use sysml_ir::math::ln" },
+]

@@ -24,7 +24,7 @@ pub use registry::{evidence, RegisteredScenario, Registry, ScenarioOutcome};
 
 use monitor::MonitorState;
 use serde::{Deserialize, Serialize};
-pub use sysml_ir::Verdict;
+pub use sysml_ir::{math, Verdict};
 use sysml_ir::{VerificationReport, VerificationVerdict};
 
 /// A time-triggered fault: `apply` mutates the scenario once, at the first sample with

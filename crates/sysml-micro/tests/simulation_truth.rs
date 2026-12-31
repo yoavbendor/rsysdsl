@@ -1,4 +1,6 @@
 //! What the compiled program computes is what the model says: units, time, events, defaults.
+// The expected numbers come from other functions than the ones under test.
+#![allow(clippy::disallowed_methods)]
 
 use sysml_micro::{CompiledWasm, MicroSession, WasmRunner};
 

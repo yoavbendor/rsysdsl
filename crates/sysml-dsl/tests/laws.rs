@@ -1,5 +1,7 @@
 //! A law in Rust: rustc checks the feature it moves, the simulation integrates it and the SysML
 //! says what it is. The names are those of the model where Rust uses others.
+// The expected numbers come from other functions than the ones under test.
+#![allow(clippy::disallowed_methods)]
 
 use sysml_dsl::ir::Model;
 use sysml_emit::emit_model;

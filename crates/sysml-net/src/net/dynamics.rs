@@ -186,7 +186,7 @@ mod tests {
         // 0.5 W + 1 W/Gbit/s * 0.5 Gbit/s = 1 W -> 25 + 20 = 45 °C, tau = 10 s.
         assert!((m.steady_c(0.5e9, 25.0) - 45.0).abs() < 1e-12);
         m.step(0.5e9, 25.0, 10.0);
-        let expect = 45.0 - 20.0 * (-1.0f64).exp();
+        let expect = 45.0 - 20.0 * sysml_sim::math::exp(-1.0);
         assert!((m.temperature_c - expect).abs() < 1e-12);
     }
 
