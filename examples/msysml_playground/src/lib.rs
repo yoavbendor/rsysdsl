@@ -12,7 +12,7 @@ use sysml_ir::Severity;
 use sysml_micro::{MicroDiagnostic, MicroSession};
 use sysml_paint::paint_model_html;
 use sysml_sim::bfs::check_ir_state_machines;
-use sysml_view::{render_standalone_html, ViewerOptions, ViewerTheme, ViewerView};
+use sysml_view::{ViewerOptions, ViewerShell, ViewerTheme, ViewerView};
 
 mod calculations;
 mod margins;
@@ -34,7 +34,8 @@ pub struct PlaygroundOutput {
     pub margins: Vec<margins::RequirementMargin>,
     pub trade_study: Option<trade::TradeStudySummary>,
     pub sysml_text: Option<String>,
-    pub view_html: Option<String>,
+    /// The diagram; the page has the scripts for it.
+    pub view: Option<ViewerShell>,
     pub paint_html: Option<String>,
     pub has_network: bool,
     pub net_init: Option<serde_json::Value>,
@@ -88,7 +89,7 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<NetSession>) {
     let has_network = net_init.is_some();
     let symbols = symbols::extract_symbols(src);
     let mut calculated = Calculations::default();
-    let (sysml_text, view_html, paint_html) = if ok {
+    let (sysml_text, view, paint_html) = if ok {
         let sysml_model = session.sysml_model();
         calculated = calculate(&sysml_model, &symbols);
         let mut text = session.emit_sysml();
@@ -102,7 +103,7 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<NetSession>) {
             theme: ViewerTheme::Light,
             trace_json: None,
         };
-        let view = render_standalone_html(&sysml_model, &opts);
+        let view = ViewerShell::new(&sysml_model, &opts);
         let paint = paint_model_html(&session, "Live Paint", None).ok();
         (Some(text), Some(view), paint)
     } else {
@@ -120,7 +121,7 @@ fn compile_with_net(src: &str) -> (PlaygroundOutput, Option<NetSession>) {
         margins: calculated.margins,
         trade_study: calculated.trade_study,
         sysml_text,
-        view_html,
+        view,
         paint_html,
         has_network,
         net_init,
@@ -432,8 +433,9 @@ mod tests {
         assert!(!out.has_network);
         let sysml = out.sysml_text.expect("sysml_text");
         assert!(sysml.contains("package Cooler"), "{sysml}");
-        let view = out.view_html.expect("view_html");
-        assert!(view.contains("<svg") || view.contains("Cooler"));
+        let view = out.view.expect("view");
+        assert!(view.snapshot.elements.iter().any(|e| e.name == "Cooler"));
+        assert!(view.html.len() < 50_000, "the page has the scripts");
         assert!(out
             .paint_html
             .expect("paint_html")
@@ -639,7 +641,7 @@ mod tests {
             assert!(out.ok, "{name} failed: {:#?}", out.diagnostics);
             assert_eq!(out.warning_count, 0, "{name}: {:#?}", out.diagnostics);
             assert!(!out.has_network, "{name} should not have a network");
-            assert!(out.view_html.is_some(), "{name} missing view_html");
+            assert!(out.view.is_some(), "{name} missing view");
             assert!(out.paint_html.is_some(), "{name} missing paint_html");
             assert_eq!(
                 out.margins.len(),

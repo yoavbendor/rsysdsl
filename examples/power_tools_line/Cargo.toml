@@ -12,5 +12,5 @@ sysml-dsl = { workspace = true }
 sysml-emit = { workspace = true }
 
 [dev-dependencies]
-sysml-view = { workspace = true }
+sysml-view = { workspace = true, features = ["embedded-assets"] }
 sysml-analyze = { workspace = true }

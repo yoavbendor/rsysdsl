@@ -184,6 +184,61 @@ def check_browser_pcapng(page) -> None:
     assert auto_cap and auto_cap["total"] > 64, f"expected auto-saved capture on reset, got {auto_cap}"
     assert auto_cap["magic"] == [0x0A, 0x0D, 0x0D, 0x0A], f"bad auto-saved SHB magic: {auto_cap['magic']}"
 
+    # An edit begins a new run: what was recorded until then is saved too.
+    page.evaluate("() => { window.__rsysdslLastCapture = null; }")
+    page.click("#net-cap-btn")
+    page.wait_for_timeout(300)
+    page.eval_on_selector("#editor", "el => el.dispatchEvent(new Event('input', { bubbles: true }))")
+    page.wait_for_function("() => (window.__rsysdslLastCapture || {}).totalBytes > 64", timeout=5000)
+
+
+def check_diagram(page) -> None:
+    """The diagram is drawn, tells the editor what is clicked, and stays when only the drawing is new."""
+    frame = page.frame_locator("#view-frame")
+    page.click("#tab-diagram")
+    box = frame.locator("[data-element-name='motionEcu']").first
+    box.wait_for(timeout=10000)
+    assert frame.locator("svg").count() >= 1, "expected the drawing as SVG"
+
+    box.click()
+    page.wait_for_function(
+        "() => { const e = document.getElementById('editor');"
+        " return e.value.slice(e.selectionStart, e.selectionEnd) === 'motionEcu'; }",
+        timeout=5000,
+    )
+    assert page.locator("#editor-backdrop .ed-line.sym-hi").count() >= 1, "expected the line of the clicked box marked"
+
+    frame.locator("body").evaluate("() => { window.isTheSamePage = true; }")
+    for old, new in (("motionEcu", "motionUnit"), ("motionUnit", "motionEcu")):
+        page.eval_on_selector(
+            "#editor",
+            """(el, [from, to]) => {
+              el.value = el.value.replaceAll(from, to);
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            }""",
+            [old, new],
+        )
+        frame.locator(f"[data-element-name='{new}']").first.wait_for(timeout=5000)
+        assert frame.locator(f"[data-element-name='{old}']").count() == 0, f"`{old}` is still drawn"
+    # The theme button draws the last drawing again, and not the one the page began with.
+    frame.locator("#rsysdsl-theme-toggle").click()
+    frame.locator("html[data-theme='dark'] [data-element-name='motionEcu']").first.wait_for(timeout=5000)
+    assert frame.locator("body").evaluate("() => window.isTheSamePage"), "an edit loaded the diagram's page again"
+
+
+def check_every_view_of_a_lesson(page, lesson: str, name: str) -> None:
+    """The diagram, the text and the simulation are those of the lesson."""
+    page.select_option("#lesson-select", lesson)
+    page.click("#tab-diagram")
+    frame = page.frame_locator("#view-frame")
+    # In a page of its own: the zoom of another model does not fit.
+    frame.locator(f"body:not([data-seen]) [data-element-name='{name}']").first.wait_for(timeout=10000)
+    frame.locator("body").evaluate("body => body.setAttribute('data-seen', '')")
+    page.click("#tab-sysml")
+    assert name in page.locator("#sysml-code").inner_text(), f"{lesson}: no `{name}` in the SysML text"
+    page.click("#tab-paint")
+    page.frame_locator("#paint-frame").locator("body *").first.wait_for(state="attached", timeout=5000)
+
 
 def check_cli_net_wasm(cli_bin: Path, wasm_path: Path) -> None:
     """Verify localhost `rsysdsl net-wasm` streams PCAPNG from stdin into wasmi and captures to disk."""
@@ -262,6 +317,8 @@ def main() -> int:
         paint_len = page.eval_on_selector("#paint-frame", "el => (el.srcdoc || '').length")
         assert view_len > 500, f"view-frame srcdoc too short: {view_len}"
         assert paint_len > 500, f"paint-frame srcdoc too short: {paint_len}"
+
+        check_diagram(page)
 
         # Verify 2D network canvas is sized, advancing, and emitting traces.
         box = page.locator("#net-canvas").bounding_box()
@@ -422,6 +479,9 @@ def main() -> int:
         )
         assert "fix:" in page.locator("#diag-list").inner_text(), "expected fix hint on ebike-7 break"
         assert page.locator("#editor-backdrop .squiggle-err").count() >= 1, "expected red squiggle on ebike-7 break"
+
+        for lesson, name in (("ebike-5", "drivetrain"), ("ebike-6", "drivetrain"), ("ebike-7", "drivetrain"), ("sdv", "motionEcu")):
+            check_every_view_of_a_lesson(page, lesson, name)
 
         check_network_verdicts(page)
         check_a_crash_is_shown(page)

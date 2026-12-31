@@ -481,6 +481,7 @@
 
 <script>
 const WASM_BASE64 = "__MSYSML_PLAYGROUND_WASM_BASE64__";
+const VIEWER_SCRIPTS = __VIEWER_SCRIPTS_JSON__;
 const SDV_MSYSML = __SDV_MSYSML_JSON__;
 const EBIKE_MSYSML = __EBIKE_LESSONS_JSON__;
 
@@ -1419,36 +1420,44 @@ sysmlCode.addEventListener("click", (ev) => {
   if (sym) highlightSymbol(sym, { scroll: true, selectName: true });
 });
 
-function wireDiagramFrameEvents() {
-  try {
-    const doc = viewFrame.contentDocument;
-    if (!doc) return;
-    const resolveTarget = (target) => {
-      const el = target && target.closest ? target.closest("[data-element-name]") : null;
-      if (el) return el.getAttribute("data-element-name");
-      const textEl = target && target.closest ? target.closest("text") : null;
-      if (textEl) {
-        const label = (textEl.textContent || "").trim().replace(/^«[^»]+»\s*/, "").split(/\s*[:(]/)[0].trim();
-        if (label) return label;
-      }
-      return null;
-    };
-    doc.addEventListener("mouseover", (ev) => {
-      const name = resolveTarget(ev.target);
-      setHoverSymbol(name ? findSymbol(name) : null);
-    });
-    doc.addEventListener("mouseout", () => setHoverSymbol(null));
-    doc.addEventListener("click", (ev) => {
-      const name = resolveTarget(ev.target);
-      if (!name) return;
-      const sym = findSymbol(name);
-      if (sym) highlightSymbol(sym, { scroll: true, selectName: true });
-    });
-  } catch (_err) {
-    // Ignore if browser blocks same-origin srcdoc access.
-  }
+// The page in the diagram's frame loads 3 MB of scripts. While only the drawing is new, it gets the
+// drawing and stays: so it keeps its zoom and the view that was chosen.
+let diagramPage = null;
+let diagramLoaded = false;
+let diagramNext = null;
+
+function sendDiagram() {
+  if (!diagramLoaded || !diagramNext) return;
+  viewFrame.contentWindow.postMessage({ ...diagramNext, currentView: undefined }, "*");
+  diagramNext = null;
 }
-viewFrame.addEventListener("load", wireDiagramFrameEvents);
+
+function showDiagram(view) {
+  if (view.html === diagramPage) {
+    diagramNext = view.snapshot;
+    sendDiagram();
+    return;
+  }
+  diagramPage = view.html;
+  diagramLoaded = false;
+  diagramNext = null;
+  // Functions, because `$&` in a text to put in has a meaning. The scripts last: they are not searched.
+  const drawing = JSON.stringify(view.snapshot).replace(/</g, "\\u003c");
+  viewFrame.srcdoc = view.html
+    .replace("__VIEWER_SNAPSHOT__", () => drawing)
+    .replace("<!-- viewer scripts -->", () => VIEWER_SCRIPTS);
+}
+
+viewFrame.addEventListener("load", () => {
+  diagramLoaded = diagramPage !== null;
+  sendDiagram();
+});
+window.addEventListener("message", (ev) => {
+  if (ev.source !== viewFrame.contentWindow || !ev.data) return;
+  const sym = ev.data.name ? findSymbol(ev.data.name) : null;
+  if (ev.data.diagram === "hover") setHoverSymbol(sym);
+  if (ev.data.diagram === "click" && sym) highlightSymbol(sym, { scroll: true, selectName: true });
+});
 
 netPlayBtn.addEventListener("click", () => {
   netPlaying = !netPlaying;
@@ -1797,7 +1806,7 @@ function runCompile(autoJump) {
       lastSysmlText = res.sysml_text;
       sysmlCode.innerHTML = highlightSysml(res.sysml_text);
     }
-    if (res.view_html) viewFrame.srcdoc = res.view_html;
+    if (res.view) showDiagram(res.view);
     if (res.paint_html) paintFrame.srcdoc = res.paint_html;
     const hasNet = !!res.has_network;
     setRightPanelMode(hasNet);
@@ -1879,6 +1888,7 @@ lessonSelect.addEventListener("change", () => {
   const lesson = LESSONS.find((l) => l.id === lessonSelect.value) || LESSONS[0];
   editor.value = lesson.src;
   pulseLine = null;
+  diagramPage = null; // Another model: with its own zoom.
   runCompile(false);
 });
 

@@ -1251,17 +1251,32 @@ fn index_port_defs(pkg: &Package, map: &mut HashMap<String, &'static str>) {
     }
 }
 
-const ASSET_SHELL_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/shell.js");
-const ASSET_RUNTIME_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/runtime.js");
-const ASSET_D3_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/vendor/d3.min.js");
-const ASSET_ELK_JS: &str =
-    include_str!("../../../third_party/vscode-sysml-viewer/vendor/elk.bundled.js");
-const ASSET_CYTOSCAPE_JS: &str =
-    include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape.min.js");
-const ASSET_CYTOSCAPE_ELK_JS: &str =
-    include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape-elk.js");
-const ASSET_CYTOSCAPE_SVG_JS: &str =
-    include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape-svg.js");
+/// The scripts of the page. Without the feature `embedded-assets` whoever shows the page has them.
+#[cfg(feature = "embedded-assets")]
+mod assets {
+    const SHELL_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/shell.js");
+    const RUNTIME_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/runtime.js");
+    const D3_JS: &str = include_str!("../../../third_party/vscode-sysml-viewer/vendor/d3.min.js");
+    const ELK_JS: &str =
+        include_str!("../../../third_party/vscode-sysml-viewer/vendor/elk.bundled.js");
+    const CYTOSCAPE_JS: &str =
+        include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape.min.js");
+    const CYTOSCAPE_ELK_JS: &str =
+        include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape-elk.js");
+    const CYTOSCAPE_SVG_JS: &str =
+        include_str!("../../../third_party/vscode-sysml-viewer/vendor/cytoscape-svg.js");
+
+    /// In the order in which the page runs them.
+    pub const ALL: [&str; 7] = [
+        SHELL_JS,
+        RUNTIME_JS,
+        D3_JS,
+        ELK_JS,
+        CYTOSCAPE_JS,
+        CYTOSCAPE_ELK_JS,
+        CYTOSCAPE_SVG_JS,
+    ];
+}
 
 /// Standalone CSS definitions for all `--vscode-*` custom properties used by
 /// `shell.js` and `runtime.js` (supporting both Dark and Light themes).
@@ -1548,8 +1563,35 @@ fn snapshot_names(snapshot: &ViewerSnapshot) -> BTreeSet<String> {
 /// the MIT-licensed `VSCode_SysML_Extension` diagram runtime, light/dark themes,
 /// working SVG/PNG/JSON download export, and the model snapshot JSON. It opens
 /// directly in any modern browser over `file://` or `http://` with zero network access.
+#[cfg(feature = "embedded-assets")]
 pub fn render_standalone_html(model: &Model, options: &ViewerOptions) -> String {
-    model.watermarked(viewer_page(model, options))
+    let scripts = assets::ALL.map(|js| format!("<script>{}</script>\n", escape_script_tag(js)));
+    let snapshot = build_viewer_snapshot(model, options.initial_view);
+    let json = serde_json::to_string(&snapshot).expect("ViewerSnapshot serialization cannot fail");
+    let page = viewer_page(model, options, &scripts.concat(), &escape_script_tag(&json));
+    model.watermarked(page)
+}
+
+/// The page of [`render_standalone_html`] in two parts, for a program that has the scripts itself and
+/// shows many versions of a model: while `html` stays the same, only the drawing is new.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewerShell {
+    /// With [`Self::SCRIPTS`] and [`Self::SNAPSHOT`] once each where the scripts and the drawing go.
+    pub html: String,
+    pub snapshot: ViewerSnapshot,
+}
+
+impl ViewerShell {
+    pub const SCRIPTS: &'static str = "<!-- viewer scripts -->";
+    pub const SNAPSHOT: &'static str = "__VIEWER_SNAPSHOT__";
+
+    pub fn new(model: &Model, options: &ViewerOptions) -> Self {
+        let page = viewer_page(model, options, Self::SCRIPTS, Self::SNAPSHOT);
+        Self {
+            html: model.watermarked(page),
+            snapshot: build_viewer_snapshot(model, options.initial_view),
+        }
+    }
 }
 
 /// Builds the page around the drawing and starts it.
@@ -1599,37 +1641,21 @@ const MOUNT_JS: &str = r#"
       const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
       document.documentElement.setAttribute('data-theme', next);
       toggleBtn.textContent = 'Theme: ' + next;
-      window.dispatchEvent(new MessageEvent('message', { data: SNAPSHOT }));
+      window.dispatchEvent(new MessageEvent('message', { data: window.__RSYSDSL_SNAPSHOT__ }));
     });
   }
 
   window.dispatchEvent(new MessageEvent('message', { data: SNAPSHOT }));
 "#;
 
-fn viewer_page(model: &Model, options: &ViewerOptions) -> String {
-    let snapshot = build_viewer_snapshot(model, options.initial_view);
-    let snapshot_json =
-        serde_json::to_string(&snapshot).expect("ViewerSnapshot serialization cannot fail");
-    let safe_snapshot_json = escape_script_tag(&snapshot_json);
+fn viewer_page(model: &Model, options: &ViewerOptions, scripts: &str, snapshot: &str) -> String {
     let safe_title_html = sysml_ir::escape_html(&options.title);
     let safe_title_js = escape_script_tag(
         &serde_json::to_string(&options.title).unwrap_or_else(|_| "\"sysml\"".into()),
     );
     let theme_attr = options.theme.as_str();
 
-    let scripts = [
-        ASSET_SHELL_JS,
-        ASSET_RUNTIME_JS,
-        ASSET_D3_JS,
-        ASSET_ELK_JS,
-        ASSET_CYTOSCAPE_JS,
-        ASSET_CYTOSCAPE_ELK_JS,
-        ASSET_CYTOSCAPE_SVG_JS,
-    ]
-    .map(escape_script_tag);
-
-    let size: usize = scripts.iter().map(|s| s.len()).sum();
-    let mut html = String::with_capacity(size + safe_snapshot_json.len() + 8192);
+    let mut html = String::with_capacity(scripts.len() + snapshot.len() + 8192);
 
     html.push_str("<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"");
     html.push_str(theme_attr);
@@ -1638,16 +1664,12 @@ fn viewer_page(model: &Model, options: &ViewerOptions) -> String {
     html.push_str("</title>\n<style id=\"rsysdsl-theme-style\">");
     html.push_str(STANDALONE_THEME_CSS);
     html.push_str("</style>\n");
-    for script in &scripts {
-        html.push_str("<script>");
-        html.push_str(script);
-        html.push_str("</script>\n");
-    }
+    html.push_str(scripts);
     html.push_str("</head>\n<body>\n<script>\n(function() {\n");
     html.push_str("  const MODEL_TITLE = ");
     html.push_str(&safe_title_js);
     html.push_str(";\n  const SNAPSHOT = ");
-    html.push_str(&safe_snapshot_json);
+    html.push_str(snapshot);
     html.push_str(";\n  window.__RSYSDSL_SNAPSHOT__ = SNAPSHOT;\n");
     html.push_str(MOUNT_JS);
 
@@ -2105,5 +2127,25 @@ mod tests {
         assert!(html.contains("DemoSystem"));
         assert!(html.contains("sensor.temp_out"));
         assert!(!html.contains("Demo </script> Model"));
+    }
+
+    #[test]
+    fn the_shell_with_its_parts_put_in_is_the_standalone_page() {
+        let options = ViewerOptions {
+            title: "Demo".into(),
+            initial_view: ViewerView::Interconnection,
+            theme: ViewerTheme::Light,
+            trace_json: None,
+        };
+        let model = sample_model();
+        let shell = ViewerShell::new(&model, &options);
+        assert_eq!(shell.html.matches(ViewerShell::SCRIPTS).count(), 1);
+        assert_eq!(shell.html.matches(ViewerShell::SNAPSHOT).count(), 1);
+        let scripts = assets::ALL.map(|js| format!("<script>{}</script>\n", escape_script_tag(js)));
+        let snapshot = serde_json::to_string(&shell.snapshot).unwrap();
+        let whole = (shell.html)
+            .replace(ViewerShell::SNAPSHOT, &escape_script_tag(&snapshot))
+            .replace(ViewerShell::SCRIPTS, &scripts.concat());
+        assert!(whole == render_standalone_html(&model, &options));
     }
 }

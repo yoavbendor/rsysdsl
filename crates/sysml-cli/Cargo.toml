@@ -15,7 +15,7 @@ path = "src/main.rs"
 sysml-ir = { workspace = true }
 sysml-emit = { workspace = true }
 sysml-analyze = { workspace = true }
-sysml-view = { workspace = true }
+sysml-view = { workspace = true, features = ["embedded-assets"] }
 sysml-lift = { workspace = true }
 sysml-std = { workspace = true }
 sysml-sim = { workspace = true }
