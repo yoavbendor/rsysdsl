@@ -200,32 +200,32 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
             return changed;
         }
         let said = self.unit(other);
-        let fits = |unit: &&str| unit_named(Some(unit)).unit.dim == said.unit.dim;
-        match self
-            .label(other)
-            .filter(fits)
-            .filter(|_| said.unit.dim != Dim::ONE)
-        {
-            Some(unit) => {
-                let changed = converted(changed, factor(said, unit_named(Some(unit))));
-                Expr::WithUnit(Box::new(changed), unit.to_string())
-            }
-            None => converted(changed, factor(said, self.unit_on_part(on_part))),
-        }
+        let to_part = factor(said, self.unit_on_part(on_part));
+        let unit = match said.unit.dim == Dim::ONE {
+            true if to_part.is_none() => return changed,
+            true => Some("1"),
+            false => self.label(other, said),
+        };
+        let Some(unit) = unit else {
+            return converted(changed, to_part);
+        };
+        let changed = converted(changed, factor(said, unit_named(Some(unit))));
+        Expr::WithUnit(Box::new(changed), unit.to_string())
     }
 
-    /// The unit of `expr` as it is written somewhere, if it is that of one value in it.
-    fn label(&self, expr: &'i Expr) -> Option<&'i str> {
+    /// The first unit written in `expr`, or of a value in it, in which `said` can be given too.
+    fn label(&self, expr: &'i Expr, said: DimVal<'_>) -> Option<&'i str> {
+        let own = self.unit(expr);
+        let is_same = own.same_scale(said) || factor(said, own).is_some();
+        if !own.label.is_empty() && own.unit.dim == said.unit.dim && is_same {
+            return Some(own.label);
+        }
+        let label = |e: &'i Expr| self.label(e, said);
         match expr {
-            Expr::WithUnit(_, unit) => Some(unit),
-            Expr::Neg(e) => self.label(e),
-            Expr::Bin(BinOp::Add | BinOp::Sub, l, r) => self.label(l).or_else(|| self.label(r)),
-            Expr::Bin(BinOp::Mul, l, r) => match (self.label(l), self.label(r)) {
-                (Some(one), None) | (None, Some(one)) => Some(one),
-                _ => None,
-            },
-            Expr::Bin(BinOp::Div, l, r) => self.label(l).filter(|_| self.label(r).is_none()),
-            other => Some(self.unit(other).label).filter(|unit| !unit.is_empty()),
+            Expr::Neg(e) => label(e),
+            Expr::Bin(_, l, r) | Expr::If(_, l, r) => label(l).or_else(|| label(r)),
+            Expr::Call(_, args) => args.iter().find_map(label),
+            _ => None,
         }
     }
 }

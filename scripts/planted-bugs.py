@@ -37,6 +37,18 @@ REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "chan
 SIMULATED = ("sysml-micro", ["simulation_truth", "hybrid_rust_msysml", "wasm_execution"])
 CALCULATED = ("sysml-micro", [*SIMULATED[1], "math_oracle"])
 NETWORK_TEXT = ("sysml-net", ["text_network"])
+# What is refused in a `.msysml` model.
+CHECKED = (
+    "sysml-micro",
+    [
+        "planted_errors",
+        "shared_planted_errors",
+        "guardrail_parity",
+        "audited_behavior",
+        "diagnostic_lines",
+        "small_mistakes",
+    ],
+)
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
@@ -95,6 +107,15 @@ CORE = {
     # What a `.msysml` model computes.
     "crates/sysml-micro/src/wasm_encode.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_run.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_math.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_expr.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_objects.rs": CALCULATED,
+    "crates/sysml-micro/src/units_in_calls.rs": ("sysml-micro", ["laws_as_text"]),
+    "crates/sysml-micro/src/law_of_part.rs": ("sysml-micro", ["laws_as_text"]),
+    "crates/sysml-micro/src/check_names.rs": CHECKED,
+    "crates/sysml-micro/src/check_references.rs": CHECKED,
+    "crates/sysml-micro/src/check_unconnected.rs": CHECKED,
+    "crates/sysml-micro/src/check_unused.rs": CHECKED,
 }
 
 

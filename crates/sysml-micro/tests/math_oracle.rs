@@ -340,11 +340,13 @@ fn a_written_whole_power_is_the_same_number_for_less_work() {
         vm.call_f64_n(name, args).unwrap();
         vm.fuel_consumed() - before
     };
-    let (written, general) = (fuel("calc_p4", &[1.1]), fuel("calc_any", &[1.1, 4.0]));
-    assert!(
-        written * 3 < general,
-        "{written} and {general} units of work"
-    );
+    for (name, n) in [("calc_p4", 4.0), ("calc_m4", -4.0)] {
+        let (written, general) = (fuel(name, &[1.1]), fuel("calc_any", &[1.1, n]));
+        assert!(
+            written * 3 < general,
+            "{name}: {written} and {general} units of work"
+        );
+    }
 }
 
 /// `formula` of `x`, as the only calculation of a model.

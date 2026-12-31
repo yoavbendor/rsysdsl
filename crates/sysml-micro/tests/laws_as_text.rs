@@ -18,7 +18,7 @@ fn text_of(params: &str, body: &str) -> String {
     let src = format!(
         "pkg P {{
            part Tank {{ attr x = 1.0 [kg]; attr m = 2.0 [kg]; attr g = 500.0 [g]; attr rate = 3.0 [g/s];
-             attr time = 2.0 [min]; attr angle = 30.0 [°]; attr count = 4.0 [1] }}
+             attr time = 2.0 [min]; attr angle = 30.0 [°]; attr count = 4.0 [1]; attr warm = 20.0 [°C] }}
            calc more(a: g, b: g) -> kg {{ a + b }}
            pkg Inner {{ import P::*
              calc law({params}) -> kg/s (rate_of: Tank::x) {{ {body} }} }} }}"
@@ -71,6 +71,57 @@ fn a_bare_number_is_in_the_unit_of_the_law() {
         ("m: g, time: s", "(m + 5.0 [g]) / time"),
     ] {
         text_of(params, body);
+    }
+}
+
+/// A mass and a plain number cannot be added in SysML, so the unit that the law says is written.
+#[test]
+fn a_bare_number_is_written_with_its_unit() {
+    let all = "m: g, g: g, time: s, count: 1, angle: rad";
+    for (params, body, written) in [
+        ("m: g, time: s", "(m + 5.0) / time", "tank.m + 5.0 [g]"),
+        ("m: g, time: s", "(5.0 + m) / time", "5.0 [g] + tank.m"),
+        ("g: kg, time: s", "(-g + 5.0) / time", "-tank.g + 5.0 [kg]"),
+        (
+            "m: g, time: s",
+            "(m + 5.0 [kg] + 5.0) / time",
+            "[kg] + 5.0 [g]",
+        ),
+        (
+            "m: g, time: s",
+            "min(5.0, m) / time",
+            "min(5.0 [g], tank.m)",
+        ),
+        (
+            "m: g, time: s",
+            "(more(m, m) + 5.0) / time",
+            ") [kg] + 5.0 [kg]",
+        ),
+        // The first value that is a mass says the unit of a product and of a quotient.
+        (all, "(count * m + 5.0) / time", "tank.m + 5.0 [g]"),
+        (all, "(m / count + 5.0) / time", "tank.count + 5.0 [g]"),
+        (all, "(m * g / g + 5.0) / time", "tank.g + 5.0 [g]"),
+        (all, "(abs(m) + 5.0) / time", ") + 5.0 [g]"),
+        (
+            all,
+            "((if m > g then m else g) + 5.0) / time",
+            ") + 5.0 [g]",
+        ),
+        (all, "(-(m * count) + 5.0) / time", ") + 5.0 [g]"),
+        (all, "(abs(m * count) + 5.0) / time", ") + 5.0 [g]"),
+        // A ratio has no unit: it is said where the values of the part give another multiple.
+        (all, "(count + 5.0) * m / time", "(tank.count + 5.0) *"),
+        (all, "(m / g + 5.0) * m / time", "tank.g + 5.0 [1])"),
+        (all, "let r = m / g; (r + 5.0) * m / time", "(r + 5.0 [1])"),
+        (all, "sin(angle + 5.0) * m / time", "tank.angle + 5.0 [1])"),
+        (
+            "m: g, time: s, warm: °C",
+            "(if warm > 5.0 then m else 2.0 * m) / time",
+            "tank.warm > 5.0 [°C]",
+        ),
+    ] {
+        let text = text_of(params, body);
+        assert!(text.contains(written), "{body}: no `{written}` in\n{text}");
     }
 }
 
@@ -181,6 +232,26 @@ fn a_calc_without_conversions_stays() {
         "attribute both : Real default (sum(x, 2.0)) [g];",
         "attribute part_of : Real default ratio(x, both);",
         "require constraint { sum(got, 1.0) [g] <= limit }",
+    ] {
+        assert!(text.contains(line), "{line} in\n{text}");
+    }
+}
+
+/// Also in a requirement, and in a package of a package.
+#[test]
+fn a_call_has_its_conversions_written_everywhere() {
+    let src = "pkg P { calc sum(a: g, b: g) -> g { a + b }
+        pkg Inner { import P::*
+          part A { attr x = 1.0 [kg]; attr both = sum(x, 2.0) [g] }
+          req R \"R-1\" { attr limit = 5.0 [kg]; attr got = 0.0 [kg]; require sum(got, 1.0) <= limit }
+          part B { attr x = 1.0 [kg]; satisfy R id: \"R-1\" (bind got = x) } } }";
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(src, true);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    let text = session.emit_sysml();
+    for line in [
+        "(sum(x * 1000.0, 2.0)) [g];",
+        "{ sum(got * 1000.0, 1.0) [g] <= limit }",
     ] {
         assert!(text.contains(line), "{line} in\n{text}");
     }

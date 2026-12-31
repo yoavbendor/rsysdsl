@@ -215,6 +215,27 @@ fn an_import_is_of_a_package_and_brings_its_names() {
     assert_eq!(wrong[0].fix, "import the whole package: `import Drives::*`");
 }
 
+/// What is declared in a package of a package is known, and looked at.
+#[test]
+fn the_names_in_an_inner_package_are_checked() {
+    let inner = |carried: &str| {
+        let port = format!("port Tap {{ out one : {carried} }}");
+        let item = "item Oil {} enum Kind { thin; thick } attrdef Mass { attr most = 1.0 [kg] }";
+        check(&format!("pkg P {{ pkg Inner {{ {item} {port} }} }}"))
+    };
+    for declared in ["Oil", "Kind", "Mass"] {
+        let report = inner(declared);
+        assert!(report.ok, "{:#?}", report.diagnostics);
+    }
+    let report = inner("Oill");
+    let [wrong] = &report.diagnostics[..] else {
+        panic!("{:#?}", report.diagnostics);
+    };
+    assert_eq!(wrong.code, "unknown_name");
+    assert_eq!(wrong.element, "P::Inner::Tap");
+    assert_eq!(wrong.fix, "did you mean `Oil`?");
+}
+
 /// A `satisfy` finds its requirement in any package: the SysML text has the full name.
 #[test]
 fn a_requirement_needs_no_import() {
@@ -416,6 +437,21 @@ fn two_ports_that_fit_are_connected() {
     let outside = "part Unit { part p : Pump } part Yard { part u : Unit; part t : Tank; \
                    connect u.p.outlet -> t.inlet via Hose }";
     assert!(found(&with_pump(outside), "not_connected").is_empty());
+    let inside =
+        "part Unit { part p : Pump; part t : Tank } part Yard { part u : Unit; part far : Tank; \
+                  connect u.p.outlet -> far.inlet via Hose }";
+    assert!(found(&with_pump(inside), "not_connected").is_empty());
+    // One line is missing here, not two.
+    let pumps = "part Unit { part p : Pump; part q : Pump; part t : Tank }";
+    assert_eq!(found(&with_pump(pumps), "not_connected").len(), 1);
+    // The interface for other ports is not the one to add.
+    told(
+        "not_connected",
+        "",
+        "port Duct { out water : Water } interface Air { end a : Duct; end b : ~Duct } \
+         part Unit { part p : Pump; part t : Tank }",
+        "add `connect p.outlet -> t.inlet via Hose`",
+    );
     // Two of the same kind fit if the port has no direction.
     let rails = |word: &str, more: &str| {
         let src = format!(

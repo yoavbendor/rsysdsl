@@ -34,3 +34,10 @@ crates/sysml-net/src/sim/external.rs: replace == with != in NetSim::inject_exter
 crates/sysml-micro/src/wasm_machine.rs: replace Machine<'a>::runs_by_itself -> bool with true  # a machine without times gets a clock that nothing reads
 crates/sysml-micro/src/wasm_encode.rs: replace > with >= in Body::add_local  # zero locals of a kind are the same as none
 crates/sysml-micro/src/wasm_encode.rs: replace | with ^ in push_sleb128  # the bit that is set was cleared just before
+crates/sysml-micro/src/wasm_math.rs: replace / with % in emit_ln_bounds_and_scale  # speed only: a number is scaled by powers of two, exactly, and then back
+crates/sysml-micro/src/wasm_math.rs: replace / with * in emit_ln_bounds_and_scale  # speed only: a number is scaled by powers of two, exactly, and then back
+crates/sysml-micro/src/wasm_math.rs: replace < with <= in body_whole_power  # differs only for power 0, which is not written out
+crates/sysml-micro/src/wasm_math.rs: replace > with >= in body_whole_power  # one more square that nothing reads
+crates/sysml-micro/src/wasm_objects.rs: delete match arm (Some(n), _) in start  # a number is a formula too, with the same value
+crates/sysml-micro/src/wasm_objects.rs: delete match arm (_, Ok(Expr::Bool(b))) in start  # `true` is a formula too, with the same value
+crates/sysml-micro/src/check_unconnected.rs: replace + with * in check_unconnected  # looks at the port itself too, which does not fit itself
