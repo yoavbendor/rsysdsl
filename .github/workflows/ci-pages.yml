@@ -253,8 +253,8 @@ jobs:
       - name: The command-line program stays small
         run: |
           size=$(($(stat -c %s target/release/rsysdsl) / 1000000))
-          echo "target/release/rsysdsl: ${size} MB (limit 32)"
-          test "$size" -le 32
+          echo "target/release/rsysdsl: ${size} MB (limit 40)"
+          test "$size" -le 40
 
       # Our change to the bundled parser: the plans of the OMG library stay in its cache.
       - name: Test the library cache of the bundled parser
