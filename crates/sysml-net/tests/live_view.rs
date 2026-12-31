@@ -154,6 +154,7 @@ fn sub_bucket_steps_preserve_viewer_rows() {
     for step in 1..=3000 {
         let rows = fine_view.advance_to(&mut fine_run, step * 500_000).unwrap();
         assert_eq!(rows.len(), usize::from(step % 100 == 0));
+        assert_eq!(fine_run.sim().now_ns(), step * 500_000);
         got.extend(rows);
     }
     let want = whole_view.advance(&mut whole_run, 30).unwrap();
@@ -161,4 +162,36 @@ fn sub_bucket_steps_preserve_viewer_rows() {
         serde_json::to_value(got).unwrap(),
         serde_json::to_value(want).unwrap(),
     );
+}
+
+/// A row has the least and the greatest offset of each clock at five moments of its bucket, a
+/// fifth of it apart, the last at its end.
+#[test]
+fn the_offsets_of_a_row_are_those_at_a_fifth_of_a_bucket_each() {
+    const ROWS: usize = 30;
+    let mut live = LiveSim::new(network()).unwrap();
+    let mut view = LiveView::new(&live, ROWS);
+    let rows = view.advance(&mut live, ROWS).unwrap();
+    let clocks = &view.bundle().clocks;
+    let mut other = LiveSim::new(network()).unwrap();
+    let spec = network().to_spec().unwrap();
+    for (b, row) in rows.iter().enumerate() {
+        let mut seen = vec![(f64::INFINITY, f64::NEG_INFINITY); clocks.len()];
+        for fifth in 1..=5 {
+            // 1.5 s in 30 rows: 50 ms each.
+            let at_ms = b * 50 + fifth * 10;
+            other.run_until(at_ms as f64 / 1e3).unwrap();
+            for (clock, (min, max)) in clocks.iter().zip(&mut seen) {
+                let name = &spec.nodes[clock.node].name;
+                let node = other.model().nodes.iter().find(|n| n.name == *name);
+                let (_, model) = node.unwrap().part.device().ports_and_clock();
+                let offset = model.unwrap().live.true_offset_s;
+                (*min, *max) = (min.min(offset), max.max(offset));
+            }
+        }
+        for (i, (min, max)) in seen.into_iter().enumerate() {
+            let shown = (row.offset_min_s[i], row.offset_max_s[i]);
+            assert_eq!(shown, (min as f32, max as f32), "row {b}, clock {i}");
+        }
+    }
 }

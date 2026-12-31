@@ -88,3 +88,37 @@ fn capture_exports_each_timebase_and_preserves_other_clock_readings() {
         assert!(bytes.windows(19).any(|w| w == b"sim_elapsed_ns=5123"));
     }
 }
+
+/// The elapsed time stands beside any other clock, and alone the packet time says it.
+#[test]
+fn the_comment_of_a_packet_has_the_clocks_that_were_read() {
+    use sysml_net::capture::CaptureTimes;
+    let record = CaptureRecord {
+        time: SimTimeNs(7),
+        port: "cam.eth".into(),
+        direction: Direction::Ingress,
+        packet: PacketBytes::new(vec![0; 60], 60, PacketProvenance::Synthetic).unwrap(),
+    };
+    let (port, host) = (Some((3, 11)), Some(13));
+    for (port_tai, host_utc_ns, expected) in [
+        (None, None, ""),
+        (
+            port,
+            None,
+            "; sim_elapsed_ns=7; port_domain=3; port_tai_ns=11",
+        ),
+        (None, host, "; sim_elapsed_ns=7; host_utc_ns=13"),
+    ] {
+        let times = CaptureTimes {
+            port_tai,
+            host_utc_ns,
+        };
+        let mut writer = PcapNgWriter::new(Vec::new()).unwrap();
+        writer.record_with_times(&record, times).unwrap();
+        let file = writer.finish().unwrap();
+        let text = String::from_utf8_lossy(&file);
+        let (_, comment) = text.split_once("rsysdsl: synthetic bytes").unwrap();
+        let comment = comment.split('\0').next().unwrap();
+        assert_eq!(comment, expected);
+    }
+}
