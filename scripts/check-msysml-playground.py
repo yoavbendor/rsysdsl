@@ -369,6 +369,7 @@ def main() -> int:
         )
 
         # Verify clicking a SysML v2 Text declaration highlights and jumps in .msysml editor.
+        page.click("#tab-sysml")
         page.locator("#sysml-code .sysml-line", has_text="part def SafetyController").first.click()
         page.wait_for_function(
             "() => document.querySelectorAll('#editor-backdrop .ed-line.sym-hi').length >= 1",
