@@ -57,9 +57,8 @@ impl NetSim {
             (None, classify::Ingress::Continue) => {
                 self.follow_route(now, port, frame, (rx_start, wire_t), q)
             }
-            // The local timing exchange still reaches its clock when an
-            // ingress rule selects the default L2 vector. Timing frames
-            // intentionally bypass the ordinary Ethernet forwarding table.
+            // A rule with a port vector may take a timing frame too. It is link-local, so it
+            // still reaches the clock here and not the ports of the vector.
             (None, classify::Ingress::Vector { .. }) if is_ptp => {
                 self.follow_route(now, port, frame, (rx_start, wire_t), q)
             }
@@ -82,6 +81,7 @@ impl NetSim {
     fn drop_too_large(&mut self, now: u64, port: usize, frame: &Frame) {
         let at = self.ports[port].loc;
         let why = Note::IngressFrameTooLarge;
+        self.count_discard(port);
         self.log(now, EventKind::Drop, at, frame, 0, 0.0, why);
         self.mark_lost(now, frame, self.ports[port].peer.unwrap_or(port));
     }

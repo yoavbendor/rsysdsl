@@ -720,7 +720,7 @@ pub struct BucketRow {
     pub wire_activity: Vec<(usize, Option<u8>, u64, u64)>,
     /// Actual data transmissions, by egress port and scheduler queue.
     pub wire_queues: Vec<(usize, u8, u64)>,
-    /// Ingress discards, including ACL, VLAN and TCAM drops.
+    /// (ingress port, frames) that a rule, the VLANs, the size limit or an empty table discarded.
     pub discards: Vec<(usize, u64)>,
     /// (ingress port, egress port, multicast, accepted frames, Ethernet bytes).
     pub forwarding: Vec<(usize, usize, bool, u64, u64)>,
@@ -847,8 +847,11 @@ impl LiveView {
         while !self.done() {
             let (start, end) = self.bucket_bounds();
             let i = self.samples + 1;
-            let fraction = i as f64 / Self::SAMPLES_PER_BUCKET as f64;
-            let sample_ns = ((start + (end - start) * fraction) * 1e9).round() as u64;
+            let sample = match i {
+                Self::SAMPLES_PER_BUCKET => end,
+                _ => start + (end - start) * i as f64 / Self::SAMPLES_PER_BUCKET as f64,
+            };
+            let sample_ns = (sample * 1e9).round() as u64;
             if sample_ns > deadline_ns {
                 if deadline_ns > live.sim().now_ns() {
                     live.run_until(deadline_ns as f64 * 1e-9)?;
@@ -916,12 +919,8 @@ impl LiveView {
                 .push(queue_peaks[pi].into_iter().max().unwrap_or(0) as f32);
             row.drops.push(drops as f32);
         }
-        for (c, (min, max)) in self.bundle.clocks.iter().zip(
-            self.offset_min
-                .iter()
-                .copied()
-                .zip(self.offset_max.iter().copied()),
-        ) {
+        let offsets = self.offset_min.iter().zip(&self.offset_max);
+        for (c, (&min, &max)) in self.bundle.clocks.iter().zip(offsets) {
             let state = c.source.map(|(d, _)| live.clock_in(c.node, d).servo_state);
             let servo = crate::sim::SERVO_STATES
                 .iter()
@@ -931,6 +930,19 @@ impl LiveView {
             row.offset_max_s.push(finite(max));
             row.servo.push(servo.unwrap_or(0) as u8);
         }
+        row.management = self.management_rows(live, &task_peaks, span);
+        self.next += 1;
+        row
+    }
+
+    fn management_rows(
+        &mut self,
+        live: &crate::sim::LiveSim,
+        task_peaks: &[u32],
+        span: f64,
+    ) -> Vec<McuRow> {
+        let model = live.model();
+        let mut rows = Vec::new();
         for (mi, at) in self.mcu_at.iter().enumerate() {
             let m = at
                 .and_then(|ni| match model.nodes[ni].part.device() {
@@ -942,14 +954,13 @@ impl LiveView {
             let cpu = ((m.busy_s - self.last_cpu_s[mi]) / span).clamp(0.0, 1.0);
             self.last_cpu_s[mi] = m.busy_s;
             let state = VManagement::STATES.iter().position(|s| *s == m.state);
-            row.management.push(McuRow {
+            rows.push(McuRow {
                 cpu: cpu as f32,
                 queue_max: task_peaks[self.bundle.management[mi].node],
                 drops: m.dropped as u32,
                 state: state.unwrap_or(0) as u8,
             });
         }
-        self.next += 1;
-        row
+        rows
     }
 }

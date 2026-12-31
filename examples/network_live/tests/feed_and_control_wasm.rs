@@ -220,3 +220,51 @@ fn bucket_denser_than_the_queue_does_not_stall() {
     assert_eq!(stats["packets_dropped_backpressure"], 0);
     assert_eq!(stats["packets_injected"], FRAMES + 1);
 }
+
+fn rows(json: &str) -> Vec<serde_json::Value> {
+    serde_json::from_str(json).unwrap()
+}
+
+/// A program that gives the time in small steps gets the rows of one that asks for whole buckets,
+/// and with a feed it waits where the feed has got to.
+#[test]
+fn steps_of_time_give_the_rows_of_whole_buckets() {
+    let start = || {
+        assert_eq!(network_live::live_select_model(0), 0);
+        let init = network_live::init(20).unwrap();
+        serde_json::from_str::<serde_json::Value>(&init).unwrap()["bundle"].take()
+    };
+    let bundle = start();
+    let bucket_ns = (bundle["dt_s"].as_f64().unwrap() * 1e9).round() as u64;
+    let whole = rows(&network_live::step(3).unwrap().0);
+    start();
+    let mut fine = Vec::new();
+    for i in 1..=30 {
+        let deadline = bucket_ns * i / 10;
+        let (json, now) = network_live::step_until_ns(deadline).unwrap();
+        assert_eq!(now, deadline);
+        let new = rows(&json);
+        assert_eq!(new.len(), usize::from(i % 10 == 0), "{i}");
+        fine.extend(new);
+    }
+    assert_eq!(fine, whole);
+    // Back in time: nothing happens.
+    let (json, now) = network_live::step_until_ns(1).unwrap();
+    assert_eq!((json.as_str(), now), ("[]", 3 * bucket_ns));
+
+    let bundle = start();
+    let port = &bundle["ports"][0];
+    let node = &bundle["nodes"][port["node"].as_u64().unwrap() as usize]["name"];
+    let node = node.as_str().unwrap();
+    let feed = json!({"ports": [{
+        "if_name": node, "node": node, "port": port["name"], "mode": "replace",
+        "ptp": "channel", "default_pcp": 0, "rewrite": null
+    }], "feed_scale": 1.0});
+    network_live::feed_configure(&feed.to_string()).unwrap();
+    assert_eq!(network_live::step_until_ns(bucket_ns).unwrap().1, 0);
+    network_live::feed_push(&build_pcapng(node, &[1_000_000, 5_000_000])).unwrap();
+    let waits_at = network_live::step_until_ns(bucket_ns).unwrap().1;
+    assert!(waits_at > 0 && waits_at < bucket_ns, "{waits_at}");
+    network_live::feed_mark_eof().unwrap();
+    assert_eq!(network_live::step_until_ns(bucket_ns).unwrap().1, bucket_ns);
+}

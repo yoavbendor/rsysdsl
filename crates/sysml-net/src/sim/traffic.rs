@@ -15,7 +15,9 @@ pub(super) struct Traffic {
     timing: HashMap<(Option<usize>, Option<usize>, u8), Count>,
     /// By port, with the domain number for gPTP and `None` for data.
     sent: HashMap<(usize, Option<u8>), Count>,
+    /// Data frames by port and queue.
     sent_queues: HashMap<(usize, u8), Count>,
+    /// Frames that a port did not let in.
     discards: HashMap<usize, Count>,
 }
 
@@ -63,8 +65,8 @@ impl Traffic {
         }
     }
 
-    pub(super) fn count_discard(&mut self, port: usize, bytes: u32) {
-        count(&mut self.discards, port, bytes);
+    pub(super) fn count_discard(&mut self, port: usize) {
+        count(&mut self.discards, port, 0);
     }
 
     pub(super) fn take_sent_queues(&mut self) -> Vec<(usize, u8, u64)> {

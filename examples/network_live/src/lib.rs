@@ -90,7 +90,8 @@ impl Run {
             return Ok(0);
         }
         let injected = self.session.drain_feed_into(horizon_ns)?;
-        self.view.advance_to(self.session.live_mut(), horizon_ns)?;
+        let rows = self.view.advance_to(self.session.live_mut(), horizon_ns)?;
+        self.stepped.extend(rows);
         Ok(injected)
     }
 

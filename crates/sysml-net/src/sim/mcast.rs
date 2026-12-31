@@ -392,11 +392,7 @@ impl NetSim {
                             .as_ref()
                             .is_some_and(|b| b.unknown_multicast == UnknownMulticast::Flood);
                     if !flood {
-                        let at = self.nodes[node].loc;
-                        self.log(now, EventKind::Drop, at, &frame, 0, 0.0, Note::TableMiss);
-                        if let Some(up) = self.ports[port].peer {
-                            self.mark_lost(now, &frame, up);
-                        }
+                        self.switch_discard(now, port, &frame, Note::TableMiss);
                         return;
                     }
                     // Every connected port of this bridge (except ingress) that admits the frame's VLAN.
@@ -473,6 +469,7 @@ impl NetSim {
         };
         if !self.end_station_vlan_admits(node, port, &frame) {
             self.record_unwanted(now, node, g);
+            self.count_discard(port);
             let at = self.nodes[node].loc;
             self.log(
                 now,

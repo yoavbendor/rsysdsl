@@ -111,13 +111,12 @@ sysml-net/src/sim/l2.rs NetSim::l2_copy 97
 sysml-net/src/sim/l2.rs NetSim::l2_forward 146
 sysml-net/src/sim/live.rs NetSim::apply_spec 143
 sysml-net/src/sim/mcast.rs NetSim::build_multicast 139
-sysml-net/src/sim/mcast.rs NetSim::on_mcast_rx 141
+sysml-net/src/sim/mcast.rs NetSim::on_mcast_rx 138
 sysml-net/src/sim/pipeline.rs validate 185
 sysml-net/src/sim/ptp.rs NetSim::on_ptp_rx 110
 sysml-net/src/sim/timing_tree.rs TimingTree::from_model 103
 sysml-net/src/sim/transmit.rs NetSim::on_group_release 76
 sysml-net/src/sim/transmit.rs NetSim::start_tx 102
-sysml-net/src/view.rs LiveView::bucket 80
 sysml-net/src/view.rs fold_bundle 109
 sysml-net/src/view.rs frame 64
 sysml-net/src/view.rs layout 91
