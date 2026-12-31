@@ -60,7 +60,7 @@ sysml-dsl = { path = "crates/sysml-dsl" }
 sysml-std = { path = "crates/sysml-std" }
 sysml-emit = { path = "crates/sysml-emit" }
 sysml-analyze = { path = "crates/sysml-analyze" }
-sysml-view = { path = "crates/sysml-view" }
+sysml-view = { path = "crates/sysml-view", default-features = false }
 sysml-lift = { path = "crates/sysml-lift" }
 sysml-sim = { path = "crates/sysml-sim" }
 rnanoarrow = { git = "https://github.com/yoavbendor/rnanoarrow", rev = "f7331f3d77034a50490ef40fdc14a156d70c6535" }
@@ -116,4 +116,16 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = 0
+
+# The tests run models in this interpreter: not optimized it is 30 times slower.
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+[profile.dev.package.wasmparser]
+opt-level = 3
 

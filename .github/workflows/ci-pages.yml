@@ -318,10 +318,11 @@ jobs:
 
       - name: Build and check the .msysml interactive playground (WebAssembly)
         run: |
-          python3 scripts/build-msysml-playground.py -o _site/msysml-playground.html --max-kib 11500
+          python3 scripts/build-msysml-playground.py -o _site/msysml-playground.html --max-kib 8300
           python3 scripts/check-msysml-playground.py _site/msysml-playground.html \
             --cli target/release/rsysdsl \
             --wasm target/wasm32-unknown-unknown/release/msysml_playground.wasm
+          cargo test --release -p sysml-cli --test net_wasm_pipe -- --include-ignored
 
       # A copy to look at. No reason to fail when the account's artifact storage is full.
       - name: Upload showcase artifact for review

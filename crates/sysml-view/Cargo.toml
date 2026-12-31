@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 description = "Draws a model: a viewer page that needs no server, and product line pages"
 
+[features]
+default = ["embedded-assets"]
+# The scripts of the viewer (3 MB), for a page that needs no other file.
+embedded-assets = []
+
 [dependencies]
 sysml-analyze = { workspace = true }
 sysml-ir = { workspace = true }

@@ -13,7 +13,8 @@ use sysml_micro::WasmRunner;
 use sysml_net::feed::{FeedConfig, FeedMode};
 
 const FEED_CHUNK_BYTES: usize = 64 * 1024;
-const MAX_STEPS: usize = 200_000;
+/// After so many steps in which neither the time nor the feed goes on, the run is stuck.
+const MAX_IDLE_STEPS: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum WasmFeedMode {
@@ -42,7 +43,7 @@ pub struct NetWasmArgs {
     pub model: PathBuf,
 
     /// Simulation duration in seconds.
-    #[arg(long, default_value_t = 1.0)]
+    #[arg(long, default_value_t = 1.0, value_parser = positive_seconds)]
     pub duration: f64,
 
     /// Stream PCAPNG frames into mapped sensor ports (`-` reads from `stdin`).
@@ -72,6 +73,13 @@ pub struct NetWasmArgs {
     /// Per-call `wasmi` fuel budget (refueled before each step/push/drain).
     #[arg(long, default_value_t = 10_000_000_000)]
     pub fuel: u64,
+}
+
+fn positive_seconds(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(s) if s.is_finite() && s > 0.0 => Ok(s),
+        _ => Err("give a number of seconds above 0".into()),
+    }
 }
 
 pub fn cmd_net_wasm(args: NetWasmArgs, pretty: bool) -> ExitCode {
@@ -262,8 +270,10 @@ fn drive_loop(
     let mut feed_waiting = false;
     let mut feed_eof_sent = false;
     let mut chunk = vec![0u8; FEED_CHUNK_BYTES];
+    let mut idle_steps = 0;
 
-    for _ in 0..MAX_STEPS {
+    while now_s < args.duration {
+        count_idle_step(&mut idle_steps, now_s)?;
         runner.refuel()?;
         if let Some(reader) = feed_reader.as_mut() {
             if should_pump_feed(feed_stats.as_ref(), feed_waiting) {
@@ -271,11 +281,15 @@ fn drive_loop(
                     pump_feed_chunk(runner, reader.as_mut(), &mut chunk, &mut feed_eof_sent)?
                 {
                     feed_stats = Some(st);
+                    idle_steps = 0;
                 }
             }
         }
         let step = wasm_call_step(runner, 1)?;
-        now_s = step["now_s"].as_f64().unwrap_or(now_s);
+        let then_s = step["now_s"].as_f64().ok_or("`net_step` tells no time")?;
+        if then_s > now_s {
+            (now_s, idle_steps) = (then_s, 0);
+        }
         feed_injected += step["feed_injected"].as_u64().unwrap_or(0);
         feed_waiting = step["feed_waiting"].as_bool().unwrap_or(false);
         if let Some(st) = step.get("feed_stats").filter(|v| !v.is_null()) {
@@ -286,9 +300,6 @@ fn drive_loop(
         }
         if let Some(cap) = capture.as_mut() {
             captured_bytes += drain_capture(runner, &mut cap.writer, "net_capture_drain")?;
-        }
-        if now_s >= args.duration {
-            break;
         }
     }
     let cap_ports = finish_capture(runner, capture, &mut captured_bytes)?;
@@ -303,6 +314,14 @@ fn drive_loop(
         "verdicts": verdicts,
         "fuel_consumed": runner.fuel_consumed(),
     }))
+}
+
+fn count_idle_step(idle_steps: &mut usize, now_s: f64) -> Result<(), String> {
+    *idle_steps += 1;
+    match *idle_steps > MAX_IDLE_STEPS {
+        true => Err(format!("the simulation is stuck at {now_s} s")),
+        false => Ok(()),
+    }
 }
 
 fn feed_drop_counts(stats: Option<&Value>) -> (u64, u64) {
@@ -425,6 +444,24 @@ mod tests {
         assert_eq!(cfg.ports[0].port, "eth");
         assert_eq!(cfg.ports[0].mode, FeedMode::Overlay);
         assert!((cfg.feed_scale - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_duration_is_a_number_of_seconds_above_0() {
+        assert_eq!(positive_seconds("0.2"), Ok(0.2));
+        for wrong in ["nan", "inf", "0", "-1", "long"] {
+            assert!(positive_seconds(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_is_stuck_ends_with_an_error() {
+        let mut idle_steps = 0;
+        for _ in 0..MAX_IDLE_STEPS {
+            assert_eq!(count_idle_step(&mut idle_steps, 0.5), Ok(()));
+        }
+        let stuck = count_idle_step(&mut idle_steps, 0.5).unwrap_err();
+        assert_eq!(stuck, "the simulation is stuck at 0.5 s");
     }
 
     #[test]

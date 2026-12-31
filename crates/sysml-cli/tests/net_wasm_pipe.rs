@@ -19,6 +19,17 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Built by `scripts/build-msysml-playground.py`.
+fn playground_wasm() -> PathBuf {
+    let wasm = std::env::var_os("RSYSDSL_PLAYGROUND_WASM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            repo_root().join("target/wasm32-unknown-unknown/release/msysml_playground.wasm")
+        });
+    assert!(wasm.is_file(), "{} is not built", wasm.display());
+    wasm
+}
+
 fn synthetic_sensor_pcapng(if_name: &str, frames: usize) -> Vec<u8> {
     let mut out = Vec::new();
     pcapng::write_section(&mut out, Some("net-wasm-pipe-test")).expect("shb");
@@ -94,18 +105,9 @@ fn net_wasm_help_and_missing_wasm_report_clean_errors() {
 }
 
 #[test]
-fn net_wasm_streams_pcapng_from_stdin_and_captures_to_disk_when_wasm_built() {
-    let wasm = std::env::var_os("RSYSDSL_PLAYGROUND_WASM")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            repo_root().join("target/wasm32-unknown-unknown/release/msysml_playground.wasm")
-        });
-    if !wasm.is_file() {
-        // `msysml_playground.wasm` is built by `scripts/build-msysml-playground.py` in the `pages`
-        // CI job; `rust-tests` validates the CLI surface above while `pages` runs this full pipe.
-        return;
-    }
-
+#[ignore = "needs msysml_playground.wasm: the `pages` job builds it and runs this"]
+fn net_wasm_streams_pcapng_from_stdin_and_captures_to_disk() {
+    let wasm = playground_wasm();
     let tmp = tempfile::tempdir().expect("tempdir");
     let model_path = tmp.path().join("mini_net.msysml");
     std::fs::write(
