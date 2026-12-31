@@ -15,6 +15,10 @@ pub(super) struct Traffic {
     timing: HashMap<(Option<usize>, Option<usize>, u8), Count>,
     /// By port, with the domain number for gPTP and `None` for data.
     sent: HashMap<(usize, Option<u8>), Count>,
+    /// Data frames by port and queue.
+    sent_queues: HashMap<(usize, u8), Count>,
+    /// Frames that a port did not let in.
+    discards: HashMap<usize, Count>,
 }
 
 fn count<K: Hash + Eq>(counts: &mut HashMap<K, Count>, key: K, bytes: u32) {
@@ -54,8 +58,25 @@ impl Traffic {
     }
 
     /// A frame started on the wire of `port`.
-    pub(super) fn count_sent(&mut self, port: usize, domain: Option<u8>, bytes: u32) {
+    pub(super) fn count_sent(&mut self, port: usize, domain: Option<u8>, queue: u8, bytes: u32) {
         count(&mut self.sent, (port, domain), bytes);
+        if domain.is_none() {
+            count(&mut self.sent_queues, (port, queue), bytes);
+        }
+    }
+
+    pub(super) fn count_discard(&mut self, port: usize) {
+        count(&mut self.discards, port, 0);
+    }
+
+    pub(super) fn take_sent_queues(&mut self) -> Vec<(usize, u8, u64)> {
+        take(&mut self.sent_queues, |(port, queue), (frames, _)| {
+            (port, queue, frames)
+        })
+    }
+
+    pub(super) fn take_discards(&mut self) -> Vec<(usize, u64)> {
+        take(&mut self.discards, |port, (frames, _)| (port, frames))
     }
 
     pub(super) fn take_forwarded(&mut self) -> Vec<(usize, usize, bool, u64, u64)> {

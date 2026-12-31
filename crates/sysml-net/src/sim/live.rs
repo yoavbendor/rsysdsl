@@ -286,6 +286,22 @@ impl LiveSim {
         traffic.take_sent()
     }
 
+    pub(crate) fn take_wire_queues(&mut self) -> Vec<(usize, u8, u64)> {
+        self.sim
+            .traffic
+            .as_mut()
+            .map(|t| t.take_sent_queues())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn take_discards(&mut self) -> Vec<(usize, u64)> {
+        self.sim
+            .traffic
+            .as_mut()
+            .map(|t| t.take_discards())
+            .unwrap_or_default()
+    }
+
     /// Return egress queue peaks since the last read, seeding the next interval
     /// with the bytes still waiting. The order matches the simulator's ports.
     pub(crate) fn take_queue_peaks(&mut self) -> Vec<[u64; 8]> {
@@ -315,31 +331,6 @@ impl LiveSim {
         }
         self.sim.advance_to(target);
         self.publish_all();
-        Ok(())
-    }
-
-    /// [`Self::run_until`], also publishing the run state into the model every `sample_s` of
-    /// true time on the way and handing the simulation to `f` each time.
-    pub(crate) fn sample_until(
-        &mut self,
-        t_s: f64,
-        sample_s: f64,
-        mut f: impl FnMut(&Self),
-    ) -> Result<(), String> {
-        let target = s_to_ns(Seconds(t_s)).min(self.sim.time.end_ns);
-        let step = s_to_ns(Seconds(sample_s)).max(1);
-        while self.sim.time.now_ns < target {
-            let t = (self.sim.time.now_ns + step).min(target);
-            while self.next_law_ns <= t {
-                let law = self.next_law_ns;
-                self.sim.advance_to(law);
-                self.law_step(law)?;
-                self.next_law_ns += self.law_step_ns;
-            }
-            self.sim.advance_to(t);
-            self.publish_all();
-            f(self);
-        }
         Ok(())
     }
 

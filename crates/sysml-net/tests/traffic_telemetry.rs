@@ -94,3 +94,53 @@ fn forwarding_reports_real_same_bridge_admissions_and_clock_bindings() {
     }
     assert!(!bridges.is_empty());
 }
+
+/// The frames that the camera sends in the 100 ms, of one packet each. The
+/// tenth is due at the end.
+const SENT: u64 = 9;
+
+const RULED: &str = "net N {
+  duration 100 ms
+  sensor cam [eth: 1 Gbps vlan 100]
+  ecu host [eth: 1 Gbps vlan 100]
+  switch sw [a b: 1 Gbps vlan 100] { IN_SWITCH }
+  link l1 cam.eth <-> sw.a
+  link l2 sw.b <-> host.eth
+  stream video cam.eth -> host.eth vlan 100 pcp 5 { bytes 1000; period 10 ms }
+}";
+
+/// The data frames by port and queue, and the discarded frames by port, over a whole run.
+fn queues_and_discards(in_switch: &str) -> (BTreeMap<(String, u8), u64>, BTreeMap<String, u64>) {
+    let net = sysml_net::net::text::parse(&RULED.replace("IN_SWITCH", in_switch)).unwrap();
+    let mut live = LiveSim::new(net).unwrap();
+    let mut view = LiveView::new(&live, 10);
+    let bundle = view.bundle().clone();
+    let name = |p: usize| {
+        let port = &bundle.ports[p];
+        format!("{}.{}", bundle.nodes[port.node].name, port.name)
+    };
+    let (mut queues, mut discards) = (BTreeMap::new(), BTreeMap::new());
+    for row in view.advance(&mut live, 10).unwrap() {
+        for (port, queue, frames) in row.wire_queues {
+            *queues.entry((name(port), queue)).or_default() += frames;
+        }
+        for (port, frames) in row.discards {
+            *discards.entry(name(port)).or_default() += frames;
+        }
+    }
+    (queues, discards)
+}
+
+#[test]
+fn a_row_has_the_queue_of_each_frame_and_what_each_port_discards() {
+    let at = |port: &str, queue: u8| ((port.to_string(), queue), SENT);
+    let (queues, discards) = queues_and_discards("rule up -> requeue 3");
+    assert_eq!(queues, [at("cam.eth", 5), at("sw.b", 3)].into());
+    assert!(discards.is_empty());
+    let limits = r#"port a frame_limits '{"rx_untagged": 100, "rx_tagged": 100, "tx": 1522}'"#;
+    for dropping in ["rule none vlan 100 -> drop", limits] {
+        let (queues, discards) = queues_and_discards(dropping);
+        assert_eq!(queues, [at("cam.eth", 5)].into(), "{dropping}");
+        assert_eq!(discards, [("sw.a".to_string(), SENT)].into(), "{dropping}");
+    }
+}

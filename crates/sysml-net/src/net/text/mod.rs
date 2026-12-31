@@ -118,6 +118,7 @@ fn read_line(
             net.sim.trace_level = line.choice("trace level", &levels)?;
         }
         "gptp" => main_domain(line, &mut net.gptp, later)?,
+        "sync_link" => net.gptp.sync_links.push(sync_link(line, later)?),
         "sync_domain" => net.other_domains.push(sync_domain(line, later)?),
         "link" => link(line, net, later)?,
         "req" => traffic::requirement(line, net, later)?,
@@ -125,8 +126,8 @@ fn read_line(
         "pipeline" => traffic::pipeline(line, net, later)?,
         "service" => traffic::service(line, net, later)?,
         _ => {
-            let known = "duration, warmup, seed, trace, gptp, sync_domain, sensor, ecu, mcu, \
-                         actuator, station, switch, bridge, link, stream, mipi, pipeline, \
+            let known = "duration, warmup, seed, trace, gptp, sync_domain, sync_link, sensor, \
+                         ecu, mcu, actuator, station, switch, bridge, link, stream, mipi, pipeline, \
                          service, req";
             return Err(line.unknown("network keyword", word, known));
         }
@@ -137,6 +138,7 @@ fn read_line(
 fn main_domain(line: &mut Line, gptp: &mut GptpDomain, later: &mut Later) -> Result<(), String> {
     while let Some(word) = line.word().map(str::to_string) {
         match word.as_str() {
+            "domain" => gptp.profile.domain_number = line.whole("a domain", 0, 127)?,
             "grandmaster" => gptp.grandmaster = Some(later.node(line)?),
             "sync_interval" => {
                 let s = line.time("sync_interval")?.0;
@@ -151,10 +153,28 @@ fn main_domain(line: &mut Line, gptp: &mut GptpDomain, later: &mut Later) -> Res
             }
             "kp" => later.kp = Some(line.number("kp")?),
             "ki" => later.ki = Some(line.number("ki")?),
-            _ => return Err(line.unknown("word", &word, "grandmaster, sync_interval, kp, ki")),
+            _ => {
+                return Err(line.unknown(
+                    "word",
+                    &word,
+                    "domain, grandmaster, sync_interval, kp, ki",
+                ))
+            }
         }
     }
     Ok(())
+}
+
+/// `sync_link cable1 master host`: which end of a cable gives the time to the other.
+fn sync_link(line: &mut Line, later: &mut Later) -> Result<GptpSyncLink, String> {
+    let link = line.name("the name of a link")?;
+    line.expect("master")?;
+    Ok(GptpSyncLink {
+        link,
+        master: later.node(line)?,
+        master_log_pdelay: None,
+        slave_log_pdelay: None,
+    })
 }
 
 fn sync_domain(line: &mut Line, later: &mut Later) -> Result<GptpDomain, String> {

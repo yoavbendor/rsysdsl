@@ -4,7 +4,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use sysml_net::capture::{CaptureRecord, CaptureSink, Direction, PcapNgWriter};
+use sysml_net::capture::{
+    CaptureRecord, CaptureSink, CaptureTimebase, CaptureTimes, Direction, PcapNgWriter,
+};
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions, Override};
 use sysml_net::sim::{simulate_with_capture, CaptureRequest};
 use sysml_net::spec::NetSpec;
@@ -222,4 +224,68 @@ fn a_glob_that_matches_no_port_is_an_error() {
         .err()
         .unwrap();
     assert!(err.contains("no port matches"), "{err}");
+}
+
+/// The times beside each record of a run, as a sink that writes `base` gets them.
+struct Times(Rc<RefCell<Vec<(u64, CaptureTimes)>>>, bool);
+
+impl CaptureSink for Times {
+    fn record(&mut self, _: &CaptureRecord) -> std::io::Result<()> {
+        unreachable!("the run gives the times")
+    }
+    fn wants_host_time(&self) -> bool {
+        self.1
+    }
+    fn record_with_times(&mut self, r: &CaptureRecord, t: CaptureTimes) -> std::io::Result<()> {
+        self.0.borrow_mut().push((r.time.0, t));
+        Ok(())
+    }
+}
+
+/// The computer's time would make two equal runs differ, so it is only read when it is wanted.
+#[test]
+fn a_record_has_the_time_of_its_port_and_on_request_that_of_the_computer() {
+    let times = |host: bool| {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let req = CaptureRequest {
+            ports: vec!["*.sw1.*".into()],
+            sink: Box::new(Times(seen.clone(), host)),
+        };
+        simulate_with_capture(spec(&SHORT), None, Some(req)).unwrap();
+        seen.take()
+    };
+    let spec = spec(&SHORT);
+    let epoch = spec.gptp.ptp_epoch_s * 1_000_000_000;
+    let seen = times(false);
+    assert!(!seen.is_empty());
+    for (at, t) in &seen {
+        let (domain, tai) = t.port_tai.unwrap();
+        assert_eq!(domain, spec.gptp.profile.domain_number);
+        // The clock of the port, which is some microseconds off at most.
+        assert!((epoch + at).abs_diff(tai) < 1_000_000, "{at} {tai}");
+        assert_eq!(t.host_utc_ns, None);
+    }
+    assert!(seen
+        .iter()
+        .any(|(at, t)| t.port_tai.unwrap().1 != epoch + at));
+    let year_2020 = 1_577_836_800_000_000_000;
+    let host = times(true);
+    assert_eq!(host.len(), seen.len());
+    assert!(host.iter().all(|(_, t)| t.host_utc_ns.unwrap() > year_2020));
+    let wants = |base| {
+        PcapNgWriter::with_timebase(Vec::new(), base)
+            .unwrap()
+            .wants_host_time()
+    };
+    assert!(wants(CaptureTimebase::Host));
+    assert!(!wants(CaptureTimebase::Elapsed) && !wants(CaptureTimebase::Port));
+}
+
+#[test]
+fn a_clock_that_a_port_does_not_have_is_an_error() {
+    let mut writer = PcapNgWriter::with_timebase(Vec::new(), CaptureTimebase::Port).unwrap();
+    let (_, _, records) = capture(&["*.sw1.*"]);
+    let e = writer.record(&records[0]).unwrap_err().to_string();
+    let expected = format!("requested capture clock unavailable on {}", records[0].port);
+    assert_eq!(e, expected);
 }

@@ -93,11 +93,11 @@ fn words_of(text: &str, line: usize) -> Result<Vec<String>, String> {
         if rest.starts_with("//") {
             break;
         }
-        let word = if first == '"' {
+        let word = if matches!(first, '"' | '\'') {
             let inner = &rest[1..];
             let close = inner
-                .find('"')
-                .ok_or_else(|| format!("line {line}: a `\"` is never closed"))?;
+                .find(first)
+                .ok_or_else(|| format!("line {line}: a `{first}` is never closed"))?;
             rest = &inner[close + 1..];
             &inner[..close]
         } else {
@@ -125,6 +125,12 @@ pub(super) struct Line<'a> {
 }
 
 impl Line<'_> {
+    /// A value as JSON in single quotes, with the fields that it has in Rust.
+    pub(super) fn json<T: serde::de::DeserializeOwned>(&mut self, what: &str) -> Result<T, String> {
+        let json = self.text(what)?;
+        serde_json::from_str(&json).map_err(|e| self.error(format!("{what}: {e}")))
+    }
+
     pub(super) fn error(&self, what: impl std::fmt::Display) -> String {
         format!("line {}: {what}", self.line)
     }

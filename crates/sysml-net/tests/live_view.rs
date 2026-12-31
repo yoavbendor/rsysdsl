@@ -142,3 +142,23 @@ fn the_live_page_template_starts_from_a_skeleton() {
     assert!(rec.get("live").is_none());
     live.finish().unwrap();
 }
+
+#[test]
+fn sub_bucket_steps_preserve_viewer_rows() {
+    let mut whole_run = LiveSim::new(network()).unwrap();
+    let mut fine_run = LiveSim::new(network()).unwrap();
+    let mut whole_view = LiveView::new(&whole_run, 30);
+    let mut fine_view = LiveView::new(&fine_run, 30);
+    let mut got = Vec::new();
+
+    for step in 1..=3000 {
+        let rows = fine_view.advance_to(&mut fine_run, step * 500_000).unwrap();
+        assert_eq!(rows.len(), usize::from(step % 100 == 0));
+        got.extend(rows);
+    }
+    let want = whole_view.advance(&mut whole_run, 30).unwrap();
+    assert_eq!(
+        serde_json::to_value(got).unwrap(),
+        serde_json::to_value(want).unwrap(),
+    );
+}

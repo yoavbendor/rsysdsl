@@ -174,6 +174,8 @@ fn port(line: &mut Line, ports: Vec<&mut EthPort>) -> Result<(), String> {
     while let Some(word) = line.word().map(str::to_string) {
         match word.as_str() {
             "vlan" => vlans.push(line.vlan()?),
+            "rate" => port.link_speed_bps = line.rate("port rate")?,
+            "frame_limits" => port.frame_size_limits = Some(line.json("frame_limits")?),
             "mac" => {
                 let text = line.text("a MAC address in quotes")?;
                 let mac = crate::check::parse_mac(&text);
@@ -185,7 +187,7 @@ fn port(line: &mut Line, ports: Vec<&mut EthPort>) -> Result<(), String> {
                 let wrong = |_| line.error(format!("`{text}` is not an IP address"));
                 port.ip = Some(text.parse().map_err(wrong)?);
             }
-            _ => return Err(line.unknown("word", &word, "vlan, mac, ip")),
+            _ => return Err(line.unknown("word", &word, "vlan, rate, frame_limits, mac, ip")),
         }
     }
     set_vlans(port, vlans);
@@ -219,20 +221,40 @@ fn bridge(word: &str, line: &mut Line, b: &mut Bridge) -> Result<(), String> {
             b.loop_protection = line.choice("loop_protection", &kinds)?;
         }
         "shared_buffer" => b.shared_buffer_b = Some(Bytes(line.positive("shared_buffer")?)),
-        "management" => b.management = Some(management(line)?),
+        "management" => {
+            let port = b.management.take().map(|m| m.port);
+            let new = management(line)?;
+            let port = port.unwrap_or_else(|| new.port.clone());
+            b.management = Some(SwitchManagement { port, ..new });
+        }
+        "management_port" => {
+            let port = line.name("the name of the internal port")?;
+            b.management.get_or_insert_default().port = port;
+        }
+        "l2_tables" => b.l2 = Some(line.json("l2_tables")?),
         "rule" => {
             let rule = rule(line, &b.ports)?;
-            if b.tcam.iter().any(|r| r.name == rule.name) {
-                return Err(line.error(format!("two rules `{}`", rule.name)));
-            }
-            b.tcam.push(rule);
+            add_rule(line, b, rule)?;
+        }
+        "tcam_entry" => {
+            let entry = line.json("tcam_entry")?;
+            add_rule(line, b, entry)?;
         }
         _ => {
-            let known = "kind, forwarding, loop_protection, shared_buffer, management, rule, \
+            let known = "kind, forwarding, loop_protection, shared_buffer, management, \
+                         management_port, l2_tables, tcam_entry, rule, \
                          drift_ppm, start_offset, port, queue_capacity, allow";
             return Err(line.unknown("node directive", word, known));
         }
     }
+    Ok(())
+}
+
+fn add_rule(line: &Line, b: &mut Bridge, rule: TcamRule) -> Result<(), String> {
+    if b.tcam.iter().any(|r| r.name == rule.name) {
+        return Err(line.error(format!("two rules `{}`", rule.name)));
+    }
+    b.tcam.push(rule);
     Ok(())
 }
 

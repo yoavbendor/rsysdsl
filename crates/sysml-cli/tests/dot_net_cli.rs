@@ -55,6 +55,53 @@ fn count_pcapng_blocks(bytes: &[u8]) -> (usize, usize, usize) {
     (shb, idb, epb)
 }
 
+/// The time of each packet of a capture of the network above, and the file.
+fn packet_times(timebase: &str) -> (Vec<u64>, Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (net, pcap) = (dir.path().join("mini.net"), dir.path().join("a.pcapng"));
+    fs::write(&net, DOT_NET_SRC).unwrap();
+    let out = Command::new(bin_path())
+        .args(["net-sim", "--capture-timebase", timebase, "--pcapng"])
+        .args([&pcap, &net])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let bytes = fs::read(&pcap).unwrap();
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let (mut times, mut at) = (Vec::new(), 0);
+    while at < bytes.len() {
+        if word(at) == 6 {
+            times.push(u64::from(word(at + 12)) << 32 | u64::from(word(at + 16)));
+        }
+        at += word(at + 4) as usize;
+    }
+    (times, bytes)
+}
+
+/// Without the computer's own time in it, the same run gives the same file.
+#[test]
+fn the_packet_times_are_of_the_clock_that_is_asked_for() {
+    let (elapsed, file) = packet_times("elapsed");
+    assert!(elapsed.windows(2).all(|w| w[0] <= w[1]));
+    assert!(*elapsed.last().unwrap() < 1_000_000_000);
+    assert_eq!(packet_times("elapsed").1, file);
+
+    let (port, _) = packet_times("port");
+    let model_starts = 1_767_225_637;
+    assert_eq!(port.len(), elapsed.len());
+    assert!(port.iter().all(|t| t / 1_000_000_000 == model_starts));
+
+    let now = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_nanos() as u64
+    };
+    let before = now();
+    let (host, _) = packet_times("host");
+    let after = now();
+    assert_eq!(host.len(), elapsed.len());
+    assert!(host.iter().all(|t| (before..=after).contains(t)));
+}
+
 #[test]
 fn cli_dot_net_check_export_import_pcapng_and_feed() {
     let dir = tempfile::tempdir().unwrap();

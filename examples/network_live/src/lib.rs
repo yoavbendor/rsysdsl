@@ -90,9 +90,8 @@ impl Run {
             return Ok(0);
         }
         let injected = self.session.drain_feed_into(horizon_ns)?;
-        self.session
-            .live_mut()
-            .run_until(horizon_ns as f64 * 1e-9)?;
+        let rows = self.view.advance_to(self.session.live_mut(), horizon_ns)?;
+        self.stepped.extend(rows);
         Ok(injected)
     }
 
@@ -233,6 +232,30 @@ pub fn step(n: usize) -> Result<(String, bool), String> {
         rows.extend(run.advance(n, u64::MAX)?.0);
         let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
         Ok((json, run.view.done()))
+    })
+}
+
+/// Advance a native producer's time window, returning full display buckets and the actual cursor.
+pub fn step_until_ns(deadline_ns: u64) -> Result<(String, u64), String> {
+    RUN.with(|r| {
+        let mut r = r.borrow_mut();
+        let run = r.as_mut().ok_or("live_init was not called")?;
+        let horizon = run
+            .session
+            .feeder()
+            .map_or(u64::MAX, PcapNgFeeder::sim_horizon_ns);
+        let target = deadline_ns.min(horizon);
+        let mut rows = std::mem::take(&mut run.stepped);
+        if target >= run.session.live().sim().now_ns() {
+            run.extend_to(target as f64 * 1e-9)?;
+            run.session.drain_feed_into(target)?;
+            rows.extend(run.view.advance_to(run.session.live_mut(), target)?);
+            if run.rolling && !rows.is_empty() {
+                run.session.live_mut().trim_preview_samples();
+            }
+        }
+        let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
+        Ok((json, run.session.live().sim().now_ns()))
     })
 }
 

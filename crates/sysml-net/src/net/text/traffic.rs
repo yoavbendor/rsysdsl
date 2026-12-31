@@ -69,7 +69,9 @@ fn directive(
         "active_fraction" => release.active_fraction = line.ratio("active_fraction")?,
         "lines" => release.lines_per_frame = line.whole("lines", 1, u32::MAX)?,
         "group" => stream.group = Some(line.text("the group's name")?),
+        "group_mac" => stream.group_mac = Some(group_mac(line)?),
         "broadcast" => stream.broadcast = true,
+        "udp_multicast" => stream.udp_multicast_v4 = Some(udp_multicast(line)?),
         "ip" => {
             let versions = [("v4", IpVersion::Ipv4), ("v6", IpVersion::Ipv6)];
             packets.ip_version = line.choice("ip", &versions)?;
@@ -86,11 +88,27 @@ fn directive(
         }
         _ => {
             let known = "bytes, period, phase, deadline, udp_payload, active_fraction, lines, \
-                         pattern, group, broadcast, ip";
+                         pattern, group, group_mac, broadcast, udp_multicast, ip";
             return Err(line.unknown("stream directive", &word, known));
         }
     }
     Ok(())
+}
+
+/// `group_mac "01:00:5e:00:00:07"`
+fn group_mac(line: &mut Line) -> Result<[u8; 6], String> {
+    let text = line.text("a MAC address in quotes")?;
+    let mac = crate::check::parse_mac(&text).filter(|m| m[0] & 1 != 0 && *m != [0xff; 6]);
+    mac.ok_or_else(|| line.error(format!("`{text}` is not the MAC address of a group")))
+}
+
+/// `udp_multicast "239.0.0.7" 5000`
+fn udp_multicast(line: &mut Line) -> Result<([u8; 4], u16), String> {
+    let text = line.text("an IP address in quotes")?;
+    let ip = text.parse::<std::net::Ipv4Addr>().ok();
+    let ip = ip.filter(std::net::Ipv4Addr::is_multicast);
+    let ip = ip.ok_or_else(|| line.error(format!("`{text}` is not an IPv4 multicast address")))?;
+    Ok((ip.octets(), line.whole("a UDP port", 1, u16::MAX)?))
 }
 
 /// `req ID: sync_accuracy max_offset 1 us settle 1 s`, or

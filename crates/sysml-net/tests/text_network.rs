@@ -327,6 +327,72 @@ fn what_the_text_says_of_the_traffic_is_in_it() {
     );
 }
 
+/// A network whose switches and timing are given in full. The rule `timing` takes the messages of
+/// the clocks, too.
+const EXPLICIT: &str = r#"net Explicit {
+  duration 200 ms
+  gptp domain 3 grandmaster host sync_interval 31.25 ms
+  sync_link cable2 master host
+  sync_link cable1 master sw
+  sensor cam [eth: 1 Gbps vlan 100] { port eth rate 100 Mbps }
+  ecu host [eth: 1 Gbps vlan 100]
+  switch sw [a b: 1 Gbps vlan 100] {
+    kind time_aware
+    management_port cpu0
+    management 4000
+    port a rate 100 Mbps frame_limits '{"rx_untagged": 1518, "rx_tagged": 1522, "tx": 1522}'
+    l2_tables '{"vlans": {"100": {"fid": 10, "ports": ["a", "b"]}}, "pvids": {}, "static_entries": [], "flood_unknown_multicast": ["b"]}'
+    tcam_entry '{"name": "timing", "ingress_ports": ["a"], "offset": 0, "value": [0], "mask": [0], "action": {"forwardVector": {"mode": "add", "outputs": []}}}'
+  }
+  link cable1 cam.eth <-> sw.a delay 20 ns
+  link cable2 sw.b <-> host.eth delay 20 ns
+  stream video cam.eth -> host.eth vlan 100 pcp 5 {
+    bytes 4000; period 10 ms; deadline 10 ms
+    group "video"; group_mac "01:00:5e:00:00:07"; udp_multicast "239.0.0.7" 5000
+  }
+  req R_VID: stream_deadline video max_loss 0.0
+  req R_SYNC: sync_accuracy max_offset 100 us settle 150 ms
+}"#;
+
+#[test]
+fn forwarding_and_timing_can_be_given_in_full() {
+    let net = parse(EXPLICIT).unwrap();
+    assert_eq!(net.gptp.profile.domain_number, 3);
+    let masters: Vec<_> = (net.gptp.sync_links.iter())
+        .map(|l| (l.link.as_str(), l.master.as_str()))
+        .collect();
+    assert_eq!(masters, [("cable2", "host"), ("cable1", "sw")]);
+    let cam = &net.part::<Sensor>("cam").unwrap().station;
+    assert_eq!(cam.eth.link_speed_bps, mbps(100.0));
+    let sw = bridge(&net, "sw");
+    assert_eq!(sw.ports[0].link_speed_bps, mbps(100.0));
+    let limits = sw.ports[0].frame_size_limits.unwrap();
+    let limits = (limits.rx_untagged, limits.rx_tagged, limits.tx);
+    assert_eq!(limits, (1518, 1522, 1522));
+    // The port stays when the speed of the controller is given after it.
+    let controller = sw.management.as_ref().unwrap();
+    assert_eq!(controller.port, "cpu0");
+    assert_eq!(controller.ptp_receive.mean, us(250.0));
+    assert_eq!(sw.l2.as_ref().unwrap().vlans[&100].ports, ["a", "b"]);
+    assert_eq!(sw.tcam[0].name, "timing");
+    let video = &net.streams[0];
+    assert_eq!(video.group_mac, Some([1, 0, 0x5e, 0, 0, 7]));
+    assert_eq!(video.udp_multicast_v4, Some(([239, 0, 0, 7], 5000)));
+    assert_eq!(through_sysml(&net), net.to_spec().unwrap());
+}
+
+/// Also the messages of the clocks that the rule takes: they reach the clock of the switch.
+#[test]
+fn a_network_given_in_full_runs() {
+    let verdicts = |text: &str| -> Vec<_> {
+        let summary = run(text);
+        summary.requirements.iter().map(|r| r.status).collect()
+    };
+    assert_eq!(verdicts(EXPLICIT), [Verdict::Pass, Verdict::Pass]);
+    let no_flood = EXPLICIT.replace(r#"multicast": ["b"]"#, r#"multicast": []"#);
+    assert_eq!(verdicts(&no_flood)[0], Verdict::Fail);
+}
+
 /// What a stream does not say, the guide does: 1400 B every 10 ms, evenly sent, in VLAN 1.
 #[test]
 fn a_stream_without_settings_has_those_of_the_guide() {
@@ -455,6 +521,21 @@ fn what_the_language_does_not_have_is_an_error_with_its_line() {
         ),
         ("rule r drop", "expected `->`"),
         ("rule r -> drop; rule r -> drop", "two rules `r`"),
+        (
+            r#"rule r -> drop; tcam_entry '{"name": "r", "offset": 0, "value": [], "mask": [], "action": "drop"}'"#,
+            "two rules `r`",
+        ),
+        ("tcam_entry '{}'", "tcam_entry: missing field `name`"),
+        (
+            r#"l2_tables '{"vlans": {}, "pvids": {}, "static_entries": [], "flood_brodcast": []}'"#,
+            "l2_tables: unknown field `flood_brodcast`",
+        ),
+        ("l2_tables '{", "a `'` is never closed"),
+        (
+            r#"port a frame_limits '{"rx": 1}'"#,
+            "frame_limits: unknown field `rx`",
+        ),
+        ("management_port", "expected the name of the internal port"),
     ];
     for (line, expected) in in_switch {
         fails(&small("", line), 9, expected);
@@ -513,6 +594,10 @@ fn a_wrong_statement_is_an_error_with_its_line() {
         ),
         ("gptp sync_interval 0", "sync_interval is a power of two"),
         ("gptp sync_interval -1 s", "sync_interval is a power of two"),
+        ("gptp domain 128", "a domain is from 0 to 127, not `128`"),
+        ("sync_link", "expected the name of a link"),
+        ("sync_link l1 sw", "expected `master`"),
+        ("sync_link l1 master nobody", "there is no node `nobody`"),
         ("sync_domain", "expected sync_domain name"),
         ("sensor", "expected node name"),
         ("sensor 9s", "expected node name, found `9s`"),
@@ -688,4 +773,31 @@ fn a_check_gives_what_the_text_does_not_allow() {
     let notes: Vec<_> = all.iter().map(|f| f.severity).collect();
     assert_eq!(notes, [Severity::Info]);
     assert_eq!(found(&two), []);
+}
+
+#[test]
+fn the_address_of_a_group_is_checked() {
+    let wrong = [
+        (
+            "group_mac \"02:00:00:00:00:01\"",
+            "`02:00:00:00:00:01` is not the MAC address of a group",
+        ),
+        (
+            "group_mac \"ff:ff:ff:ff:ff:ff\"",
+            "is not the MAC address of a group",
+        ),
+        (
+            "udp_multicast \"10.0.0.1\" 5000",
+            "`10.0.0.1` is not an IPv4 multicast address",
+        ),
+        (
+            "udp_multicast \"239.0.0.7\" 0",
+            "a UDP port is from 1 to 65535",
+        ),
+    ];
+    for (line, expected) in wrong {
+        let text = small("", "").replace("bytes 40000", line);
+        let at = text.lines().position(|l| l.contains(line)).unwrap() + 1;
+        fails(&text, at, expected);
+    }
 }

@@ -283,6 +283,13 @@ impl NetSim {
         Ingress::Continue
     }
 
+    /// For a view that shows what each port did not let in.
+    pub(super) fn count_discard(&mut self, port: usize) {
+        if let Some(traffic) = &mut self.traffic {
+            traffic.count_discard(port);
+        }
+    }
+
     pub(super) fn switch_discard(
         &mut self,
         now: u64,
@@ -290,6 +297,7 @@ impl NetSim {
         frame: &Frame,
         reason: Note,
     ) -> Ingress {
+        self.count_discard(port);
         let at = self.nodes[self.ports[port].node].loc;
         self.log(now, EventKind::Drop, at, frame, 0, 0.0, reason);
         if let Some(upstream) = self.ports[port].peer {

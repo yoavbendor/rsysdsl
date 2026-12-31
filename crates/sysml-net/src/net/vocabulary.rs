@@ -933,6 +933,7 @@ pub mod net_vocabulary {
     /// Ethernet wire lengths in bytes, including the FCS and excluding preamble and IFG.
     #[sysml::data]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub struct FrameSizeLimits {
         #[sysml::attr(unit = "B")]
         pub rx_untagged: u32,
@@ -1401,6 +1402,7 @@ pub mod net_vocabulary {
     #[sysml::data]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
+    #[serde(deny_unknown_fields)]
     pub enum VlanEdit {
         /// Use the port's VLAN tagging policy when one is configured.
         #[default]
@@ -1429,6 +1431,7 @@ pub mod net_vocabulary {
     /// Wire and queue settings of one TCAM output copy.
     #[sysml::data]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub struct TcamEgress {
         #[sysml::attr(name = "toPort")]
         pub port: String,
@@ -1442,6 +1445,7 @@ pub mod net_vocabulary {
     #[sysml::data]
     #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
+    #[serde(deny_unknown_fields)]
     pub enum TcamAction {
         /// Discard the frame (an ACL deny).
         Drop,
@@ -1484,6 +1488,7 @@ pub mod net_vocabulary {
     /// A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`.
     #[sysml::part(values)]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub struct TcamRule {
         #[sysml::usage_name]
         pub name: String,
@@ -1520,6 +1525,7 @@ pub mod net_vocabulary {
     /// A permanent unicast destination in the forwarding database.
     #[sysml::data]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub struct StaticMacEntry {
         #[sysml::attr(dimensionless)]
         pub fid: u16,
@@ -1532,6 +1538,7 @@ pub mod net_vocabulary {
     /// A configured multicast group within a forwarding database.
     #[sysml::data]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub struct StaticGroupEntry {
         #[sysml::attr(dimensionless)]
         pub fid: u16,
@@ -1544,6 +1551,7 @@ pub mod net_vocabulary {
     /// Bounded dynamic unicast learning. Static entries have separate storage.
     #[sysml::data]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub struct MacLearning {
         #[sysml::attr(dimensionless)]
         pub capacity: u32,
