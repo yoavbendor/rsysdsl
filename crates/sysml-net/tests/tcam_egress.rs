@@ -495,7 +495,21 @@ fn a_rule_that_cannot_be_is_an_error() {
         value: vec![1, 2],
         mask: vec![0, 0],
     }];
+    let edits = &mut net.part_mut::<Bridge>("sw").unwrap().tcam[0].edits;
+    edits.extend([PacketEdit::Dscp(63), PacketEdit::Pcp(7)]);
+    edits.push(PacketEdit::Vlan(4094));
     assert!(NetSim::new(net.to_spec().unwrap()).is_ok());
+}
+
+/// A rule can look at the last bytes that the switch reads.
+#[test]
+fn a_rule_can_match_up_to_the_parser_depth() {
+    let mut net = lab("rule r egress [b] vlan 100 -> count", VIDEO);
+    let rule = &mut net.part_mut::<Bridge>("sw").unwrap().tcam[0];
+    rule.offset = 126;
+    rule.value = vec![0; 2];
+    rule.mask = vec![0; 2];
+    assert_eq!(last(&run(&net).1, "lab.sw.tcam[r].hits"), 60.0);
 }
 
 #[test]

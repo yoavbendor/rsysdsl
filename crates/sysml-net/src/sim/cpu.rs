@@ -710,7 +710,7 @@ impl NetSim {
     /// The CPU time per second and core that the model asks of `node`.
     fn expected_cpu_load(&self, node: usize) -> f64 {
         let p = self.processor(node);
-        let depth = self.spec.pipelines.len() + 1;
+        let depth = self.spec.pipelines.len();
         let mut load = 0.0;
         for (si, s) in self.streams.iter().enumerate() {
             let traffic = &self.spec.streams[s.spec_ix].traffic;
