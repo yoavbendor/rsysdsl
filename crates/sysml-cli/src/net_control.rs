@@ -1,5 +1,6 @@
 //! Native streaming PCAPNG feed and JSON-lines control/orchestration runner for `rsysdsl net-sim`.
 
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -10,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use sysml_net::columnar::RunFormat;
 use sysml_net::control::{
-    ControlCommand, ControlRequest, ControlSession, CONTROL_PROTOCOL_VERSION,
+    ControlCommand, ControlRequest, ControlSession, LoggedCommand, CONTROL_PROTOCOL_VERSION,
 };
 use sysml_net::feed::{ExternalPtpMode, FeedConfig, FeedMode, PortFeedConfig, SpeedPacer};
 use sysml_net::net::Network;
@@ -103,6 +104,49 @@ pub struct InteractiveOptions {
     pub speed: f64,
     pub control: Option<ControlEndpoint>,
     pub start_paused: bool,
+    /// Where to write each command that changes the run, with its simulation time.
+    pub control_log: Option<PathBuf>,
+    /// Such a file, to do the same again.
+    pub replay: Option<PathBuf>,
+}
+
+/// Writes the session's log to a file, as it grows.
+struct LogWriter {
+    file: File,
+    written: usize,
+}
+
+impl LogWriter {
+    /// The commands that `session` already did are the program's own options.
+    fn create(path: &Path, session: &ControlSession) -> Result<Self, String> {
+        let file = File::create(path);
+        let file = file.map_err(|e| format!("failed to create '{}': {e}", path.display()))?;
+        let written = session.log().len();
+        Ok(Self { file, written })
+    }
+
+    fn follow(&mut self, session: &ControlSession) -> Result<(), String> {
+        for entry in &session.log()[self.written..] {
+            let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
+            writeln!(self.file, "{line}").map_err(|e| format!("the control log: {e}"))?;
+        }
+        self.written = session.log().len();
+        Ok(())
+    }
+}
+
+fn read_log(path: &Path) -> Result<VecDeque<LoggedCommand>, String> {
+    let shown = path.display();
+    let text = fs::read_to_string(path);
+    let text = text.map_err(|e| format!("failed to read '{shown}': {e}"))?;
+    let entry = |(i, line)| {
+        LoggedCommand::from_json(line).map_err(|e| format!("'{shown}' line {}: {e}", i + 1))
+    };
+    let lines = text.lines().enumerate();
+    lines
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(entry)
+        .collect()
 }
 
 enum FeedMsg {
@@ -335,6 +379,10 @@ pub fn run_interactive_net_sim(
     let feed = feed.transpose()?;
     let feed_out = opts.feed_out.as_deref().map(open_feed_writer);
     let feed_out = feed_out.transpose()?;
+    let replay = opts.replay.as_deref().map(read_log).transpose()?;
+    let log = opts.control_log.as_deref();
+    let log = log.map(|path| LogWriter::create(path, &session));
+    let log = log.transpose()?;
     let undelivered = Undelivered::default();
     let control = opts.control.as_ref();
     let control = control.map(|at| spawn_control_server(at, Arc::downgrade(&undelivered)));
@@ -348,22 +396,14 @@ pub fn run_interactive_net_sim(
         feed_done: feed.is_none(),
         feed,
         feed_out,
+        log,
+        replay: replay.unwrap_or_default(),
     };
     runner.run()?;
-    wait_delivered(&undelivered);
-    runner.write_feed(true)?;
+    runner.end(&undelivered)?;
 
-    let Runner {
-        session,
-        stdin_closed,
-        ..
-    } = runner;
-    let is_cut_short = stdin_closed && session.paused() && !session.finished();
-    let mut live = session.into_live();
-    let summary = match is_cut_short {
-        true => live.stop()?,
-        false => live.finish()?,
-    };
+    let mut live = runner.session.into_live();
+    let summary = live.finish()?;
     let captured = captured_ports.map(|ports| {
         let records = live.finish_capture();
         let records = records.map_err(|e| format!("packet capture failed: {e}"))?;
@@ -372,6 +412,20 @@ pub fn run_interactive_net_sim(
     let captured = captured.transpose()?;
     let (_, sim, _) = live.into_parts();
     Ok((summary, sim.obs, captured))
+}
+
+fn warn_of_late_packets(session: &ControlSession) {
+    let Some(feeder) = session.feeder() else {
+        return;
+    };
+    let late = feeder.stats().out_of_order_clamped;
+    if late > 0 {
+        let window_ms = feeder.config().reorder_window_ns as f64 * 1e-6;
+        eprintln!(
+            "warning: {late} packets of the feed were more than {window_ms} ms out of order and \
+             were moved to a later time; `--feed-reorder-ms` sets how long to wait for them"
+        );
+    }
 }
 
 /// Starts the capture. Returns the ports that it is at.
@@ -467,6 +521,9 @@ struct Runner {
     feed: Option<mpsc::Receiver<FeedMsg>>,
     feed_done: bool,
     feed_out: Option<Box<dyn Write>>,
+    log: Option<LogWriter>,
+    /// The commands of an earlier run that are still to come.
+    replay: VecDeque<LoggedCommand>,
 }
 
 impl Runner {
@@ -476,21 +533,72 @@ impl Runner {
             while let Some(Ok(message)) = self.control.as_ref().map(|rx| rx.try_recv()) {
                 self.answer(message);
             }
+            self.replay_what_is_due()?;
+            self.write_log()?;
             self.pace.follow(&self.session)?;
             self.read_feed()?;
             let end_ns = (self.session.live().sim().duration_s() * 1e9).round() as u64;
             let feeder = self.session.feeder();
             let horizon_ns = feeder.map_or(u64::MAX, |f| f.sim_horizon_ns());
-            let has_moved = self.advance(horizon_ns, end_ns)?;
+            // Not past the next command to replay.
+            let next_ns = self.replay.front().map_or(u64::MAX, |c| c.at_ns);
+            let has_moved = self.advance(horizon_ns.min(next_ns), end_ns)?;
             self.write_feed(false)?;
-            let is_at_end = !self.session.paused() && self.now_ns() >= end_ns;
+            let is_replaying = self.now_ns() >= next_ns;
+            let is_at_end = !self.session.paused() && self.now_ns() >= end_ns && !is_replaying;
             if self.session.finished() || self.stdin_closed || is_at_end {
                 return Ok(());
             }
-            if !has_moved {
+            if !has_moved && !is_replaying {
                 self.wait(horizon_ns)?;
             }
         }
+    }
+
+    /// After the last step: the end of the log and of the outgoing feed.
+    fn end(&mut self, undelivered: &Undelivered) -> Result<(), String> {
+        if let Some(next) = self.replay.front() {
+            let at_s = next.at_ns as f64 * 1e-9;
+            let left = self.replay.len();
+            return Err(format!(
+                "the run ended before {left} commands of the log, the next at {at_s} s: \
+                 use the model and the options that the log is from"
+            ));
+        }
+        wait_delivered(undelivered);
+        if self.stdin_closed && self.session.paused() && !self.session.finished() {
+            // Nobody can go on with the run: it ends here.
+            command(&mut self.session, "runner", ControlCommand::Stop)?;
+        }
+        self.write_log()?;
+        self.write_feed(true)?;
+        warn_of_late_packets(&self.session);
+        Ok(())
+    }
+
+    fn replay_what_is_due(&mut self) -> Result<(), String> {
+        while self
+            .replay
+            .front()
+            .is_some_and(|c| c.at_ns <= self.now_ns())
+        {
+            let Some(LoggedCommand { at_ns, request }) = self.replay.pop_front() else {
+                break;
+            };
+            if let Some(e) = self.session.handle(request).error {
+                let at_s = at_ns as f64 * 1e-9;
+                return Err(format!(
+                    "the command at {at_s} s cannot be replayed: {}",
+                    e.message
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_log(&mut self) -> Result<(), String> {
+        let log = self.log.as_mut();
+        log.map_or(Ok(()), |log| log.follow(&self.session))
     }
 
     fn now_ns(&self) -> u64 {

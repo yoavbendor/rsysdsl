@@ -86,12 +86,12 @@ sysml-net/src/columnar.rs RunOut::finish 64
 sysml-net/src/columnar.rs query_run_dir 71
 sysml-net/src/control.rs ControlSession::cmd_apply_spec 118
 sysml-net/src/control.rs ControlSession::cmd_get_schema 63
-sysml-net/src/control.rs ControlSession::dispatch 128
+sysml-net/src/control.rs ControlSession::dispatch 121
 sysml-net/src/control.rs apply_json_op 74
 sysml-net/src/control.rs apply_live_spec_to_network 79
 sysml-net/src/control.rs apply_port_live_updates 65
 sysml-net/src/control.rs resolve_patch_path 63
-sysml-net/src/feed.rs PcapNgFeeder::enqueue_packet 72
+sysml-net/src/feed.rs PcapNgFeeder::enqueue_packet 62
 sysml-net/src/feed.rs PcapNgFeeder::poll_tx_bytes 69
 sysml-net/src/net/import.rs import_requirements 61
 sysml-net/src/net/lower.rs lower_streams 76

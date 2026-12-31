@@ -239,6 +239,11 @@ pub struct NetSimArgs {
     /// Scale factor applied to incoming PCAPNG packet timestamps (> 0, default 1.0).
     #[arg(long, default_value_t = 1.0)]
     feed_scale: f64,
+    /// How far out of order the packets of the feed may be (milliseconds of capture time). The
+    /// simulation stays this far behind the feed; a packet that is later still is moved to a
+    /// later time, and counted.
+    #[arg(long, value_name = "MS", default_value_t = 1.0)]
+    feed_reorder_ms: f64,
     /// Replay speed multiplier (0 = as fast as possible, 1.0 = real time, 0.1 = 0.1x real time).
     #[arg(long, default_value_t = 0.0)]
     speed: f64,
@@ -248,6 +253,13 @@ pub struct NetSimArgs {
     /// Start paused when `--control` is enabled so a controller can inspect/patch before resuming.
     #[arg(long, requires = "control")]
     start_paused: bool,
+    /// Write each command of `--control` that changes the run to this file, with its simulation
+    /// time: `--replay` with the same model, options and feed then gives the same run.
+    #[arg(long, value_name = "FILE")]
+    control_log: Option<PathBuf>,
+    /// Do the commands of a `--control-log` file again, each at its own simulation time.
+    #[arg(long, value_name = "FILE")]
+    replay: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -724,6 +736,12 @@ fn interactive_options(
             "`--feed-scale` must be finite and > 0, got {scale}"
         ));
     }
+    if !a.feed_reorder_ms.is_finite() || a.feed_reorder_ms < 0.0 {
+        let ms = a.feed_reorder_ms;
+        return Err(format!(
+            "`--feed-reorder-ms` must be finite and >= 0, got {ms}"
+        ));
+    }
     if a.controls_by_stdio() && (is_stdio(&a.feed) || is_stdio(&a.feed_out)) {
         return Err(
             "`--control stdio` cannot be combined with `--feed -` or `--feed-out -`".into(),
@@ -733,7 +751,9 @@ fn interactive_options(
         return Err("`--feed` requires at least one `--feed-map <IF=NODE.PORT>`".into());
     }
     let feed_config = feed_config(a)?;
-    let is_plain = a.feed.is_none() && a.feed_out.is_none() && control.is_none() && a.speed == 0.0;
+    let has_streams = a.feed.is_some() || a.feed_out.is_some() || control.is_some();
+    let has_log = a.control_log.is_some() || a.replay.is_some();
+    let is_plain = !has_streams && !has_log && a.speed == 0.0;
     Ok((!is_plain).then(|| crate::net_control::InteractiveOptions {
         feed_in: a.feed.clone(),
         feed_out: a.feed_out.clone(),
@@ -741,6 +761,8 @@ fn interactive_options(
         speed: a.speed,
         control,
         start_paused: a.start_paused,
+        control_log: a.control_log.clone(),
+        replay: a.replay.clone(),
     }))
 }
 
@@ -761,6 +783,7 @@ fn feed_config(a: &NetSimArgs) -> Result<Option<sysml_net::feed::FeedConfig>, St
     Ok((!ports.is_empty()).then(|| FeedConfig {
         ports,
         feed_scale: a.feed_scale,
+        reorder_window_ns: (a.feed_reorder_ms * 1e6).round() as u64,
         ..FeedConfig::default()
     }))
 }
