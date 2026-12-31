@@ -182,6 +182,8 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | `stream name a.p -> b.q vlan 100 pcp 5 { ... }` | data that is sent again and again; `pcp` from 0 to 7, 7 goes first |
 | `mipi name from cam to ecu.csi0 fps 30 bytes 2073600 transfer 12 ms fifo 4` | a camera that is wired to the ECU: one frame takes `transfer`, and `fifo` frames have room |
 | `pipeline name on ecu in video emit a, b proc 3 ms inflight 4` | work on each frame of a stream or `mipi`, which then sends the streams `a` and `b` |
+| `pipeline name on ecu in video, lidar emit a proc 3 ms fps 20 phase 2 ms sync` | the same 20 times per second, on the newest frame of each input. With `sync` the ECU's gPTP clock sets the time, with `sync_domain name` the clock of that domain; otherwise its own |
+| `pipeline ... memory 2000000 priority 1 rate 4 Gbps` | what a run asks of the ECU's `processor`: RAM, its place before others, and CPU time for its input at this rate. All may be left out |
 | `service name id 101 provider N subs a, b offer_at 10 ms` | a SOME/IP service; its events are the streams from `N` to `a` and `b` |
 | `req ID: sync_accuracy max_offset 1 us settle 1 s domain backup` | no clock is further off after `settle`; without `domain`, for the clock of `gptp` |
 | `req ID: stream_deadline video max_loss 0.01` | at most this share of the frames is lost or late |
@@ -196,6 +198,7 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | `allow "ip_clash: why"` | a finding of the network check that is meant so |
 | `kind time_aware\|transparent` | switch: has its own clock in step, or only corrects the messages |
 | `forwarding store_and_forward\|cut_through`, `loop_protection none\|stp\|rstp\|mstp\|erps`, `shared_buffer 262144` | switch |
+| `processor cores 2 memory 67108864 receive 5 us send 5 us copy 8 Gbps` | not for a switch: receiving, pipelines and sending share its CPU cores and its RAM (bytes). `receive` and `send` are the CPU time per Ethernet frame, `copy` how fast the CPU copies them. All words may be left out; only an `ecu` or `mcu` has `cores` |
 | `management 2000` | switch: its small processor, which handles the clock messages, takes 2000 of them per second, and is slower to sync when it has more to do. Without a number: the times of the library |
 | `rule name [a] vlan 100 pcp 5 -> drop` | switch: what happens to such frames from port `a`: `drop`, `redirect b` or `requeue 3`. What is left out matches all; the first rule that matches decides |
 | `management_port cpu0` | switch: the name of the port of its small processor |
@@ -205,6 +208,7 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 
 | In the `{ }` of a stream | Meaning |
 | --- | --- |
+| `bytes 2000 to 9000` | every frame has another size, drawn from this range |
 | `bytes 40000`, `period 33 ms`, `phase 2 ms` | size and time of each frame (1400 bytes and 10 ms if not given), and when the first is sent |
 | `deadline 10 ms` | a later frame counts as late |
 | `pattern paced\|single_burst\|per_line_burst`, `active_fraction 0.8`, `lines 32` | how a frame is spread over its period; `paced`, evenly, if not given |

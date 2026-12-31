@@ -258,6 +258,7 @@ fn lower_bridge(
         time_domain: None,
         bridge: Some(bridge),
         host: HostStack::none(),
+        processor: None,
         avg_data_rate_bps: None,
         frame_rate_hz: None,
         grandmaster_capable: b.grandmaster_capable,
@@ -310,6 +311,7 @@ fn lower_station(
         time_domain: st.time_domain.clone(),
         bridge: None,
         host: st.stack.clone(),
+        processor: st.processor.clone(),
         avg_data_rate_bps: sensor.and_then(|s| s.avg_data_rate_bps),
         frame_rate_hz: sensor.and_then(|s| s.frame_rate_hz),
         grandmaster_capable: st.grandmaster_capable,
@@ -593,6 +595,25 @@ impl Talker<'_> {
     }
 }
 
+/// The smallest size of a stream's frames, if they differ, and the largest.
+fn frame_size(s: &Stream, t: &Talker) -> Result<(Option<Bytes>, Bytes), &'static str> {
+    match (s.min_bytes_per_frame, s.max_bytes_per_frame) {
+        (None, None) => s
+            .bytes_per_frame
+            .or_else(|| t.bytes_per_frame())
+            .map(|b| (None, b))
+            .ok_or("no bytesPerFrame and the talker has no avgDataRate/frameRate"),
+        (Some(_), Some(_)) if s.bytes_per_frame.is_some() => {
+            Err("either bytesPerFrame, or minBytesPerFrame and maxBytesPerFrame")
+        }
+        (Some(min), Some(max)) if min >= Bytes(1.0) && min <= max && max.is_finite() => {
+            Ok((Some(min), max))
+        }
+        (Some(_), Some(_)) => Err("minBytesPerFrame must be from 1 B to maxBytesPerFrame"),
+        _ => Err("minBytesPerFrame and maxBytesPerFrame go together"),
+    }
+}
+
 fn lower_streams(
     model: &[Stream],
     order: &[&NodeEntry],
@@ -616,12 +637,7 @@ fn lower_streams(
             }
         };
         let t = talker_of(order[ti].part.as_ref());
-        let Some(bytes) = s.bytes_per_frame.or_else(|| t.bytes_per_frame()) else {
-            w.push(format!(
-                "{ctx}: no bytesPerFrame and the talker has no avgDataRate/frameRate; stream not simulated"
-            ));
-            continue;
-        };
+        let size = frame_size(s, &t);
         let own = s.release.clone();
         let mut release = own.or_else(|| t.release.cloned()).unwrap_or_default();
         let pk = s
@@ -642,9 +658,14 @@ fn lower_streams(
                 );
             }
         }
-        let Some(traffic) = traffic(&release, &pk, bytes) else {
-            w.push(format!("{ctx}: no release.period; stream not simulated"));
-            continue;
+        let no_period = "no release.period";
+        let traffic = size.and_then(|size| traffic(&release, &pk, size).ok_or(no_period));
+        let traffic = match traffic {
+            Ok(traffic) => traffic,
+            Err(why) => {
+                w.push(format!("{ctx}: {why}; stream not simulated"));
+                continue;
+            }
         };
         out.push(StreamSpec {
             name: s.name.clone(),
@@ -669,7 +690,11 @@ fn lower_streams(
 }
 
 /// The traffic of one stream with the elaborator's clamps; `None` without a positive period.
-fn traffic(rel: &Release, pk: &Packetization, bytes: Bytes) -> Option<TrafficSpec> {
+fn traffic(
+    rel: &Release,
+    pk: &Packetization,
+    (min, bytes): (Option<Bytes>, Bytes),
+) -> Option<TrafficSpec> {
     let period_s = rel.period_s.filter(|p| *p > Seconds(0.0))?;
     Some(TrafficSpec {
         period_s,
@@ -685,6 +710,7 @@ fn traffic(rel: &Release, pk: &Packetization, bytes: Bytes) -> Option<TrafficSpe
         pcp: pk.pcp.min(7),
         dscp: pk.dscp.min(63),
         bytes_per_frame: bytes,
+        min_bytes_per_frame: min,
     })
 }
 

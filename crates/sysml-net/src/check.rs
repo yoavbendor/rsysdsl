@@ -19,7 +19,7 @@ use crate::spec::{Allow, LinkSpec, LoopProtection, NetSpec, StreamSpec};
 use crate::wire;
 
 /// The checks, by the name an `allow` uses.
-pub const CHECKS: [&str; 9] = [
+pub const CHECKS: [&str; 10] = [
     "shared_port",
     "mac_clash",
     "ip_clash",
@@ -29,6 +29,7 @@ pub const CHECKS: [&str; 9] = [
     "coherent_burst_backlog",
     "buffer_overflow_risk",
     "management_overload",
+    "processor_overload",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,6 +144,7 @@ type PortAt = (usize, usize);
 pub fn check_all(spec: &NetSpec) -> (Vec<Finding>, Option<crate::sim::BurstReport>) {
     let mut out = spec.findings.clone();
     out.extend(management_overload(spec));
+    out.extend(processor_overload(spec));
     match crate::sim::burst_bounds(spec) {
         Ok(r) => {
             out.extend(r.findings.iter().cloned());
@@ -183,6 +185,36 @@ fn management_overload(spec: &NetSpec) -> Vec<Finding> {
             elements: vec![path],
             allowed: bridge
                 .and_then(|b| b.allow.iter().find(|a| a.check == "management_overload"))
+                .map(|a| a.reason.clone()),
+            severity,
+        });
+    }
+    out
+}
+
+/// Stations whose CPU cannot do what their streams and pipelines ask of it.
+fn processor_overload(spec: &NetSpec) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (node, load) in crate::sim::processor_loads(spec).unwrap_or_default() {
+        let n = &spec.nodes[node];
+        let path = format!("{}.{}", spec.system, n.name);
+        let (severity, effect) = match load {
+            l if l >= 1.0 => (Severity::Error, "work piles up, and its RAM fills"),
+            l if l >= 0.7 => (Severity::Warning, "little is left when work coincides"),
+            _ => continue,
+        };
+        let allowed = n.ports.iter().flat_map(|p| &p.allow);
+        out.push(Finding {
+            check: "processor_overload".into(),
+            message: format!(
+                "{path}.processor: receiving, the pipelines and sending take {:.0} % of its CPU: \
+                 {effect}",
+                load * 100.0
+            ),
+            elements: vec![path],
+            allowed: allowed
+                .clone()
+                .find(|a| a.check == "processor_overload")
                 .map(|a| a.reason.clone()),
             severity,
         });

@@ -29,7 +29,11 @@ pub struct PipelineSummary {
     pub overrun_drops: u64,
     #[serde(default, skip_serializing_if = "super::summary::is_zero_u64")]
     pub stale_ticks: u64,
+    /// From its trigger to its result, with the time it waits for the CPU.
     pub mean_processing_s: f64,
+    /// The longest; for a pipeline on a station with a processor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_processing_s: Option<f64>,
 }
 
 /// A MIPI channel during a run.
@@ -51,6 +55,7 @@ struct MipiChannelRt {
 struct InputSlot {
     latest_origin_ns: Option<u64>,
     fresh: bool,
+    bytes: u64,
 }
 
 /// A processing pipeline during a run.
@@ -67,6 +72,7 @@ struct PipelineRt {
     stale_ticks: u64,
     in_flight: u32,
     total_proc_ns: u64,
+    max_proc_ns: u64,
     id_in_flight: StateId,
     id_overrun_drops: StateId,
     id_stale_ticks: Option<StateId>,
@@ -147,6 +153,7 @@ impl PipelineRt {
             stale_ticks: 0,
             in_flight: 0,
             total_proc_ns: 0,
+            max_proc_ns: 0,
             id_in_flight: obs.num(format!("{path}.inFlight"), "1", 0.0),
             id_overrun_drops: obs.num(format!("{path}.overrunDrops"), "1", 0.0),
             id_stale_ticks: inputs.map(|_| obs.num(format!("{path}.staleTicks"), "1", 0.0)),
@@ -201,12 +208,18 @@ impl PipelineRt {
         true
     }
 
+    /// How much its input is, all sources together.
+    fn input_b(&self) -> u64 {
+        self.input_slots.iter().map(|s| s.bytes).sum()
+    }
+
     /// Work that took `proc_ns` is done.
     fn on_done(&mut self, now: u64, proc_ns: u64, obs: &mut Observer) {
         self.in_flight = self.in_flight.saturating_sub(1);
         if now.saturating_sub(proc_ns) >= obs.stats_from_ns {
             self.emitted += 1;
             self.total_proc_ns += proc_ns;
+            self.max_proc_ns = self.max_proc_ns.max(proc_ns);
         }
         obs.set(now, self.id_in_flight, self.in_flight as f64);
     }
@@ -260,13 +273,16 @@ impl Pipelines {
         obs.add(now, ch.id_received, 1.0);
     }
 
-    /// A new frame for the pipelines that look at `source` when they tick.
-    fn record_input(&mut self, source: Source, origin_ns: u64) {
-        for (pi, slot) in self.readers(source).inputs.clone() {
-            self.list[pi].input_slots[slot] = InputSlot {
-                latest_origin_ns: Some(origin_ns),
-                fresh: true,
-            };
+    /// A run comes to nothing: there is no room for it, or its station lost its power.
+    pub(super) fn give_up(&mut self, now: u64, pipeline: u32, obs: &mut Observer) {
+        let p = &mut self.list[pipeline as usize];
+        p.in_flight = p.in_flight.saturating_sub(1);
+        obs.set(now, p.id_in_flight, p.in_flight as f64);
+    }
+
+    pub(super) fn forget_inputs(&mut self, node: usize) {
+        for p in self.list.iter_mut().filter(|p| p.ecu == node) {
+            p.input_slots.fill(InputSlot::default());
         }
     }
 
@@ -285,7 +301,8 @@ impl Pipelines {
             .collect()
     }
 
-    pub(super) fn summaries(&self) -> Vec<PipelineSummary> {
+    /// `on_cpu`: which nodes have a processor.
+    pub(super) fn summaries(&self, on_cpu: impl Fn(usize) -> bool) -> Vec<PipelineSummary> {
         (self.list.iter())
             .map(|p| PipelineSummary {
                 name: p.spec.name.clone(),
@@ -295,6 +312,7 @@ impl Pipelines {
                 overrun_drops: p.overrun_drops,
                 stale_ticks: p.stale_ticks,
                 mean_processing_s: mean_s(p.total_proc_ns, p.emitted),
+                max_processing_s: on_cpu(p.ecu).then_some(p.max_proc_ns as f64 * 1e-9),
             })
             .collect()
     }
@@ -786,24 +804,47 @@ impl NetSim {
         let ci = channel as usize;
         self.pipelines
             .end_transfer(now, ci, transfer_ns, &mut self.obs);
-        self.on_new_input(now, Source::Channel(ci), origin_ns, q);
+        let bytes = self.pipelines.channels[ci].spec.bytes_per_frame.0 as u64;
+        self.on_new_input(now, Source::Channel(ci), bytes, origin_ns, q);
     }
 
     pub(super) fn trigger_eth_pipelines(
         &mut self,
         now: u64,
-        si: usize,
+        (stream, frame): (u32, u32),
+        bytes: u32,
         origin_ns: u64,
         q: &mut EventQueue<Ev>,
     ) {
-        self.on_new_input(now, Source::Stream(si), origin_ns, q);
+        let si = stream as usize;
+        self.forget_parts(now, si, frame);
+        self.on_new_input(now, Source::Stream(si), u64::from(bytes), origin_ns, q);
     }
 
-    fn on_new_input(&mut self, now: u64, source: Source, origin_ns: u64, q: &mut EventQueue<Ev>) {
-        for pi in self.pipelines.readers(source).triggered.clone() {
-            self.notify_pipeline(now, pi, origin_ns, q);
+    /// `bytes` of new input: it triggers some pipelines, and others find it at their next tick.
+    fn on_new_input(
+        &mut self,
+        now: u64,
+        source: Source,
+        bytes: u64,
+        origin_ns: u64,
+        q: &mut EventQueue<Ev>,
+    ) {
+        let Readers { triggered, inputs } = self.pipelines.readers(source).clone();
+        for pi in triggered {
+            self.notify_pipeline(now, pi, origin_ns, (bytes, bytes), q);
         }
-        self.pipelines.record_input(source, origin_ns);
+        for (pi, slot) in inputs {
+            let p = &self.pipelines.list[pi];
+            let (ecu, before) = (p.ecu, p.input_slots[slot].bytes);
+            if self.keeps_input(now, ecu, before, bytes) {
+                self.pipelines.list[pi].input_slots[slot] = InputSlot {
+                    latest_origin_ns: Some(origin_ns),
+                    fresh: true,
+                    bytes,
+                };
+            }
+        }
     }
 
     pub(super) fn on_pipeline_tick(
@@ -829,15 +870,36 @@ impl NetSim {
         let clk = self.pipeline_tick_clock(p.ecu, sync);
         self.schedule_tick(pipeline, self.next_tick(clk, phase_s.0, fps.0, now, k), q);
 
+        let ecu = self.pipelines.list[pi].ecu;
+        if self.nodes[ecu].cpu.is_some() && !self.runs(ecu) {
+            return;
+        }
         let p = &mut self.pipelines.list[pi];
         if let Some(origin_ns) = p.on_tick(now, require_fresh, &mut self.obs) {
-            self.notify_pipeline(now, pi, origin_ns, q);
+            // Its input stays where it is, for the next run if nothing newer comes.
+            let input = (p.input_b(), 0);
+            self.notify_pipeline(now, pi, origin_ns, input, q);
         }
     }
 
-    fn notify_pipeline(&mut self, now: u64, pi: usize, origin_ns: u64, q: &mut EventQueue<Ev>) {
+    /// `input`: how many bytes there are to work on, and how many of them the run holds itself.
+    fn notify_pipeline(
+        &mut self,
+        now: u64,
+        pi: usize,
+        origin_ns: u64,
+        input: (u64, u64),
+        q: &mut EventQueue<Ev>,
+    ) {
         let p = &mut self.pipelines.list[pi];
         if !p.on_trigger(now, &mut self.obs) {
+            return;
+        }
+        if self.nodes[p.ecu].cpu.is_some() {
+            let at = (p.ecu, pi);
+            if !self.cpu_runs(now, at, origin_ns, input, q) {
+                self.pipelines.give_up(now, pi as u32, &mut self.obs);
+            }
             return;
         }
         let rng = &mut self.nodes[p.ecu].rng;

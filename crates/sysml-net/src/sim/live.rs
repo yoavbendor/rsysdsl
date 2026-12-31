@@ -197,7 +197,7 @@ impl LiveSim {
             if matches!(stream.mcast, Some((_, true))) && of.discovery.is_none() {
                 let traffic = &of.traffic;
                 *rates.entry(stream.talker).or_insert(0.0) +=
-                    traffic.bytes_per_frame.bits() / traffic.period_s.0;
+                    traffic.mean_bytes_per_frame().bits() / traffic.period_s.0;
             }
         }
         rates
@@ -532,6 +532,9 @@ impl LiveSim {
 /// Fields that may change during a run, copied from `from` into `to`.
 pub(crate) fn copy_live_fields(from: &NetSpec, to: &mut NetSpec) {
     for (a, b) in from.nodes.iter().zip(to.nodes.iter_mut()) {
+        if let (Some(x), Some(y)) = (&a.processor, &mut b.processor) {
+            y.clone_from(x);
+        }
         b.egress_shaper = a.egress_shaper;
         b.clock.drift_ppm = a.clock.drift_ppm;
         for (ac, bc) in a.other_clocks.iter().zip(b.other_clocks.iter_mut()) {
@@ -612,11 +615,27 @@ pub(crate) fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> Strin
     "the requirements".into()
 }
 
-/// The fields of a controller's settings that changed, with their new values.
-fn management_changes(
-    old: &crate::net::SwitchManagement,
-    new: &crate::net::SwitchManagement,
-) -> String {
+fn validate_live_fields(spec: &NetSpec) -> Result<(), String> {
+    for node in &spec.nodes {
+        mcu::validate(node)?;
+        super::classify::validate_queue_maps(node)?;
+    }
+    super::cpu::validate(spec)
+}
+
+/// What changed in the part `name` of `path`, if anything did.
+fn part_change<T: serde::Serialize + PartialEq>(
+    path: &str,
+    name: &str,
+    old: &Option<T>,
+    new: &Option<T>,
+) -> Option<String> {
+    let (old, new) = (old.as_ref()?, new.as_ref()?);
+    (old != new).then(|| format!("{path}.{name}: {}", changed_fields(old, new)))
+}
+
+/// The fields of a part's settings that changed, with their new values.
+fn changed_fields<T: serde::Serialize>(old: &T, new: &T) -> String {
     let fields = |m| match serde_json::to_value(m) {
         Ok(serde_json::Value::Object(fields)) => fields,
         _ => Default::default(),
@@ -678,10 +697,7 @@ impl NetSim {
                 self.now_s()
             ));
         }
-        for node in &new.nodes {
-            mcu::validate(node)?;
-            super::classify::validate_queue_maps(node)?;
-        }
+        validate_live_fields(new)?;
         let now = self.time.now_ns;
         let sys = self.spec.system.clone();
         let mut out = Vec::new();
@@ -715,6 +731,7 @@ impl NetSim {
                 }
                 out.push(format!("{path}.nic shaper: {:?}", b.egress_shaper));
             }
+            out.extend(part_change(&path, "processor", &a.processor, &b.processor));
             if a.clock.drift_ppm != b.clock.drift_ppm {
                 out.push(self.set_clock_drift(ni, 0, b.clock.drift_ppm));
             }
@@ -732,15 +749,11 @@ impl NetSim {
                     out.push(format!("{path}.fabricLatency = {:?}", y.fabric_latency));
                 }
                 self.nodes[ni].bridge = Some(y.clone());
-                if let (Some(old), Some(new)) = (&x.management, &y.management) {
-                    if old != new {
-                        self.mcu_edited(ni, old);
-                        out.push(format!(
-                            "{path}.management: {}",
-                            management_changes(old, new)
-                        ));
-                    }
+                let change = part_change(&path, "management", &x.management, &y.management);
+                if let (Some(old), true) = (&x.management, change.is_some()) {
+                    self.mcu_edited(ni, old);
                 }
+                out.extend(change);
             }
             for (pi, (p, q)) in a.ports.iter().zip(&b.ports).enumerate() {
                 let rt = &mut self.ports[self.nodes[ni].port_base + pi];

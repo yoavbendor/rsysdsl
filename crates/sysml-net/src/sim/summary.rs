@@ -152,6 +152,9 @@ pub struct RunSummary {
     /// One per switch with a management controller.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub management: Vec<ManagementSummary>,
+    /// One per station with a processor.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub processors: Vec<ProcessorSummary>,
     /// How the network came up, if something in it was not there from the start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup: Option<StartupSummary>,
@@ -216,7 +219,7 @@ impl NetSim {
             cross_domain: self.cross_summaries(),
             ports: self.port_summaries(),
             mipi_channels: self.pipelines.channel_summaries(),
-            pipelines: self.pipelines.summaries(),
+            pipelines: self.pipelines.summaries(|n| self.nodes[n].cpu.is_some()),
             storage_drops: self.total_storage_drops(),
             external_delivered: self.external.delivered,
             external_dropped: self.external.dropped,
@@ -228,9 +231,11 @@ impl NetSim {
                 self.warnings.clone(),
                 self.startup_warnings(),
                 mcu::warnings(&management),
+                self.processor_warnings(),
             ]
             .concat(),
             management,
+            processors: self.processor_summaries(),
         }
     }
 

@@ -166,7 +166,7 @@ impl NetSim {
                 self.receive_ptp(now, end, msg, &frame, times, q);
             }
             Payload::Data { .. } => self.receive_data(now, port, &frame, q),
-            Payload::External { id } => self.receive_external(now, port, id, frame),
+            Payload::External { id } => self.receive_external(now, port, id, frame, q),
             Payload::Group(_) => unreachable!("handled above"),
         }
     }
@@ -231,14 +231,7 @@ impl NetSim {
     }
 
     fn receive_data(&mut self, now: u64, port: usize, frame: &Frame, q: &mut EventQueue<Ev>) {
-        let Payload::Data {
-            stream,
-            frame: k,
-            dgram,
-            nfrags,
-            ..
-        } = frame.payload
-        else {
+        let Payload::Data { stream, .. } = frame.payload else {
             return;
         };
         let node = self.ports[port].node;
@@ -253,31 +246,73 @@ impl NetSim {
         } else if !self.end_station_vlan_admits(node, port, frame) {
             self.count_unwanted(now, node);
             self.switch_discard(now, port, frame, Note::VlanAdmissionDrop);
-        } else if self.settle_copy(now, frame, Some(si)) {
-            self.on_data_rx(now, node, (stream, k, dgram), nfrags, frame, q);
+        } else if self.settle_copy(now, frame, Some(si)) && !self.cpu_receives(now, port, frame, q)
+        {
+            self.application_gets(now, port, frame.clone(), q);
         }
     }
 
-    fn receive_external(&mut self, now: u64, port: usize, id: u64, frame: Frame) {
+    /// The station has taken in a frame.
+    pub(super) fn application_gets(
+        &mut self,
+        now: u64,
+        port: usize,
+        frame: Frame,
+        q: &mut EventQueue<Ev>,
+    ) {
+        match frame.payload {
+            Payload::Data {
+                stream,
+                frame: k,
+                dgram,
+                nfrags,
+                ..
+            } => {
+                let node = self.ports[port].node;
+                self.on_data_rx(now, node, (stream, k, dgram), nfrags, &frame, q);
+            }
+            Payload::External { id } => self.deliver_external(now, port, id, frame),
+            _ => {}
+        }
+    }
+
+    /// The station has no room for a frame that it has received, or stops working on it.
+    pub(super) fn refuse_at_stack(&mut self, now: u64, node: usize, frame: &Frame, why: Note) {
+        if let Payload::Data {
+            stream,
+            frame: k,
+            dgram,
+            ..
+        } = frame.payload
+        {
+            return self.refuse(now, node, (stream, k, dgram), frame, why);
+        }
+        self.external.dropped += 1;
+        let at = self.nodes[node].loc_stack;
+        self.log(now, EventKind::Drop, at, frame, 0, 0.0, why);
+    }
+
+    fn receive_external(
+        &mut self,
+        now: u64,
+        port: usize,
+        id: u64,
+        frame: Frame,
+        q: &mut EventQueue<Ev>,
+    ) {
         let node = self.ports[port].node;
         if !self.end_station_vlan_admits(node, port, &frame) {
             self.count_unwanted(now, node);
             self.switch_discard(now, port, &frame, Note::VlanAdmissionDrop);
-            return;
+        } else if !self.cpu_receives(now, port, &frame, q) {
+            self.deliver_external(now, port, id, frame);
         }
+    }
+
+    fn deliver_external(&mut self, now: u64, port: usize, id: u64, frame: Frame) {
+        let node = self.ports[port].node;
         if !self.accept_rx_sink(now, node, frame.bytes as f64) {
-            self.external.dropped += 1;
-            let at = self.nodes[node].loc_stack;
-            self.log(
-                now,
-                EventKind::Drop,
-                at,
-                &frame,
-                0,
-                0.0,
-                Note::StorageBufferFull,
-            );
-            return;
+            return self.refuse_at_stack(now, node, &frame, Note::StorageBufferFull);
         }
         self.external.delivered += 1;
         if self.obs.full() {
@@ -448,10 +483,10 @@ impl NetSim {
         let done = now + s_to_ns(n.rng.sample(&n.host.rx_processing));
         let at = n.loc_stack;
         let s = &mut self.streams[si as usize];
-        let g = s.dgram_group.get(d as usize).copied().unwrap_or(0) as usize;
         let Some(tr) = s.frames.get_mut(&k) else {
             return;
         };
+        let g = tr.plan.group_of(d);
         tr.remaining = tr.remaining.saturating_sub(1);
         let is_last = tr.remaining == 0;
         let released = tr.group_release.get(g).filter(|t| *t != u64::MAX);
@@ -475,14 +510,17 @@ impl NetSim {
         }
         let stream = si as usize;
         if !self.pipelines.read_stream(stream) {
-            return;
+            return self.forget_parts(now, stream, k);
         }
         let origin_ns = tr.origin_ns.unwrap_or(tr.release_t);
+        let bytes = tr.plan.payload_b;
         if done <= now {
-            self.trigger_eth_pipelines(now, stream, origin_ns, q);
+            self.trigger_eth_pipelines(now, (si, k), bytes, origin_ns, q);
         } else {
             let trigger = Ev::PipelineTriggerEth {
                 stream: si,
+                frame: k,
+                bytes,
                 origin_ns,
             };
             q.schedule(SimTimeNs(done), trigger);

@@ -1713,6 +1713,53 @@ pub mod net_vocabulary {
         pub rx_sink_buffer_b: Option<Bytes>,
     }
 
+    /// What one run of a pipeline asks of the station's processor, next to the CPU time of its
+    /// `processingDelay`. It has the pipeline's name.
+    #[sysml::part(values)]
+    #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct Workload {
+        #[sysml::usage_name]
+        pub name: String,
+        /// RAM one run needs from its start until its result is ready, beside its input.
+        #[sysml::attr(name = "memory")]
+        pub memory_b: Bytes,
+        /// A run of higher priority goes before, and interrupts, one of lower priority.
+        #[sysml::attr(dimensionless)]
+        pub priority: u8,
+        /// The run's input is worked on at this rate, so larger frames take more CPU time;
+        /// `None`: the size makes no difference.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::attr(name = "inputRate")]
+        pub input_rate_bps: Option<BitsPerSecond>,
+    }
+
+    /// The CPU and the RAM of a station (its `cores`; one if it says nothing). Received frames,
+    /// the runs of its pipelines and the frames it sends share them: each waits for a core, and
+    /// what finds no room in the RAM is lost. Receiving and sending go before the pipelines.
+    /// Without this part they cost nothing and never wait. The default times are assumptions.
+    #[sysml::part(values)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct Processor {
+        /// RAM for received frames, the pipelines' work and the frames to send.
+        #[sysml::attr(name = "memory", default = mib(64.0))]
+        pub memory_b: Bytes,
+        /// CPU time to take in one Ethernet frame (interrupt, driver, IP stack).
+        #[sysml::attr(default = fixed(us(5.0)))]
+        pub receive_work: Dist,
+        /// CPU time to build one Ethernet frame and hand it to the NIC.
+        #[sysml::attr(default = fixed(us(5.0)))]
+        pub send_work: Dist,
+        /// The CPU copies every byte it receives or sends at this rate; `None`: DMA does it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::attr(name = "copyRate")]
+        pub copy_rate_bps: Option<BitsPerSecond>,
+        /// What the pipelines on this station need. One without an entry needs only CPU time.
+        #[sysml::part]
+        pub workloads: Vec<Workload>,
+    }
+
     /// Any network node with its own clock (sensor, ECU, actuator). Further ports (`port eth1 :
     /// EthPort`) may have their own clocks: `part clock1 : PtpClock { :>> ethPort = "eth1"; }`.
     /// Ports without one use `clock`. A station does not forward between its ports.
@@ -1735,6 +1782,10 @@ pub mod net_vocabulary {
         pub nic: Nic,
         #[sysml::part]
         pub stack: HostStack,
+        /// Its CPU and RAM; `None`: not simulated.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[sysml::part]
+        pub processor: Option<Processor>,
         #[sysml::port]
         pub eth: EthPort,
         #[sysml::part]
@@ -1819,6 +1870,12 @@ pub mod net_vocabulary {
         /// `None`: the talker's average data rate / frame rate / 8.
         #[sysml::attr]
         pub bytes_per_frame: Option<Bytes>,
+        /// With `maxBytesPerFrame`, in place of `bytesPerFrame`: the size of every frame is drawn
+        /// anew, evenly from the smallest to the largest.
+        #[sysml::attr]
+        pub min_bytes_per_frame: Option<Bytes>,
+        #[sysml::attr]
+        pub max_bytes_per_frame: Option<Bytes>,
         /// Multicast group: a talker's streams with the same group are sent once.
         #[sysml::attr]
         pub group: Option<String>,
@@ -1867,6 +1924,7 @@ pub mod net_vocabulary {
     pub struct Ecu {
         #[sysml::base]
         pub station: EndStation,
+        /// Cores of its `processor`.
         #[sysml::attr(dimensionless)]
         pub cores: Option<u32>,
     }
@@ -1877,6 +1935,7 @@ pub mod net_vocabulary {
         #[sysml::base]
         pub station: EndStation,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Cores of its `processor`.
         #[sysml::attr(dimensionless)]
         pub cores: Option<u32>,
     }

@@ -113,6 +113,37 @@ impl Node {
         Ok(())
     }
 
+    /// `processor cores 2 memory 64000000 receive 5 us send 5 us copy 8 Gbps`; what is left out
+    /// is as in the library.
+    fn processor(&mut self, line: &mut Line) -> Result<(), String> {
+        let mut processor = Processor::default();
+        while let Some(word) = line.word().map(str::to_string) {
+            match word.as_str() {
+                "cores" => {
+                    let cores = Some(line.whole("cores", 1, u32::MAX)?);
+                    match &mut self.device {
+                        ImportedDevice::Ecu(ecu) => ecu.cores = cores,
+                        ImportedDevice::Mcu(mcu) => mcu.cores = cores,
+                        _ => return Err(line.error("only an ecu or mcu has `cores`")),
+                    }
+                }
+                "memory" => processor.memory_b = Bytes(line.positive("memory")?),
+                "receive" => processor.receive_work.mean = line.span("receive")?,
+                "send" => processor.send_work.mean = line.span("send")?,
+                "copy" => processor.copy_rate_bps = Some(line.rate("copy")?),
+                _ => {
+                    let known = "cores, memory, receive, send, copy";
+                    return Err(line.unknown("word", &word, known));
+                }
+            }
+        }
+        match self.station() {
+            Some(station) => station.processor = Some(processor),
+            None => return Err(line.error("a switch has `management`, not a `processor`")),
+        }
+        Ok(())
+    }
+
     fn directive(&mut self, word: &str, line: &mut Line) -> Result<(), String> {
         let device = self.device.device_mut();
         match word {
@@ -124,6 +155,7 @@ impl Node {
             }
             "port" => port(line, device.ports_and_clock().0)?,
             "shaper" => self.shape(line)?,
+            "processor" => self.processor(line)?,
             "queue_capacity" => {
                 let capacity = Some(Bytes(line.positive("queue_capacity")?));
                 match &mut self.device {
@@ -149,7 +181,8 @@ impl Node {
             _ => match &mut self.device {
                 ImportedDevice::Bridge(b) => bridge(word, line, b)?,
                 _ => {
-                    let known = "drift_ppm, start_offset, port, shaper, queue_capacity, allow";
+                    let known = "drift_ppm, start_offset, port, shaper, processor, \
+                                 queue_capacity, allow";
                     return Err(line.unknown("node directive", word, known));
                 }
             },

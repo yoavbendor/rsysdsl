@@ -55,7 +55,7 @@ fn directive(
 ) -> Result<(), String> {
     let word = line.word().unwrap_or_default().to_string();
     match word.as_str() {
-        "bytes" => stream.bytes_per_frame = Some(Bytes(line.positive("bytes")?)),
+        "bytes" => frame_size(line, stream)?,
         "udp_payload" => packets.udp_payload_b = Bytes(line.positive("udp_payload")?),
         "period" => {
             let period = line.time("period")?;
@@ -92,6 +92,24 @@ fn directive(
             let known = "bytes, period, phase, deadline, udp_payload, active_fraction, lines, \
                          pattern, group, group_mac, broadcast, udp_multicast, join_at, leave_at, ip";
             return Err(line.unknown("stream directive", &word, known));
+        }
+    }
+    Ok(())
+}
+
+/// `bytes 1400`, or `bytes 2000 to 9000`: every frame has another size.
+fn frame_size(line: &mut Line, stream: &mut Stream) -> Result<(), String> {
+    let size = Some(Bytes(line.positive("bytes")?));
+    let to = line.word().map(str::to_string);
+    (stream.bytes_per_frame, stream.min_bytes_per_frame) = match to.as_deref() {
+        None => (size, None),
+        Some("to") => (None, size),
+        Some(word) => return Err(line.unknown("word", word, "to")),
+    };
+    if to.is_some() {
+        stream.max_bytes_per_frame = Some(Bytes(line.positive("bytes")?));
+        if stream.max_bytes_per_frame < stream.min_bytes_per_frame {
+            return Err(line.error("the smallest frame comes first"));
         }
     }
     Ok(())
@@ -209,26 +227,42 @@ pub(super) fn mipi(line: &mut Line, net: &mut Network, later: &mut Later) -> Res
     Ok(())
 }
 
+/// A pipeline as its line says it, until all streams and nodes are known.
+pub(super) struct PipelineLine {
+    line: usize,
+    inputs: Vec<String>,
+    /// `fps`, `phase`, `sync`: it works at its own rate, on the latest of its inputs.
+    rate: Option<Hertz>,
+    phase: Seconds,
+    sync: FrameSync,
+    /// `memory`, `priority`, `rate`: what it asks of the processor.
+    workload: Option<Workload>,
+}
+
 /// `pipeline name on ecu in input emit a, b proc 3 ms inflight 4`: each frame of `input`, a
-/// stream or a camera, is worked on and then sent as the streams `a` and `b`.
+/// stream or a camera, is worked on and then sent as the streams `a` and `b`. With `fps 30` it
+/// works 30 times per second on the latest of all its inputs.
 pub(super) fn pipeline(
     line: &mut Line,
     net: &mut Network,
     later: &mut Later,
 ) -> Result<(), String> {
     let name = later.new_name(line, "pipeline name")?;
-    let (mut ecu, mut input) = (None, None);
+    let mut ecu = None;
     let (mut emits, mut processing_delay) = (Vec::new(), Dist::default());
     let mut max_in_flight = None;
+    let mut rest = PipelineLine {
+        line: line.line,
+        inputs: Vec::new(),
+        rate: None,
+        phase: Seconds(0.0),
+        sync: FrameSync::FreeRunning,
+        workload: None,
+    };
     while let Some(word) = line.word().map(str::to_string) {
         match word.as_str() {
             "on" => ecu = Some(later.node(line)?),
-            "in" => {
-                input = Some(line.name("a stream or mipi channel")?);
-                if line.take(",") {
-                    return Err(line.error("one input starts a pipeline; write one per input"));
-                }
-            }
+            "in" => rest.inputs = line.names("a stream or mipi channel")?,
             "emit" => {
                 emits = line.names("a stream")?;
                 let streams = emits.iter().map(|s| (line.line, s.clone()));
@@ -236,16 +270,19 @@ pub(super) fn pipeline(
             }
             "proc" => processing_delay.mean = line.span("proc")?,
             "inflight" => max_in_flight = Some(line.whole("inflight", 1, u32::MAX)?),
-            _ => return Err(line.unknown("word", &word, "on, in, emit, proc, inflight")),
+            _ => rest.word(&word, line)?,
         }
     }
     let ecu = ecu.ok_or_else(|| line.error("a pipeline needs `on` a node"))?;
-    let input = input.ok_or_else(|| line.error("a pipeline needs `in` an input"))?;
-    later.triggers.push((line.line, input));
+    rest.has_a_start().map_err(|why| line.error(why))?;
+    if let Some(workload) = &mut rest.workload {
+        workload.name.clone_from(&name);
+    }
+    later.pipelines.push(rest);
     net.pipeline(PipelineSpec {
         name,
         ecu,
-        // Which kind of input it is, `start_pipelines` finds out.
+        // What starts it, `start_pipelines` finds out.
         trigger: PipelineTrigger::EthStream {
             stream: String::new(),
         },
@@ -257,27 +294,106 @@ pub(super) fn pipeline(
     Ok(())
 }
 
-/// The input of each pipeline, when all streams and channels are known.
-pub(super) fn start_pipelines(
-    net: &mut Network,
-    triggers: &[(usize, String)],
-) -> Result<(), String> {
-    for (pipeline, (line, input)) in net.pipelines.iter_mut().zip(triggers) {
-        pipeline.trigger = if net.mipi_channels.iter().any(|c| c.name == *input) {
-            PipelineTrigger::MipiChannel {
-                channel: input.clone(),
+impl PipelineLine {
+    /// Its one input starts it, or its rate does.
+    fn has_a_start(&self) -> Result<(), &'static str> {
+        let timed = self.sync != FrameSync::FreeRunning || self.phase > Seconds(0.0);
+        match (self.rate, self.inputs.len()) {
+            (Some(_), _) => Ok(()),
+            (None, 0) => Err("a pipeline needs `in` an input, or `fps`"),
+            (None, 1) if timed => Err("`phase` and `sync` need `fps`"),
+            (None, 1) => Ok(()),
+            _ => Err("one input starts a pipeline; write one per input, or `fps`"),
+        }
+    }
+
+    fn word(&mut self, word: &str, line: &mut Line) -> Result<(), String> {
+        match word {
+            "fps" => self.rate = Some(Hertz(line.positive("fps")?)),
+            "phase" => self.phase = line.span("phase")?,
+            // The time of the node's applications, or a domain by name.
+            "sync" => self.sync = FrameSync::DomainClock { domain: None },
+            "sync_domain" => {
+                let domain = Some(line.name("a sync domain")?);
+                self.sync = FrameSync::DomainClock { domain };
             }
-        } else if net.streams.iter().any(|s| s.name == *input) {
-            PipelineTrigger::EthStream {
-                stream: input.clone(),
+            "memory" => {
+                self.workload.get_or_insert_default().memory_b = Bytes(line.positive("memory")?);
             }
-        } else {
-            return Err(format!(
-                "line {line}: there is no stream or mipi channel `{input}`"
-            ));
+            "priority" => {
+                self.workload.get_or_insert_default().priority = line.whole("priority", 0, 255)?;
+            }
+            "rate" => {
+                let rate = Some(line.rate("rate")?);
+                self.workload.get_or_insert_default().input_rate_bps = rate;
+            }
+            _ => {
+                let known = "on, in, emit, proc, inflight, fps, phase, sync, sync_domain, memory, \
+                             priority, rate";
+                return Err(line.unknown("word", word, known));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What starts each pipeline, when all streams and channels are known, and what it asks of the
+/// processor of its node.
+pub(super) fn start_pipelines(net: &mut Network, lines: Vec<PipelineLine>) -> Result<(), String> {
+    for (i, p) in lines.into_iter().enumerate() {
+        let line = p.line;
+        let inputs = p.inputs.iter().map(|input| {
+            input_named(net, input)
+                .ok_or_else(|| format!("line {line}: there is no stream or mipi channel `{input}`"))
+        });
+        let mut inputs = inputs.collect::<Result<Vec<_>, _>>()?;
+        net.pipelines[i].trigger = match (p.rate, inputs.pop()) {
+            (Some(fps), last) => {
+                inputs.extend(last);
+                PipelineTrigger::Periodic {
+                    fps,
+                    phase_s: p.phase,
+                    sync: p.sync,
+                    inputs,
+                    require_fresh_input: false,
+                }
+            }
+            (None, Some(PipelineInput::MipiChannel { channel })) => {
+                PipelineTrigger::MipiChannel { channel }
+            }
+            (None, Some(PipelineInput::EthStream { stream })) => {
+                PipelineTrigger::EthStream { stream }
+            }
+            (None, None) => unreachable!("it has an input or a rate"),
         };
+        let Some(workload) = p.workload else {
+            continue;
+        };
+        let ecu = net.pipelines[i].ecu.clone();
+        let mut nodes = net.nodes.iter_mut();
+        let station = nodes
+            .find(|n| n.name == ecu)
+            .and_then(|n| n.part.device_mut().station_mut());
+        match station.and_then(|s| s.processor.as_mut()) {
+            Some(processor) => processor.workloads.push(workload),
+            None => {
+                return Err(format!(
+                    "line {line}: `memory`, `priority` and `rate` need a `processor` in `{ecu}`"
+                ))
+            }
+        }
     }
     Ok(())
+}
+
+fn input_named(net: &Network, name: &str) -> Option<PipelineInput> {
+    if net.mipi_channels.iter().any(|c| c.name == name) {
+        let channel = name.to_string();
+        return Some(PipelineInput::MipiChannel { channel });
+    }
+    let stream = name.to_string();
+    let known = net.streams.iter().any(|s| s.name == name);
+    known.then_some(PipelineInput::EthStream { stream })
 }
 
 /// `service name id 101 provider server subs a, b offer_at 10 ms`: a SOME/IP service that `a`

@@ -285,9 +285,8 @@ impl NetSim {
         frag: usize,
         depth: usize,
     ) -> Packet {
-        let payload = self.streams[si]
-            .groups
-            .iter()
+        let plan = self.streams[si].plan_of(k);
+        let payload = (plan.groups.iter())
             .flat_map(|g| g.1.iter())
             .nth(dgram as usize)
             .copied()
@@ -312,10 +311,10 @@ impl NetSim {
         // The talker stamps with its own UTC clock: the local time it released the datagram's
         // group on (its schedule, so every copy of the datagram carries the same bytes) on the
         // PTP timescale, minus the TAI-UTC offset.
-        let group = s.dgram_group.get(dgram as usize).copied().unwrap_or(0) as usize;
+        let plan = s.plan_of(k);
         let local = s.phase_local_ns
             + k as f64 * s.period_local_ns
-            + s.groups.get(group).map_or(0.0, |g| g.0);
+            + plan.groups.get(plan.group_of(dgram)).map_or(0.0, |g| g.0);
         let release_ns = self.utc_release_ns(s.talker, local);
         let (from, to) = self.stream_ports(s);
         let t = &self.spec.streams[s.spec_ix].traffic;
@@ -324,7 +323,7 @@ impl NetSim {
             stream: si as u32,
             frame: k,
             dgram,
-            count: k as u64 * s.dgram_count as u64 + dgram as u64 + 1,
+            count: k as u64 * s.plan.dgram_count as u64 + dgram as u64 + 1,
             release_ns,
             payload,
             udp_destination_port: self.spec.streams[s.spec_ix]

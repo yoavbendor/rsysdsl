@@ -1391,7 +1391,7 @@ fn sorted(points: impl Iterator<Item = f64>) -> Vec<f64> {
 fn wire_steps(s: &super::StreamRt) -> (Vec<(f64, f64)>, u32) {
     let mut steps = Vec::new();
     let mut max_frame = 0u32;
-    for (off, dgrams) in &s.groups {
+    for (off, dgrams) in &s.plan.groups {
         let mut wire = 0.0;
         for &pay in dgrams {
             for f in fragment_sizes(pay, s.ip, s.mtu, s.vlan) {

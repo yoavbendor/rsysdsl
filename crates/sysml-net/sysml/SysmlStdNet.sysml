@@ -1075,6 +1075,51 @@ library package SysmlStdNet {
         attribute rxSinkBuffer : StorageCapacityValue[0..1];
     }
 
+    part def Workload {
+        doc /*
+            What one run of a pipeline asks of the station's processor, next to the CPU time of its
+            `processingDelay`. It has the pipeline's name.
+        */
+        attribute memory : StorageCapacityValue default 0.0 [B] {
+            doc /* RAM one run needs from its start until its result is ready, beside its input. */
+        }
+        attribute priority : Natural default 0 {
+            doc /* A run of higher priority goes before, and interrupts, one of lower priority. */
+        }
+        attribute inputRate : BinaryDigitRateValue[0..1] {
+            doc /*
+                The run's input is worked on at this rate, so larger frames take more CPU time;
+                absent: the size makes no difference.
+            */
+        }
+    }
+
+    part def Processor {
+        doc /*
+            The CPU and the RAM of a station (its `cores`; one if it says nothing). Received frames,
+            the runs of its pipelines and the frames it sends share them: each waits for a core, and
+            what finds no room in the RAM is lost. Receiving and sending go before the pipelines.
+            Without this part they cost nothing and never wait. The default times are assumptions.
+        */
+        attribute memory : StorageCapacityValue default 67108864.0 [B] {
+            doc /* RAM for received frames, the pipelines' work and the frames to send. */
+        }
+        attribute receiveWork : DurationDistribution {
+            doc /* CPU time to take in one Ethernet frame (interrupt, driver, IP stack). */
+            attribute :>> mean default 5E-6 [s];
+        }
+        attribute sendWork : DurationDistribution {
+            doc /* CPU time to build one Ethernet frame and hand it to the NIC. */
+            attribute :>> mean default 5E-6 [s];
+        }
+        attribute copyRate : BinaryDigitRateValue[0..1] {
+            doc /* The CPU copies every byte it receives or sends at this rate; absent: DMA does it. */
+        }
+        part workloads[0..*] : Workload {
+            doc /* What the pipelines on this station need. One without an entry needs only CPU time. */
+        }
+    }
+
     part def EndStation {
         doc /*
             Any network node with its own clock (sensor, ECU, actuator). Further ports (`port eth1 :
@@ -1097,6 +1142,9 @@ library package SysmlStdNet {
             doc /* The shaper applies to each port. */
         }
         part stack : HostStack;
+        part processor[0..1] : Processor {
+            doc /* Its CPU and RAM; absent: not simulated. */
+        }
         part egress : EgressPort;
         part otherClocks[0..*] : PtpClock {
             doc /* Further clocks, each tied to a port. */
@@ -1152,6 +1200,13 @@ library package SysmlStdNet {
         attribute bytesPerFrame : StorageCapacityValue[0..1] {
             doc /* Absent: the talker's average data rate / frame rate / 8. */
         }
+        attribute minBytesPerFrame : StorageCapacityValue[0..1] {
+            doc /*
+                With `maxBytesPerFrame`, in place of `bytesPerFrame`: the size of every frame is drawn
+                anew, evenly from the smallest to the largest.
+            */
+        }
+        attribute maxBytesPerFrame : StorageCapacityValue[0..1];
         attribute group : String[0..1] {
             doc /* Multicast group: a talker's streams with the same group are sent once. */
         }
@@ -1183,11 +1238,15 @@ library package SysmlStdNet {
 
     part def ControlEcu :> EndStation {
         doc /* Consumes sensor streams and drives actuators. May also host the grandmaster. */
-        attribute cores : Natural[0..1];
+        attribute cores : Natural[0..1] {
+            doc /* Cores of its `processor`. */
+        }
     }
 
     part def Mcu :> EndStation {
-        attribute cores : Natural[0..1];
+        attribute cores : Natural[0..1] {
+            doc /* Cores of its `processor`. */
+        }
     }
 
     part def Actuator :> EndStation {

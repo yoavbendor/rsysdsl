@@ -72,8 +72,7 @@ struct Later {
     ends: Vec<(usize, String, Option<String>)>,
     /// `(line, stream)` that must exist.
     streams: Vec<(usize, String)>,
-    /// The line of each pipeline, and what starts it.
-    triggers: Vec<(usize, String)>,
+    pipelines: Vec<traffic::PipelineLine>,
     /// The line of each service, and its subscribers.
     subscribers: Vec<(usize, Vec<String>)>,
 }
@@ -267,7 +266,7 @@ impl Later {
             clock.servo.kp = self.kp.unwrap_or(clock.servo.kp);
             clock.servo.ki = self.ki.unwrap_or(clock.servo.ki);
         }
-        traffic::start_pipelines(net, &self.triggers)?;
+        traffic::start_pipelines(net, self.pipelines)?;
         traffic::find_events(net, &self.subscribers)
     }
 }

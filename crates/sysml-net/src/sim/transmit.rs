@@ -96,7 +96,13 @@ impl NetSim {
     }
 
     /// Start tracking frame `k` of stream `si` (released now).
-    fn track_frame_with_origin(&mut self, now: u64, si: usize, k: u32, origin_ns: Option<u64>) {
+    fn track_frame_with_origin(
+        &mut self,
+        now: u64,
+        si: usize,
+        (k, plan): (u32, &Arc<FramePlan>),
+        origin_ns: Option<u64>,
+    ) {
         let counted = now >= self.obs.stats_from_ns;
         let s = &mut self.streams[si];
         s.released += 1;
@@ -108,13 +114,58 @@ impl NetSim {
             FrameTrack {
                 release_t: now,
                 origin_ns,
-                remaining: s.dgram_count,
-                group_release: GroupRelease::new(s.groups.len()),
+                remaining: plan.dgram_count,
+                group_release: GroupRelease::new(plan.groups.len()),
+                plan: plan.clone(),
                 max_dgram_lat: 0,
             },
         );
         let (id, v) = (s.id_released, s.released as f64);
         self.obs.set(now, id, v);
+    }
+
+    /// Frame `k` of stream `si` sets out, for all who listen: is there anything to send?
+    fn begin_frame(&mut self, now: u64, si: usize, k: u32, origin_ns: Option<u64>) -> bool {
+        if self.stream_muted(si) {
+            return false;
+        }
+        let plan = self.streams[si].plan_of(k);
+        for m in self.receivers(si, now) {
+            self.track_frame_with_origin(now, m, (k, &plan), origin_ns);
+        }
+        if let Some(sizes) = &self.streams[si].sizes {
+            self.obs.set(now, sizes.id, f64::from(plan.payload_b));
+        }
+        let fits = self.holds_output(now, si, k, plan.wire_b);
+        if !fits {
+            self.lose_release(now, si, k);
+        }
+        fits
+    }
+
+    /// Each group of frame `k`'s datagrams goes at its time after `base` on the talker's `clock`.
+    fn schedule_groups(
+        &self,
+        now: u64,
+        (si, k): (usize, u32),
+        clock: &Clock,
+        (base, scale): (f64, f64),
+        q: &mut EventQueue<Ev>,
+    ) {
+        for (g, (off, _)) in self.streams[si].plan_of(k).groups.iter().enumerate() {
+            let t = if *off == 0.0 {
+                now
+            } else {
+                clock.true_at(base + off * scale).max(now)
+            };
+            let group = Ev::GroupRelease {
+                stream: si as u32,
+                k,
+                group: g as u32,
+                release_t: now,
+            };
+            q.schedule(SimTimeNs(t), group);
+        }
     }
 
     pub(super) fn release_stream_once(
@@ -129,38 +180,17 @@ impl NetSim {
         }
         let k = self.streams[si].next_k;
         self.streams[si].next_k += 1;
-        for m in self.receivers(si, now) {
-            self.track_frame_with_origin(now, m, k, Some(origin_ns));
+        if !self.begin_frame(now, si, k, Some(origin_ns)) {
+            return;
         }
         let s = &self.streams[si];
         let clock = self.nodes[s.talker].app().clock.clone();
-        let base = clock.read(now);
         let scale = s.load_multiplier.map_or(1.0, |load| load.recip());
-        for (g, (off, _)) in s.groups.iter().enumerate() {
-            let t = if *off == 0.0 {
-                now
-            } else {
-                clock.true_at(base + off * scale).max(now)
-            };
-            q.schedule(
-                SimTimeNs(t),
-                Ev::GroupRelease {
-                    stream: si as u32,
-                    k,
-                    group: g as u32,
-                    release_t: now,
-                },
-            );
-        }
+        self.schedule_groups(now, (si, k), &clock, (clock.read(now), scale), q);
     }
 
     pub(super) fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
-        let muted = self.stream_muted(si as usize);
-        if !muted {
-            for m in self.receivers(si as usize, now) {
-                self.track_frame_with_origin(now, m, k, None);
-            }
-        }
+        let goes = self.begin_frame(now, si as usize, k, None);
         let s = &self.streams[si as usize];
         let clock = self.nodes[s.talker].app().clock.clone();
         let (base, scale) = if let Some(load) = s.load_multiplier {
@@ -168,23 +198,8 @@ impl NetSim {
         } else {
             (s.phase_local_ns + k as f64 * s.period_local_ns, 1.0)
         };
-        if !muted {
-            for (g, (off, _)) in s.groups.iter().enumerate() {
-                let t = if *off == 0.0 {
-                    now
-                } else {
-                    clock.true_at(base + off * scale).max(now)
-                };
-                q.schedule(
-                    SimTimeNs(t),
-                    Ev::GroupRelease {
-                        stream: si,
-                        k,
-                        group: g as u32,
-                        release_t: now,
-                    },
-                );
-            }
+        if goes {
+            self.schedule_groups(now, (si as usize, k), &clock, (base, scale), q);
         }
         let next = clock.true_at(base + s.period_local_ns * scale).max(now + 1);
         q.schedule(
@@ -197,7 +212,7 @@ impl NetSim {
     }
 
     /// The group a stream is sent to (index + 1, or 0), and the talker's ports it leaves by.
-    fn first_ports(&self, si: usize) -> (u16, Vec<u32>) {
+    pub(super) fn first_ports(&self, si: usize) -> (u16, Vec<u32>) {
         let s = &self.streams[si];
         let (mcast, mut ports) = match s.mcast {
             Some((gi, _)) => (
@@ -240,18 +255,17 @@ impl NetSim {
         }
         let s = &self.streams[si as usize];
         let (ip, mtu, vlan, pcp, route) = (s.ip, s.mtu, s.vlan, s.pcp, s.route);
-        let dg_base: u32 = s.groups[..g as usize]
-            .iter()
-            .map(|(_, d)| d.len() as u32)
-            .sum();
-        let dgrams = s.groups[g as usize].1.clone();
+        let plan = s.plan_of(k);
+        let earlier = plan.groups[..g as usize].iter();
+        let dg_base: u32 = earlier.map(|(_, d)| d.len() as u32).sum();
+        let dgrams = &plan.groups[g as usize].1;
         let release_stamp = (s.load_multiplier.is_some() || s.pipeline_triggered)
             .then(|| self.utc_release_ns(s.talker, self.nodes[s.talker].app().clock.read(now)));
         let tx_delay = {
             let node = &mut self.nodes[s.talker];
             s_to_ns(node.rng.sample(&node.host.tx_processing))
         };
-        for (j, payload) in dgrams.into_iter().enumerate() {
+        for (j, &payload) in dgrams.iter().enumerate() {
             let frags = fragment_sizes(payload, ip, mtu, vlan);
             let nf = frags.len() as u16;
             let dgram = dg_base + j as u32;
@@ -284,12 +298,7 @@ impl NetSim {
                     copies.start(&frame, first_ports.len());
                 }
                 for &port in &first_ports {
-                    let frame = frame.clone();
-                    if tx_delay == 0 {
-                        self.enqueue(now, port as usize, frame, q);
-                    } else {
-                        q.schedule(SimTimeNs(now + tx_delay), Ev::Enqueue { port, frame });
-                    }
+                    self.send_from(now, port as usize, frame.clone(), tx_delay, q);
                 }
             }
         }
@@ -375,6 +384,7 @@ impl NetSim {
         }
         let at = self.ports[port].loc;
         self.log(now, EventKind::Drop, at, frame, queue as u8, 0.0, why);
+        self.cpu_dropped(now, port, frame);
         self.mark_lost(now, frame, port);
     }
 
@@ -418,6 +428,7 @@ impl NetSim {
         if let Some((slot, bytes)) = held {
             self.release_shared_tx(now, node, slot, bytes);
         }
+        self.cpu_transmitted(now, port);
         self.obs.set(now, busy_id, 0.0);
         self.start_tx(now, port, q);
     }
@@ -451,6 +462,16 @@ impl NetSim {
             q.schedule(SimTimeNs(t), Ev::ShaperReady { port: port as u32 });
         }
         None
+    }
+
+    /// A frame on the wire of `port` keeps its place in its node's buffer until it has left.
+    fn hold_while_sending(&mut self, node: usize, port: usize, frame: &mut Frame) {
+        if self.nodes[node].bridge.is_none() {
+            return self.cpu_transmits(port, frame);
+        }
+        let s_cost = charged_bytes(frame.bytes, self.nodes[node].shared_cell_size_b);
+        self.ports[port].tx_holding = Some((frame.shared_slot, s_cost));
+        frame.shared_slot = 0;
     }
 
     fn leaves_the_model(&mut self, now: u64, frame: &Frame) {
@@ -496,11 +517,7 @@ impl NetSim {
         self.obs.set(now, occ, qb);
         self.obs.set(now, cnt, ql);
         self.obs.set(now, idb, 1.0);
-        if self.nodes[node].bridge.is_some() {
-            let s_cost = charged_bytes(frame.bytes, self.nodes[node].shared_cell_size_b);
-            self.ports[port].tx_holding = Some((frame.shared_slot, s_cost));
-            frame.shared_slot = 0;
-        }
+        self.hold_while_sending(node, port, &mut frame);
         q.schedule(SimTimeNs(now + wire_ns), Ev::TxDone { port: port as u32 });
         self.capture_frame(now, wire_t, port, &frame, Direction::Egress);
 

@@ -301,6 +301,7 @@ its elapsed time and that of its port's clock in every file.
 | `shared_port` | two cables in one port |
 | `l2_loop` | a cycle of links in a VLAN with a bridge on it whose `loopProtection` is `none` |
 | `vlan_mismatch` | a stream's listener is not in the stream's VLAN and discards every frame |
+| `processor_overload` | the streams and pipelines of a station with a `Processor` ask for more CPU time than its cores have (error), or for 70% of it (warning) |
 | `management_overload` | a switch's management controller is asked for more CPU time than there is (error), or for 70% of it (warning) |
 
 Addresses come from the model when set (`EthPort.macAddress`, `ipAddress`, `prefixLength`),
@@ -739,6 +740,79 @@ Simplified: the messages are untagged, in the queue of priority 6, and need no V
 switch asks on its own (no election of one querier); no source filters. Not together with `l2` or
 `tcamOnly`, which forward by other tables. Multicast that is fed from outside does not use the
 table. (`tests/multicast_control.rs`)
+
+## The CPU and RAM of an ECU
+
+An ECU receives streams, works on them in pipelines (`PipelineSpec`) and sends the results.
+Without more, a pipeline takes its `processingDelay`, however many run at once, and receiving and
+sending take the times of `stack`. A `Processor` in any station (ECU, MCU, sensor, actuator) makes
+them share `cores` and RAM. It is off unless it is there.
+
+```sysml
+part brain : Ecu {
+    :>> cores = 2;
+    part processor : Processor {
+        :>> memory = 67108864.0 [B]; :>> copyRate = 8.0E9 [bit/s];
+        attribute :>> receiveWork { :>> mean = 5.0E-6 [s]; }          // CPU time per Ethernet frame
+        attribute :>> sendWork { :>> mean = 5.0E-6 [s]; }
+        part detect : Workload { :>> memory = 2.0E6 [B]; :>> priority = 1; } // of pipeline `detect`
+    }
+}
+```
+
+In `.msysml`: `processor cores 2 memory 67108864 receive 5 us send 5 us copy 8 Gbps` in the `ecu`,
+and `memory 2000000 priority 1 rate 4 Gbps` in the `pipeline`. In Rust: `EndStation { processor:
+Some(Processor { .. }), .. }`.
+
+**The CPU.** Each of these waits until a core is free:
+
+| Work | CPU time |
+|---|---|
+| take in an Ethernet frame | `receiveWork`, + its bytes at `copyRate` |
+| a run of a pipeline | the pipeline's `processingDelay`, + the bytes of its input at the workload's `inputRate` |
+| build an Ethernet frame | `sendWork`, + its bytes at `copyRate` |
+
+Receiving and sending go before the pipelines and interrupt them, as interrupts do. A pipeline of
+higher `priority` interrupts one of lower. An interrupted run goes on later where it stopped. The
+times of `stack` come on top, and cost no CPU.
+
+**The RAM.** What finds no room in `memory` is lost:
+
+| What | From | Until |
+|---|---|---|
+| a received Ethernet frame | its arrival | the frame it is part of is complete and used, or lost |
+| the input of a pipeline that works at its own rate | the input is complete | a newer one replaces it |
+| a run of a pipeline: the workload's `memory`, and the input that started it | the start, also if it waits for a core | its result is ready |
+| a frame to send | its release | its last Ethernet frame has left the NIC, or was dropped there |
+
+**When frames are sent.** A stream that a pipeline emits goes when a run is ready. The pipeline
+works on each frame of its input, or at its own `fps`: free-running, or on a clock of the ECU. An
+ECU with two Ethernet ports can follow a gPTP clock on each (`otherClocks`), and each pipeline
+names the domain it goes by (`FrameSync::DomainClock`).
+
+**How large they are.** `bytesPerFrame`, or `minBytesPerFrame` and `maxBytesPerFrame` (`bytes 2000
+to 9000`): then each frame's size is drawn anew, every size as likely as another. Frame *k* of a
+stream has the same size in every run with the same `seed`, whatever else the network does; all
+listeners of a group get the same frame. `<stream>.frameSize` has the sizes over time. The buffer
+bounds of `net-check` take the largest. This needs no `Processor`.
+
+**Results.** The summary's `processors` has the load and the load expected from the model, the
+longest queue, interruptions, the highest use of RAM, what was lost for lack of it, and CPU time and
+waits per kind of work; a pipeline has its longest time as well. `<node>.processor.busyCores`,
+`.queue`, `.memoryUsed` and `.lost` have them over time. `net-check` warns when the streams and
+pipelines ask for 70 % of the CPU (`processor_overload`). The buffer bounds do not know the CPU:
+runs that waited can end close together, and their frames then meet at a port. In a live run everything but `cores` and whether there is a `processor` can be changed, also with a control
+`patch` on `nodes.<node>.processor`.
+
+- The default times are assumptions, not from a data sheet. Measure yours.
+- CPU cost is a time, not a number of clock cycles: another CPU needs other times.
+- gPTP takes no CPU here, and its timestamps are the port's own. Multicast that nobody on the
+  station wants is refused by the NIC.
+- Other software is a pipeline with `fps`, no input and no output.
+- Not simulated: caches and the memory bus, an interrupt for several frames at once,
+  priorities among received frames, a time limit after which a run is given up.
+
+(`tests/processor.rs`)
 
 ## Late power-up, power failure and cables
 
