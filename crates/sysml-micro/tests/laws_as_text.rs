@@ -234,6 +234,26 @@ fn a_calc_without_conversions_stays() {
     }
 }
 
+/// Also in a requirement, and in a package of a package.
+#[test]
+fn a_call_has_its_conversions_written_everywhere() {
+    let src = "pkg P { calc sum(a: g, b: g) -> g { a + b }
+        pkg Inner { import P::*
+          part A { attr x = 1.0 [kg]; attr both = sum(x, 2.0) [g] }
+          req R \"R-1\" { attr limit = 5.0 [kg]; attr got = 0.0 [kg]; require sum(got, 1.0) <= limit }
+          part B { attr x = 1.0 [kg]; satisfy R id: \"R-1\" (bind got = x) } } }";
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(src, true);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    let text = session.emit_sysml();
+    for line in [
+        "(sum(x * 1000.0, 2.0)) [g];",
+        "{ sum(got * 1000.0, 1.0) [g] <= limit }",
+    ] {
+        assert!(text.contains(line), "{line} in\n{text}");
+    }
+}
+
 /// Every model of this repository does the same as the SysML text made of it.
 #[test]
 fn the_models_run_the_same_as_their_text() {

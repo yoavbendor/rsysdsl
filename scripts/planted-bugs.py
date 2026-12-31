@@ -98,6 +98,7 @@ CORE = {
     "crates/sysml-micro/src/wasm_math.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_expr.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_objects.rs": CALCULATED,
+    "crates/sysml-micro/src/units_in_calls.rs": ("sysml-micro", ["laws_as_text"]),
 }
 
 
