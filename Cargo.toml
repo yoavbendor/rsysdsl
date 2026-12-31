@@ -117,3 +117,15 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = 0
 
+# The tests run models in this interpreter: not optimized it is 30 times slower.
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3
+[profile.dev.package.wasmparser]
+opt-level = 3
+
