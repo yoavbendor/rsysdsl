@@ -155,6 +155,8 @@ fn parse_req_body(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, Stri
         } else if c.eat_kw("concern") {
             decl.concerns.push(c.expect_ident()?);
             c.eat_semi();
+        } else if c.eat_kw("exposes") {
+            decl.exposes.extend(parse_exposed(c)?);
         } else if c.eat_kw("logic") {
             decl.logic_lines.push(c.expect_str()?);
             c.eat_semi();
@@ -167,6 +169,19 @@ fn parse_req_body(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, Stri
         }
     }
     Ok(())
+}
+
+/// `Battery.mass, Drive.speed;`
+fn parse_exposed(c: &mut Cursor) -> Result<Vec<Vec<String>>, (usize, String)> {
+    let mut out = Vec::new();
+    loop {
+        let path = crate::parse_part::parse_dotted(c)?;
+        out.push(path.split('.').map(str::to_string).collect());
+        if !c.eat_sym(',') {
+            c.eat_semi();
+            return Ok(out);
+        }
+    }
 }
 
 /// `pilot : Pilot;`

@@ -40,4 +40,10 @@ pkg WarehouseRobot {
 
   /// Source: customer letter, 1.5: "The robot weighs 100 kg at most with its load."
   req LoadedMass "SYS-014" on Robot { require mass + payload <= 100.0 [kg] }
+
+  /// Source: test team: "What has a limit can be measured from outside."
+  req TestAccess "SYS-020" {
+    exposes Robot.mass, Robot.payload, Drive.speed, Drive.aisleSpeed, Battery.runtime, Battery.mass,
+      Battery.temperature, Frame.mass, Brake.holdsWithoutPower, Brake.stoppingTime, OperatorPanel.trainingTime
+  }
 }

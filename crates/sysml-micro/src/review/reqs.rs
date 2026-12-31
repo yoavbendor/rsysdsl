@@ -272,10 +272,25 @@ impl<'a> Requirements<'a> {
         })
     }
 
-    fn named_in(&self, r: &Requirement<'_>) -> (BTreeMap<Quantity, Kind>, Vec<String>) {
+    /// The values that `r` says have to be seen from outside.
+    pub fn exposed(&self, r: &Requirement<'_>) -> Vec<Quantity> {
+        let named = r.decl.exposes.iter().map(|path| self.named(r, path));
+        named
+            .filter_map(|n| match n {
+                Named::Of(q) => Some(q),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn named_in(&self, r: &Requirement<'_>) -> (BTreeMap<Quantity, Kind>, Vec<String>) {
         let mut out = (BTreeMap::new(), Vec::new());
         for (_, formula) in r.formulas.iter().chain(&r.conditions) {
             self.condition(r, formula, &mut out);
+        }
+        for q in self.exposed(r) {
+            let kind = self.known.get(&q).cloned().unwrap_or(Kind::Unsure);
+            out.0.entry(q).or_insert(kind);
         }
         for a in r.decl.attrs.iter().filter(|a| a.type_name.is_none()) {
             if let AttrValue::Expr(value) = &a.value {
@@ -310,6 +325,40 @@ impl<'a> Requirements<'a> {
             }
             _ => self.values(r, e, &Kind::Truth, out),
         }
+    }
+
+    /// Two values that `r` compares, where nothing says the unit of either.
+    pub fn without_unit(&self, r: &Requirement<'_>) -> Vec<(Quantity, Quantity)> {
+        let mut out = Vec::new();
+        let mut open: Vec<_> = r
+            .formulas
+            .iter()
+            .chain(&r.conditions)
+            .map(|f| &f.1)
+            .collect();
+        while let Some(e) = open.pop() {
+            match e {
+                Expr::Bin(BinOp::And | BinOp::Or, a, b) => open.extend([&**b, &**a]),
+                Expr::Not(a) => open.push(a),
+                Expr::If(c, a, b) => open.extend([&**b, &**a, &**c]),
+                Expr::Bin(_, a, b) => {
+                    let of = |e: &Expr| match e {
+                        Expr::Ref(path) => match self.named(r, path) {
+                            Named::Of(q) => Some(q),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let is_known = |q: &Quantity| {
+                        self.known.contains_key(q) || self.declared_value(q).is_some()
+                    };
+                    let both = of(a).zip(of(b));
+                    out.extend(both.filter(|(a, b)| !is_known(a) && !is_known(b)));
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// What two values that are compared are, if neither says it here: as another requirement has it
@@ -473,18 +522,24 @@ impl<'a> Requirements<'a> {
             known.unwrap_or(name).to_string()
         };
         let all = self.all.iter();
-        all.map(|r| ReviewedRequirement {
-            label: r.label().to_string(),
-            name: r.decl.name.clone(),
-            line: r.line,
-            text: r.text(),
-            items: r.items.clone(),
-            is_testable: r.is_testable(),
-            comes_from: r.decl.refines.iter().map(label_of).collect(),
-            stakeholders: r.decl.stakeholders.iter().map(|(_, t)| t.clone()).collect(),
-            is_compared: !r.formulas.is_empty() && super::limits::statements(self, r).is_all,
-        })
-        .collect()
+        let tests_of = |at: usize| {
+            let tests = self.tests.iter().filter(move |t| t.verifies.contains(&at));
+            tests.map(|t| t.passes.decl.name.clone()).collect()
+        };
+        all.enumerate()
+            .map(|(at, r)| ReviewedRequirement {
+                label: r.label().to_string(),
+                name: r.decl.name.clone(),
+                line: r.line,
+                text: r.text(),
+                items: r.items.clone(),
+                is_testable: r.is_testable(),
+                comes_from: r.decl.refines.iter().map(label_of).collect(),
+                stakeholders: r.decl.stakeholders.iter().map(|(_, t)| t.clone()).collect(),
+                verified_by: tests_of(at),
+                is_compared: !r.formulas.is_empty() && super::limits::statements(self, r).is_all,
+            })
+            .collect()
     }
 }
 
@@ -526,7 +581,9 @@ impl<'a> Requirement<'a> {
     }
 
     pub fn is_testable(&self) -> bool {
-        !self.decl.requires.is_empty() || !self.decl.logic_lines.is_empty()
+        !(self.decl.requires.is_empty()
+            && self.decl.logic_lines.is_empty()
+            && self.decl.exposes.is_empty())
     }
 
     pub fn is_strict(&self) -> bool {
@@ -535,7 +592,7 @@ impl<'a> Requirement<'a> {
 }
 
 /// `battery` is how one `Battery` is called.
-fn is_usage_of(name: &str, item: &str) -> bool {
+pub(crate) fn is_usage_of(name: &str, item: &str) -> bool {
     let mut letters = item.chars();
     let first = letters.next().map(|c| c.to_ascii_lowercase());
     name.chars().next() == first && name.get(1..) == Some(letters.as_str())

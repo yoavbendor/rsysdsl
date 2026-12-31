@@ -14,6 +14,7 @@ use crate::check_unused::check_unused;
 use crate::diag::MicroDiagnostic;
 use crate::logic_solver::check_logic;
 use crate::lower::ProgramMeta;
+use crate::observable::check_exposed;
 
 /// Run all `rustc`-equivalent static checks in memory against `model` + source `meta`. Definitions
 /// that share a name are told apart by their packages.
@@ -35,6 +36,7 @@ pub(crate) fn check_program(model: &Model, meta: &ProgramMeta) -> Vec<MicroDiagn
     check_references(&idx, &scoped.model, &mut diags);
     check_unused(&idx, &mut diags);
     check_unconnected(&idx, &mut diags);
+    check_exposed(&idx, meta, &mut diags);
     check_logic(&meta.logic, &mut diags);
     let own = diags.len();
     for d in sysml_analyze::check_ir_behavior(&scoped.model) {

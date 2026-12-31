@@ -109,8 +109,12 @@ wasmi = { version = "2.0.6", default-features = false, features = ["std", "valid
 [profile.release]
 strip = "symbols"
 
-# These run once in a command; the time goes into the other crates. 0.7 MB.
+# These take little of the time of a command: it goes into the other crates. 1.3 MB.
 [profile.release.package.clap_builder]
+opt-level = "s"
+[profile.release.package.sysml-micro]
+opt-level = "s"
+[profile.release.package.sysml-paint]
 opt-level = "s"
 [profile.release.package.sysml-cli]
 opt-level = "s"

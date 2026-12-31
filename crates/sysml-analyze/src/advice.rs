@@ -20,7 +20,8 @@ pub fn audit_fix(f: &AuditFinding) -> String {
     }
     let hint = snake_redefines_hint(&f.message)
         .or_else(|| redefines_type_hint(&f.message))
-        .or_else(|| taken_name_hint(&f.message));
+        .or_else(|| taken_name_hint(&f.message))
+        .or_else(|| private_hint(&f.message));
     hint.unwrap_or_else(|| match f.severity {
         Severity::Error => "check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into(),
         _ => "resolve OMG stdlib warning (use `#[sysml::port(redefines)]` when reusing inherited ports).".into(),
@@ -50,6 +51,15 @@ fn snake_redefines_hint(message: &str) -> Option<String> {
     }
     Some(format!(
         "`{name}` looks like a Rust field name; if it is a `redefines = \"...\"` target, use the emitted SysML name `redefines = \"{camel}\"` (inherited features are emitted in camelCase)."
+    ))
+}
+
+/// Hint for "`P::A::C` exists but is private".
+fn private_hint(message: &str) -> Option<String> {
+    let (before, _) = message.split_once("` exists but is private")?;
+    let name = sysml_ir::names::last(before.rsplit('`').next()?);
+    Some(format!(
+        "nobody outside can see `{name}`: name the value of the port that shows it, or make `{name}` an output (`out attr {name}`; in Rust `direction = \"out\"` for `private`)."
     ))
 }
 

@@ -826,7 +826,7 @@ fn requirements_are_reviewed_without_a_design() {
     let (code, text, _) = review_requirements(&robot, &[]);
     assert_eq!(code, Some(0), "warnings alone are not a failure\n{text}");
     for part in [
-        "14 requirement(s), 6 item(s) still to be designed, 8 finding(s).",
+        "14 requirement(s), 6 item(s) still to be designed, 9 finding(s).",
         "- line 14: [req_contradiction] `speed >= 1.8 [m/s]` contradicts `SYS-003` in line 11",
         "| `Drive` (TBD) | SYS-003, SYS-004 | `1.8 <= speed <= 1.5 [m/s]`: nothing |",
     ] {

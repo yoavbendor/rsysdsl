@@ -405,8 +405,8 @@ fn a_calc_that_calls_itself_deep_in_a_formula_is_found() {
 fn a_state_waits_for_a_time() {
     let state = |after: &str| {
         format!(
-            "state S on W {{ initial A; mode A; mode B; after {after} from A -> B }}
-            part W {{ attr d = 5.0 [s]; attr k = 5.0 [K]; exhibit S }}"
+            "state S on Lamp {{ initial A; mode A; mode B; after {after} from A -> B }}
+            part Lamp {{ attr d = 5.0 [s]; attr k = 5.0 [K]; exhibit S }}"
         )
     };
     accepted(&state("target.d"));

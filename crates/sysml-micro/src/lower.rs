@@ -38,12 +38,21 @@ pub(crate) struct LogicEntry {
     pub text: String,
 }
 
+/// `exposes Battery.temperature;` in the requirement `req`.
+#[derive(Debug, Clone)]
+pub(crate) struct Exposed {
+    pub pkg: String,
+    pub req: String,
+    pub path: Vec<String>,
+}
+
 /// Extra source-level metadata preserved for `rustc`-parity static checks before emission.
 /// A package is given by its path, and so is the definition that is the key of a map.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ProgramMeta {
     pub pkg_layers: BTreeMap<String, String>,
     pub logic: Vec<LogicEntry>,
+    pub exposed: Vec<Exposed>,
     pub satisfy_ids: Vec<(String, String, usize, String)>, // (pkg, part, which satisfy, expected_id)
     pub tbd_with_default: Vec<(String, String, String)>,   // (pkg, owner, attr)
     pub bad_phases: Vec<(String, String, String)>,         // (pkg, owner, raw_phase)
@@ -69,6 +78,7 @@ impl ProgramMeta {
             !is_gone(pkg, name)
         };
         self.logic.retain(|l| keep(&l.pkg, &l.id));
+        self.exposed.retain(|e| keep(&e.pkg, &e.req));
         self.satisfy_ids.retain(|(p, n, ..)| keep(p, n));
         self.tbd_with_default.retain(|(p, n, _)| keep(p, n));
         self.bad_phases.retain(|(p, n, _)| keep(p, n));
@@ -89,6 +99,9 @@ impl ProgramMeta {
         };
         let inner = |pkg: &str, name: &mut String| *name = named(&format!("{pkg}::{name}"));
         let mut out = self.clone();
+        out.exposed
+            .iter_mut()
+            .for_each(|e| inner(&e.pkg, &mut e.req));
         out.satisfy_ids
             .iter_mut()
             .for_each(|e| inner(&e.0, &mut e.1));
@@ -511,6 +524,7 @@ pub(crate) fn lower_attr(
         name,
         redefines,
         direction: a.direction,
+        is_private: a.is_private,
         type_name: Some(
             a.type_name
                 .clone()
@@ -884,6 +898,27 @@ fn satisfaction(s: &SatisfyDecl) -> SatisfyStmt {
     }
 }
 
+/// SysML has no word for `exposes`: there the text of the requirement says it.
+fn with_exposed(d: &ReqDecl) -> Option<String> {
+    if d.exposes.is_empty() {
+        return d.doc.clone();
+    }
+    let named: Vec<_> = d
+        .exposes
+        .iter()
+        .map(|p| format!("`{}`", p.join(".")))
+        .collect();
+    let said = format!("To be seen from outside: {}.", named.join(", "));
+    Some(
+        d.doc
+            .iter()
+            .chain([&said])
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 fn lower_involved(d: &ReqDecl) -> Involved {
     let decl = |name: &str, ty: &String| SubjectDecl {
         name: name.to_string(),
@@ -918,6 +953,11 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
             text: line.clone(),
         });
     }
+    meta.exposed.extend(d.exposes.iter().map(|path| Exposed {
+        pkg: pkg.into(),
+        req: d.name.clone(),
+        path: path.clone(),
+    }));
     let conditions = |list: &[String]| {
         let read = |e: &String| condition(&normalize_bool_ops(e), d.subject.as_ref());
         list.iter().map(read).collect()
@@ -933,7 +973,7 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
         name: d.name.clone(),
         specializes: d.specializes.clone(),
         subject: d.subject.as_deref().map(subject),
-        doc: d.doc.clone(),
+        doc: with_exposed(d),
         rationale: d.rationale.clone(),
         safety_goal: d.safety_goal.clone(),
         attributes: d

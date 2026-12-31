@@ -12,7 +12,7 @@ use sysml_micro::{split_net, MicroReport, MicroSession};
 /// audit of `rsysdsl check` finds: a requirement that nothing satisfies, a wrong way round `<=`.
 const LET_THROUGH: [(&str, usize); 10] = [
     ("left out", 51),
-    ("other name", 120),
+    ("other name", 119),
     ("other sign", 29),
     ("other unit", 54),
     ("row left out", 130),

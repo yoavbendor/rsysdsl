@@ -22,6 +22,7 @@ mod logic_solver;
 mod lower;
 mod lower_ir_ext;
 mod net_block;
+mod observable;
 mod parse_behavior;
 mod parse_ir_ext;
 mod parse_part;

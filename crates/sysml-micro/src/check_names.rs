@@ -2,12 +2,15 @@
 
 use std::collections::BTreeSet;
 
+use sysml_core::units::{check_unit, UnitCheck};
+
 use crate::ast::{
     ActionLine, AttrDecl, CalcDecl, ConnectDecl, InterfaceDecl, MicroScript, PartDecl, PkgItem,
-    PkgMode, PkgStmt, PortDecl, ScriptItem, StateDecl,
+    PkgMode, PkgStmt, PortDecl, ReqDecl, ScriptItem, StateDecl,
 };
 use crate::check_types::is_users;
 use crate::diag::MicroDiagnostic;
+use crate::lexer::{Tok, Token};
 use crate::lower::new_package;
 use crate::source_map::SourceMap;
 
@@ -30,6 +33,7 @@ pub(crate) fn check_names(script: &MicroScript) -> Vec<MicroDiagnostic> {
 
 fn check_package(pkg: &PkgStmt, path: &str, source: &SourceMap, out: &mut Vec<MicroDiagnostic>) {
     let mut names = BTreeSet::new();
+    let tokens = tokens_of(pkg, source);
     for (item, line) in pkg.items.iter().zip(&pkg.item_lines) {
         if let PkgItem::Remove(r) = item {
             if r.member.is_none() {
@@ -41,6 +45,9 @@ fn check_package(pkg: &PkgStmt, path: &str, source: &SourceMap, out: &mut Vec<Mi
         if !names.insert(name) {
             out.push(twice_defined(&element, name, *line));
         }
+        if let Some(used) = used_as_unit(name, tokens) {
+            out.push(hides_a_unit(&element, name, used, *line));
+        }
         if let PkgItem::SubPkg(sub) = item {
             check_package(sub, &element, source, out);
         }
@@ -51,6 +58,53 @@ fn check_package(pkg: &PkgStmt, path: &str, source: &SourceMap, out: &mut Vec<Mi
             check_members(&element, kind, &members, *line, source, out);
         }
     }
+}
+
+/// What `pkg` has between its braces.
+fn tokens_of<'s>(pkg: &PkgStmt, source: &'s SourceMap) -> &'s [Token] {
+    let tokens = &source.tokens;
+    let is_word = |t: &Token, word: &str| matches!(&t.kind, Tok::Ident(w) if w == word);
+    let starts =
+        |t: &[Token]| t[0].line == pkg.line && is_word(&t[0], "pkg") && is_word(&t[1], &pkg.name);
+    let Some(start) = tokens.windows(2).position(starts) else {
+        return &[];
+    };
+    let mut depth = 0;
+    let is_end = |t: &Token| {
+        match t.kind {
+            Tok::Sym('{') => depth += 1,
+            Tok::Sym('}') => depth -= 1,
+            _ => return false,
+        }
+        depth == 0
+    };
+    let len = tokens[start..].iter().position(is_end);
+    &tokens[start..len.map_or(tokens.len(), |len| start + len)]
+}
+
+/// The line of a number, `9.0 [V]` or `9.0 [V/s]`, whose unit has the word `name` in it. The unit
+/// of an open value is only a text in SysML.
+fn used_as_unit(name: &str, tokens: &[Token]) -> Option<usize> {
+    if !matches!(check_unit(name), UnitCheck::Ok(_)) {
+        return None;
+    }
+    let has_it = |pair: &&[Token]| match (&pair[0].kind, &pair[1].kind) {
+        (Tok::Num(_), Tok::Bracket(unit)) => {
+            let mut words = unit.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            words.any(|word| word == name)
+        }
+        _ => false,
+    };
+    tokens.windows(2).find(has_it).map(|pair| pair[1].line)
+}
+
+/// In SysML the nearest name counts: next to a `part V`, `[V]` is this part and no volt.
+fn hides_a_unit(element: &str, name: &str, used: usize, line: usize) -> MicroDiagnostic {
+    let problem = format!("`{name}` is also the unit in line {used}, which would then mean this");
+    let fix = format!("give it another name, of more than a letter: `{name}Check`");
+    let mut d = MicroDiagnostic::error("hides_a_unit", element, problem, fix);
+    d.line = Some(line);
+    d
 }
 
 fn name_of_the_tool(pkg: &PkgStmt) -> MicroDiagnostic {
@@ -83,6 +137,14 @@ fn written_twice(element: &str, what: &str) -> MicroDiagnostic {
         format!("`{what}` is written twice"),
         "remove one of them, or change what the copy should say",
     )
+}
+
+fn repeated_in_requirement(d: &ReqDecl, out: &mut Vec<String>) {
+    twice(&d.requires, |r| format!("require {r}"), out);
+    twice(&d.logic_lines, |l| format!("logic {l}"), out);
+    twice(&d.exposes, |p| format!("exposes {}", p.join(".")), out);
+    twice(&d.refines, |r| format!("refines {r}"), out);
+    twice(&d.concerns, |c| format!("concern {c}"), out);
 }
 
 /// The lines of `item` that say again what one before them says: often a copy that was not changed.
@@ -121,12 +183,7 @@ fn repeated(item: &PkgItem) -> Vec<String> {
                 &mut out,
             );
         }
-        PkgItem::Req(d) => {
-            twice(&d.requires, |r| format!("require {r}"), &mut out);
-            twice(&d.logic_lines, |l| format!("logic {l}"), &mut out);
-            twice(&d.refines, |r| format!("refines {r}"), &mut out);
-            twice(&d.concerns, |c| format!("concern {c}"), &mut out);
-        }
+        PkgItem::Req(d) => repeated_in_requirement(d, &mut out),
         PkgItem::State(d) => {
             twice(
                 &d.transitions,

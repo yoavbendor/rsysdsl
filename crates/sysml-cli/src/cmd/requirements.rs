@@ -21,7 +21,7 @@ struct Report {
 }
 
 pub(super) struct Options<'a> {
-    /// Any finding makes the review fail, not only an error.
+    /// A warning makes the review fail, not only an error. A question does not.
     pub is_strict: bool,
     pub ignored: &'a [String],
     pub format: Format,
@@ -44,7 +44,11 @@ pub(super) fn review(files: &[PathBuf], options: &Options) -> Outcome {
     review.findings.retain(|f| {
         f.diagnostic.severity == Severity::Error || !options.ignored.contains(&f.diagnostic.code)
     });
-    let fails = |s: Severity| s == Severity::Error || options.is_strict;
+    let fails = |s: Severity| match s {
+        Severity::Error => true,
+        Severity::Warning => options.is_strict,
+        Severity::Info => false,
+    };
     let ok = !review.findings.iter().any(|f| fails(f.diagnostic.severity));
     let report = Report {
         ok,
@@ -105,6 +109,11 @@ fn range(value: &ReviewedValue) -> String {
         false => format!(" [{}]", value.unit),
     };
     let nothing = if value.is_empty { ": nothing" } else { "" };
+    let hidden = if value.is_seen == Some(false) {
+        " (hidden inside)"
+    } else {
+        ""
+    };
     let (low, high) = (low.unwrap_or_default(), high.unwrap_or_default());
-    format!("`{low}{}{high}{unit}`{nothing}", value.name)
+    format!("`{low}{}{high}{unit}`{nothing}{hidden}", value.name)
 }

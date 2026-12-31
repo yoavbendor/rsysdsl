@@ -9,7 +9,8 @@ use crate::ast::{
 };
 use crate::lexer::Tok;
 use crate::parse_util::{
-    parse_attr_decl, parse_ident_list, parse_opt_tbd_tag, parse_raw_expr, parse_specializes, Cursor,
+    parse_attr_decl, parse_ident_list, parse_opt_attr, parse_opt_tbd_tag, parse_raw_expr,
+    parse_specializes, Cursor,
 };
 
 pub(crate) fn parse_port_decl(
@@ -26,14 +27,14 @@ pub(crate) fn parse_port_decl(
     if c.eat_sym('{') {
         while !c.at_sym('}') && !c.at_eof() {
             let idoc = c.take_docs();
-            if c.eat_kw("in") {
+            if let Some(attr) = parse_opt_attr(c, &idoc)? {
+                attrs.push(attr);
+            } else if c.eat_kw("in") {
                 items.push(parse_directed_item(c, Direction::In)?);
             } else if c.eat_kw("out") {
                 items.push(parse_directed_item(c, Direction::Out)?);
             } else if c.eat_kw("inout") {
                 items.push(parse_directed_item(c, Direction::InOut)?);
-            } else if c.eat_kw("attr") {
-                attrs.push(parse_attr_decl(c, None, idoc)?);
             } else {
                 return c.err(format!(
                     "unexpected token in port `{name}`: {:?}",
@@ -377,8 +378,8 @@ fn parse_asil_decomp_tag(c: &mut Cursor) -> Result<AsilDecompDecl, (usize, Strin
 fn parse_part_body(c: &mut Cursor, decl: &mut PartDecl) -> Result<(), (usize, String)> {
     while !c.at_sym('}') && !c.at_eof() {
         let doc = c.take_docs();
-        if c.eat_kw("attr") {
-            decl.attrs.push(parse_attr_decl(c, None, doc)?);
+        if let Some(attr) = parse_opt_attr(c, &doc)? {
+            decl.attrs.push(attr);
         } else if c.eat_kw("part") {
             decl.parts.push(parse_part_usage(c, doc)?);
         } else if c.eat_kw("port") {

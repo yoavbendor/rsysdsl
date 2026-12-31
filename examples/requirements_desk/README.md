@@ -25,7 +25,8 @@ pkg Robot {
 ```
 
 Nobody has to model `Battery` or `Drive` first. An item that is named and not modelled is added to the model as an
-abstract part, marked `@tbd`, with each value that a requirement limits. The tab "Model" shows that text, and saves it as
+abstract part, marked `@tbd`, with each value that a requirement limits. The tab "View" draws which requirement
+is about which item, comes from which other, and contradicts which. The tab "Model" shows that text, and saves it as
 `.msysml` or SysML v2 for the design to go on from.
 
 ## What it finds
@@ -51,10 +52,29 @@ abstract part, marked `@tbd`, with each value that a requirement limits. The tab
 | Test has no verdict | a `verify` without `pass if`, for a requirement that nothing can compute |
 | Tests another value | the test passes on `mass`, and the requirement limits `speed` |
 | Test passes too easily | the test accepts 6 kg, and the requirement 5 kg |
+| Cannot be seen | the value is `private`, and no requirement asks to show it: the review writes the one that is missing |
+| Design hides it | a requirement `exposes` the value, and the part that is modelled does not show it |
+| Test misses a value | the requirement compares two values, and the test looks at one |
+| Test cannot see it | the test looks at a `private` value |
+| Question | can these values be seen from outside, or are they hidden inside? Which unit have two values that are compared? |
 | No test | others have a `verify` case, and this one has none |
 | Nobody wants it | others name a stakeholder, and this one does not |
 
-The last two appear only when the text has test cases or stakeholders at all.
+The last two appear only when the text has test cases or stakeholders at all. A question is no fault: `--strict` passes with it.
+
+## What can be seen
+
+A limit can be tested only if somebody can measure the value. That holds before anybody knows what the item is:
+
+```msysml
+pkg P {
+  req Compared "B-1" on A { require c <= d }
+  req Access "B-2" on A { exposes c, d; require d <= 9.0 [V] }   // a test has to see both, in volt
+  verify Compare on A { verifies Compared; pass if c <= d }
+}
+```
+
+In an item, `out attr c` is an output and `private attr c` is hidden inside; a port with `c` shows it too.
 
 A requirement that holds only sometimes says when: `assume isRaining; require speed <= 1.0 [m/s]`. One with
 `assume not isRaining` may then ask for the opposite.

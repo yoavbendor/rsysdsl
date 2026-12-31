@@ -1,6 +1,14 @@
 //! What the review says of requirements that contradict, repeat or measure nothing.
 
-use sysml_micro::{review_requirements, Finding, RequirementReview};
+use sysml_micro::{Finding, RequirementReview};
+
+/// Without the question about what can be seen: that has its own tests, in `observability.rs`.
+fn review_requirements(text: &str) -> RequirementReview {
+    let mut review = sysml_micro::review_requirements(text);
+    let is_question = |f: &Finding| f.diagnostic.code == "req_seen_or_hidden";
+    review.findings.retain(|f| !is_question(f));
+    review
+}
 
 /// The review of `lines`, each in a line of its own from line 2 on. Each has a source.
 fn review(lines: &[&str]) -> RequirementReview {
@@ -497,7 +505,7 @@ fn the_examples_of_the_page() {
         include_str!("../../../examples/requirements_desk/warehouse_robot_corrected.msysml");
     let first = include_str!("../../../examples/requirements_desk/first_requirement.msysml");
     for text in [corrected, first] {
-        let review = review_requirements(text);
+        let review = sysml_micro::review_requirements(text);
         assert!(
             review.is_read && review.findings.is_empty(),
             "{:#?}",
