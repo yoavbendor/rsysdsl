@@ -93,11 +93,11 @@ fn words_of(text: &str, line: usize) -> Result<Vec<String>, String> {
         if rest.starts_with("//") {
             break;
         }
-        let word = if first == '"' {
+        let word = if matches!(first, '"' | '\'') {
             let inner = &rest[1..];
             let close = inner
-                .find('"')
-                .ok_or_else(|| format!("line {line}: a `\"` is never closed"))?;
+                .find(first)
+                .ok_or_else(|| format!("line {line}: a `{first}` is never closed"))?;
             rest = &inner[close + 1..];
             &inner[..close]
         } else {

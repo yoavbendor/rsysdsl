@@ -286,6 +286,22 @@ impl LiveSim {
         traffic.take_sent()
     }
 
+    pub(crate) fn take_wire_queues(&mut self) -> Vec<(usize, u8, u64)> {
+        self.sim
+            .traffic
+            .as_mut()
+            .map(|t| t.take_sent_queues())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn take_discards(&mut self) -> Vec<(usize, u64)> {
+        self.sim
+            .traffic
+            .as_mut()
+            .map(|t| t.take_discards())
+            .unwrap_or_default()
+    }
+
     /// Return egress queue peaks since the last read, seeding the next interval
     /// with the bytes still waiting. The order matches the simulator's ports.
     pub(crate) fn take_queue_peaks(&mut self) -> Vec<[u64; 8]> {

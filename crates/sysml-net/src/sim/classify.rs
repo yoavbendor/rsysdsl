@@ -290,6 +290,9 @@ impl NetSim {
         frame: &Frame,
         reason: Note,
     ) -> Ingress {
+        if let Some(traffic) = &mut self.traffic {
+            traffic.count_discard(port, frame.bytes);
+        }
         let at = self.nodes[self.ports[port].node].loc;
         self.log(now, EventKind::Drop, at, frame, 0, 0.0, reason);
         if let Some(upstream) = self.ports[port].peer {

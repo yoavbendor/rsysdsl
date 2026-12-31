@@ -718,6 +718,10 @@ pub struct BucketRow {
     pub timing_activity: Vec<TimingRow>,
     /// (egress port, timing domain or data, frames, Ethernet bytes), at transmit start.
     pub wire_activity: Vec<(usize, Option<u8>, u64, u64)>,
+    /// Actual data transmissions, by egress port and scheduler queue.
+    pub wire_queues: Vec<(usize, u8, u64)>,
+    /// Ingress discards, including ACL, VLAN and TCAM drops.
+    pub discards: Vec<(usize, u64)>,
     /// (ingress port, egress port, multicast, accepted frames, Ethernet bytes).
     pub forwarding: Vec<(usize, usize, bool, u64, u64)>,
     pub util: Vec<f32>,
@@ -886,11 +890,15 @@ impl LiveView {
         let forwarding = live.take_forwarding();
         let timing_activity = live.take_timing_activity();
         let wire_activity = live.take_wire_activity();
+        let wire_queues = live.take_wire_queues();
+        let discards = live.take_discards();
         let model = live.model();
         let mut row = BucketRow {
             forwarding,
             timing_activity,
             wire_activity,
+            wire_queues,
+            discards,
             ..BucketRow::default()
         };
         let span = duration_s.max(1e-12);

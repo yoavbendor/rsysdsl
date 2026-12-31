@@ -69,7 +69,28 @@ fn directive(
         "active_fraction" => release.active_fraction = line.ratio("active_fraction")?,
         "lines" => release.lines_per_frame = line.whole("lines", 1, u32::MAX)?,
         "group" => stream.group = Some(line.text("the group's name")?),
+        "group_mac" => {
+            let address = line.text("multicast destination MAC")?;
+            let mac = crate::check::parse_mac(&address)
+                .filter(|mac| mac[0] & 1 != 0 && *mac != [255; 6])
+                .ok_or_else(|| line.error("expected multicast destination MAC"))?;
+            stream.group_mac = Some(mac);
+        }
         "broadcast" => stream.broadcast = true,
+        "udp_multicast" => {
+            let address = line.text("IPv4 multicast address")?;
+            let ip: std::net::Ipv4Addr = address
+                .parse()
+                .map_err(|_| line.error("expected IPv4 multicast address"))?;
+            if !ip.is_multicast() {
+                return Err(line.error("expected IPv4 multicast address"));
+            }
+            stream.udp_multicast_v4 = Some((
+                ip.octets(),
+                line.whole("UDP destination port", 1, u16::MAX)?,
+            ));
+        }
+
         "ip" => {
             let versions = [("v4", IpVersion::Ipv4), ("v6", IpVersion::Ipv6)];
             packets.ip_version = line.choice("ip", &versions)?;
@@ -86,7 +107,7 @@ fn directive(
         }
         _ => {
             let known = "bytes, period, phase, deadline, udp_payload, active_fraction, lines, \
-                         pattern, group, broadcast, ip";
+                         pattern, group, group_mac, broadcast, udp_multicast, ip";
             return Err(line.unknown("stream directive", &word, known));
         }
     }

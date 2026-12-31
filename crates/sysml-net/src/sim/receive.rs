@@ -57,6 +57,12 @@ impl NetSim {
             (None, classify::Ingress::Continue) => {
                 self.follow_route(now, port, frame, (rx_start, wire_t), q)
             }
+            // The local timing exchange still reaches its clock when an
+            // ingress rule selects the default L2 vector. Timing frames
+            // intentionally bypass the ordinary Ethernet forwarding table.
+            (None, classify::Ingress::Vector { .. }) if is_ptp => {
+                self.follow_route(now, port, frame, (rx_start, wire_t), q)
+            }
             (None, classify::Ingress::Vector { .. }) => unreachable!("validated L2 vector"),
         }
     }

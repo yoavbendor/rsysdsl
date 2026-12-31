@@ -492,7 +492,7 @@ impl NetSim {
         self.capture_frame(now, wire_t, port, &frame, Direction::Egress);
 
         if self.traffic.is_some() {
-            self.count_transmission(node, port, &frame);
+            self.count_transmission(node, port, qi as u8, &frame);
         }
 
         // gPTP egress timestamp (at the SFD) and the follow-up messages it triggers.
@@ -584,7 +584,7 @@ impl NetSim {
     }
 
     /// One frame starts on the wire of `port`: count it, and as timing if it is gPTP.
-    fn count_transmission(&mut self, node: usize, port: usize, frame: &Frame) {
+    fn count_transmission(&mut self, node: usize, port: usize, queue: u8, frame: &Frame) {
         let domain = match frame.payload {
             Payload::Ptp { to, msg, .. } => Some(self.ptp_wire_domain(to.dom(), msg)),
             _ => None,
@@ -592,7 +592,7 @@ impl NetSim {
         let Some(traffic) = &mut self.traffic else {
             return;
         };
-        traffic.count_sent(port, domain, frame.bytes);
+        traffic.count_sent(port, domain, queue, frame.bytes);
         if let Some(domain) = domain {
             let ingress = frame.ingress_port.filter(|&i| self.ports[i].node == node);
             traffic.count_timing(ingress, Some(port), domain, frame.bytes);
