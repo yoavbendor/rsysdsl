@@ -195,3 +195,36 @@ fn the_offsets_of_a_row_are_those_at_a_fifth_of_a_bucket_each() {
         }
     }
 }
+
+#[test]
+fn preview_history_does_not_discard_in_flight_frames() {
+    let model = text::parse(
+        "net Slow {
+            duration 63 s
+            warmup 0 s
+            station tx [eth: 1 Gbps]
+            station rx [eth: 1 Gbps]
+            link cable tx.eth <-> rx.eth delay 61 s
+            stream payload tx.eth -> rx.eth { bytes 1000; period 120 s; phase 1 s }
+            req Delivery: stream_deadline payload max_loss 0
+        }",
+    )
+    .unwrap();
+    let mut reference = LiveSim::new(model.clone()).unwrap();
+    let mut preview = LiveSim::new(model).unwrap();
+    preview.run_until(61.5).unwrap();
+    preview.trim_preview_samples();
+    let plain = reference.finish().unwrap();
+    let trimmed = preview.finish().unwrap();
+    assert_eq!(plain.streams[0].frames_delivered, 1, "{plain:#?}");
+    assert_eq!(
+        trimmed.streams[0].frames_delivered,
+        plain.streams[0].frames_delivered
+    );
+    let stream = &trimmed.streams[0];
+    assert_eq!(
+        stream.frames_released,
+        stream.frames_delivered + stream.frames_lost + stream.in_flight_at_end
+    );
+    assert_eq!(trimmed.status, plain.status);
+}

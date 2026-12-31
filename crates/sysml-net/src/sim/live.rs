@@ -371,7 +371,8 @@ impl LiveSim {
 
     /// Limit the observer data retained by a long-running visual preview.
     /// The cumulative delivery and clock counters are kept. Reported latency
-    /// percentiles use the most recent retained deliveries.
+    /// percentiles use the most recent retained deliveries. Pending frames stay tracked
+    /// until the simulator accounts for their delivery or loss.
     pub fn trim_preview_samples(&mut self) {
         for stream in &mut self.sim.streams {
             let discard = stream.latencies_ns.len().saturating_sub(4096);
@@ -382,8 +383,6 @@ impl LiveSim {
             if e2e_discard != 0 {
                 stream.e2e_latencies_ns.drain(..e2e_discard);
             }
-            let cutoff = self.sim.time.now_ns.saturating_sub(60_000_000_000);
-            stream.frames.retain(|_, frame| frame.release_t >= cutoff);
         }
     }
 
