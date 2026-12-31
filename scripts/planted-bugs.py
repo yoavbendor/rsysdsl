@@ -95,6 +95,7 @@ CORE = {
     # What a `.msysml` model computes.
     "crates/sysml-micro/src/wasm_encode.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_run.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_math.rs": CALCULATED,
 }
 
 
