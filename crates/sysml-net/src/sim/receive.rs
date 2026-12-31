@@ -33,7 +33,9 @@ impl NetSim {
         // The same for the messages about multicast groups.
         let link_local = frame.payload.is_link_local();
         let (l2, hit) = if link_local {
-            (None, self.classifier_hit(port, &frame, None))
+            let hit = self.classifier_hit(port, &frame, None);
+            self.edit_by_rule(node, &mut frame, hit);
+            (None, hit)
         } else {
             match self.admit(port, &mut frame) {
                 Ok(admitted) => admitted,
@@ -109,6 +111,7 @@ impl NetSim {
             }
         }
         let hit = self.classifier_hit(port, frame, envelope_key.as_deref());
+        self.edit_by_rule(node, frame, hit);
         let Ok(original) = self.rewrite_ingress_vlan(node, frame, hit) else {
             return Err(Note::TcamForwardingDrop);
         };

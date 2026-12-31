@@ -111,6 +111,7 @@ fn classify_normalize_untagged_ingress_vlan_qinq_and_mirror_envelope() {
                     tag: VlanEdit::KeepWire,
                 }),
             },
+            ..sysml_net::net::TcamRule::default()
         }],
         ..Bridge::with_ports(3)
     };
@@ -143,6 +144,7 @@ fn classify_normalize_untagged_ingress_vlan_qinq_and_mirror_envelope() {
                 queue: None,
                 mirror: None,
             },
+            ..sysml_net::net::TcamRule::default()
         }],
         ..Bridge::with_ports(2)
     };
@@ -333,6 +335,7 @@ fn classify_and_l2_validation_rejects_invalid_configs() {
                     value: vec![1],
                     mask: vec![1],
                     action: TcamAction::Count,
+                    ..sysml_net::net::TcamRule::default()
                 }],
                 ..Bridge::with_ports(2)
             },
@@ -362,6 +365,7 @@ fn classify_and_l2_validation_rejects_invalid_configs() {
                         queue: None,
                         mirror: None,
                     },
+                    ..sysml_net::net::TcamRule::default()
                 }],
                 ..Bridge::with_ports(2)
             },
@@ -381,6 +385,7 @@ fn classify_and_l2_validation_rejects_invalid_configs() {
                     value: vec![1],
                     mask: vec![1],
                     action: TcamAction::Drop,
+                    ..sysml_net::net::TcamRule::default()
                 }],
                 ..Bridge::with_ports(2)
             },
@@ -399,6 +404,7 @@ fn classify_and_l2_validation_rejects_invalid_configs() {
                     value: vec![1],
                     mask: vec![1],
                     action: TcamAction::Count,
+                    ..sysml_net::net::TcamRule::default()
                 }],
                 ..Bridge::with_ports(2)
             },
@@ -688,6 +694,7 @@ fn import_validation_errors_and_full_surface_codegen() {
                 value: vec![0x08, 0x00],
                 mask: vec![0xff, 0xff],
                 action: TcamAction::SetQueue(4),
+                ..sysml_net::net::TcamRule::default()
             },
             TcamRule {
                 name: "fv".into(),
@@ -714,6 +721,7 @@ fn import_validation_errors_and_full_surface_codegen() {
                         tag: VlanEdit::Remove,
                     }),
                 },
+                ..sysml_net::net::TcamRule::default()
             },
         ],
         ..Bridge::with_ports(2)

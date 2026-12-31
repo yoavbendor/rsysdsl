@@ -163,6 +163,7 @@ fn bridge(ports: Vec<EthPort>) -> Bridge {
             value: vec![1],
             mask: vec![255],
             action: TcamAction::Drop,
+            ..sysml_net::net::TcamRule::default()
         }],
         tcam_only: true,
         l2: Some(l2),

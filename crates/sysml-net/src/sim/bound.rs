@@ -41,6 +41,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::check::{Finding, Severity};
+use crate::spec::PacketEdit;
 
 /// The bounds of one egress queue.
 #[derive(Debug, Clone, Serialize)]
@@ -293,9 +294,19 @@ fn cell_max(c: &[f64], alpha: &[Alpha], rate: f64, lo: f64, hi: f64, kinks: &mut
 /// Whether frames may leave this bridge by another port or queue than their route and PCP say.
 fn chooses_egress_or_queue(b: &Bridge) -> bool {
     b.l2.is_some()
-        || b.tcam
-            .iter()
-            .any(|r| !matches!(r.action, TcamAction::Drop | TcamAction::Count))
+        || b.tcam.iter().any(|r| {
+            let as_it_was = |e: &PacketEdit| {
+                !matches!(
+                    e,
+                    PacketEdit::Vlan(_)
+                        | PacketEdit::Pcp(_)
+                        | PacketEdit::Untag
+                        | PacketEdit::Bytes { .. }
+                )
+            };
+            !matches!(r.action, TcamAction::Drop | TcamAction::Count)
+                || !r.edits.iter().all(as_it_was)
+        })
 }
 
 impl NetSim {

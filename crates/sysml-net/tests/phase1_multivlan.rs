@@ -751,6 +751,7 @@ fn tcam_forward_vlan_inserts_tag_on_untagged_frame() {
                 queue: Some(4),
                 vlan: Some(250),
             },
+            ..sysml_net::net::TcamRule::default()
         });
         net.add_node("sw", sw);
 

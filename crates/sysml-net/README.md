@@ -547,8 +547,13 @@ so the next run shows the diff against it.
 holds an eager header window as deep as the deepest bridge `parserDepth` (default 128 B), and
 its payload is built only when read. Captures write these bytes.
 
-Bridge TCAM rules (`Bridge.tcam`: offset, value, mask, action) match them at ingress. The first
-matching rule acts:
+Bridge TCAM rules (`Bridge.tcam`: offset, value, mask, action) match them. A rule has a `stage`:
+
+- `Ingress` (if nothing is said): the frame as it came in, before the VLAN and address tables;
+- `Egress`: the frame as it is about to leave, once for each port it leaves by, before that port's
+  queue. These rules also see the messages that the switch sends itself, gPTP among them.
+
+Of each stage the first matching rule acts:
 
 - `Drop` loses the frame, logged as `tcam deny`;
 - `SetPcp` rewrites the VLAN tag and the egress queue;
@@ -558,8 +563,24 @@ matching rule acts:
   with the L2 tables' choice, and can add a mirror copy (needs `Bridge.l2`);
 - `Count` only counts.
 
-A rule can be limited to some ingress ports, and `Bridge.tcam_only` drops every frame no rule
-forwards.
+An egress rule cannot choose ports (`Forward`, `ForwardVector`): its frame has one.
+
+A rule can also change the frame before its action (`TcamRule.edits`, in order): VLAN ID, priority,
+no tag, MAC and IP addresses, DSCP, UDP or TCP ports, or any bits by their place. The IPv4, UDP and
+TCP checksums are corrected. A VLAN or address that an ingress rule sets decides about admission and
+the way through the L2 tables; without `Bridge.l2` a frame keeps the way of its stream. What an
+egress rule sets is what the next device sees. A frame without the field stays as it is.
+
+```msysml
+switch sw [a b c: 1 Gbps vlan 100 vlan 200] {
+  rule remark [a] vlan 100 -> set vlan 200 set dscp 46       // comes in by a
+  rule clock egress [b] gptp -> requeue 7                    // leaves by b, before all data
+  rule plain [a] egress [c] vlan 200 -> set untagged         // came in by a, leaves by c
+}
+```
+
+A rule can be limited to some ingress ports and, at egress, to some egress ports
+(`tests/tcam_egress.rs`). `Bridge.tcam_only` drops every frame no ingress rule forwards.
 
 **L2 tables.** With `Bridge.l2` (`L2Forwarding`), the bridge forwards by VLAN membership and MAC
 tables instead of the stream's route: untagged frames enter through a port's PVID, unicast goes to
@@ -570,15 +591,16 @@ loop and address checks read these tables, not the ports' `vlans`.
 **Static gPTP tree.** `GptpDomain.sync_links` names the links that carry synchronization and their
 master ends. Empty: the tree is found from the topology (`tests/ptp_tree.rs`).
 
-These settings exist in Rust network models only; SysML import does not read them yet. The queue
-bounds follow each stream's route and PCP, so they are withheld, with a note, when a bridge has
-`l2` or a rule that changes the port or queue. Use the simulated queue peaks there.
+The queue bounds follow each stream's route and PCP, so they are withheld, with a note, when a
+bridge has `l2` or a rule that changes the port, the queue or the tag. Use the simulated queue peaks
+there.
 
 A stream's `dscp` is written into the IPv4 TOS and IPv6 traffic class byte, so a rule can
 match it (offset 19 in a tagged IPv4 frame, mask `0xfc`). Hits are recorded under
 `<bridge>.tcam[<rule>].hits`. A rule that reaches past `parserDepth`
-gets a warning and never matches (`tests/tcam.rs`). gPTP frames carry no packet yet, so the
-rules do not see them.
+gets a warning and never matches (`tests/tcam.rs`). Rules see gPTP frames too (EtherType `0x88f7`).
+At ingress they can count and drop them. The clocks go by the message that was sent, not by bytes
+that a rule changed in it. Untagged gPTP has no priority to rewrite: give it another queue.
 
 ## Several clocks
 
@@ -692,8 +714,8 @@ clocks suffer when the CPU is held longer than a Sync interval, or loses message
 every domain through that switch, together.
 
 - The default times are assumptions, not from a data sheet. Measure yours.
-- TCAM rules, and so `enable_rules`, `disable_rules` and `inactive_rules`, are set in Rust or JSON;
-  SysML has no TCAM.
+- The CPU takes the messages in the order they came: a queue that an ingress rule gives to gPTP does
+  not change that.
 - Not simulated: data or broadcast frames sent to the CPU (but see the next section), the traffic that brings the firmware, and
   a packet capture of the internal port.
 

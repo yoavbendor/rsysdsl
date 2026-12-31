@@ -275,6 +275,7 @@ fn shared_slots_are_recycled_and_mirror_envelope_is_zero_copy() {
                 queue: None,
                 mirror: None,
             },
+            ..TcamRule::default()
         }],
         ..Bridge::with_ports(4)
     };

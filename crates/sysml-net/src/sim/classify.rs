@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::rules::{is_queue, is_vlan_id, is_vlan_tag};
-use crate::spec::{PortVectorMode, TcamAction, TcamEgress, VlanEdit};
+use crate::spec::{
+    PacketEdit, PortVectorMode, TcamAction, TcamEgress, TcamRule, TcamStage, VlanEdit,
+};
 
 pub(super) enum Ingress {
     Continue,
@@ -32,13 +34,64 @@ pub(super) fn validate_queue_maps(node: &NodeSpec) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a rule's ports, stage and edits go together.
+fn validate_stage(node: &NodeSpec, rule: &TcamRule, depth: u32) -> Result<(), String> {
+    let mut ports = rule.ingress_ports.iter().chain(&rule.egress_ports);
+    let checked = match ports.all(|name| node.ports.iter().any(|p| p.name == *name)) {
+        true => stage_allows(rule).and_then(|()| edits_fit(rule, depth)),
+        false => Err("invalid port, queue or VLAN"),
+    };
+    checked.map_err(|why| format!("{}.tcam[{}]: {why}", node.name, rule.name))
+}
+
+fn stage_allows(rule: &TcamRule) -> Result<(), &'static str> {
+    use TcamAction::{Drop, Forward, ForwardVector};
+    let egress = rule.stage == TcamStage::Egress;
+    if !egress && !rule.egress_ports.is_empty() {
+        return Err("only a rule of the stage `egress` has egress ports");
+    }
+    if egress && matches!(rule.action, Forward { .. } | ForwardVector { .. }) {
+        return Err("an egress rule cannot choose a port: the frame already has one");
+    }
+    if egress && (rule.match_envelope || rule.ingress_vlan.is_some()) {
+        return Err("`matchEnvelope` and `ingressVlan` are for ingress rules");
+    }
+    if matches!(rule.action, Drop) && !rule.edits.is_empty() {
+        return Err("a rule that drops the frame cannot change it");
+    }
+    let changes_vlan = |e: &PacketEdit| matches!(e, PacketEdit::Vlan(_) | PacketEdit::Untag);
+    if rule.ingress_vlan.is_some() && rule.edits.iter().any(changes_vlan) {
+        return Err("both `ingressVlan` and an edit change the VLAN");
+    }
+    Ok(())
+}
+
+fn edits_fit(rule: &TcamRule, depth: u32) -> Result<(), &'static str> {
+    rule.edits.iter().try_for_each(|e| match e {
+        PacketEdit::Vlan(vid) if !is_vlan_id(*vid) => Err("an edit's VLAN is not 1 to 4094"),
+        PacketEdit::Pcp(pcp) if !is_queue(*pcp) => Err("an edit's priority is not 0 to 7"),
+        PacketEdit::Dscp(dscp) if *dscp > 63 => Err("an edit's DSCP is not 0 to 63"),
+        PacketEdit::Bytes {
+            offset,
+            value,
+            mask,
+        } if value.is_empty()
+            || value.len() != mask.len()
+            || *offset as usize + value.len() > depth as usize =>
+        {
+            Err("an edit's value and mask must be of one length and within `parserDepth`")
+        }
+        _ => Ok(()),
+    })
+}
+
 pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
     let Some(bridge) = &node.bridge else {
         return Ok(());
     };
     let has_port = |name: &str| node.ports.iter().any(|p| p.name == name);
     for rule in &bridge.tcam {
-        let invalid_ingress = rule.ingress_ports.iter().any(|p| !has_port(p));
+        validate_stage(node, rule, bridge.parser_depth_b)?;
         let valid_output = |output: &TcamEgress| {
             has_port(&output.port)
                 && output.queue.is_none_or(is_queue)
@@ -85,8 +138,7 @@ pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
                     .as_ref()
                     .is_some_and(|l2| l2.vlans.contains_key(&vid))
         });
-        if invalid_ingress
-            || invalid_action
+        if invalid_action
             || invalid_ingress_vlan
             || (rule.match_envelope && rule.normalize_untagged)
         {
@@ -100,23 +152,42 @@ pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
 }
 
 impl NetSim {
+    /// The ingress rule that a frame at `port` hits.
     pub(super) fn classifier_hit(
         &self,
         port: usize,
         frame: &Frame,
         envelope_key: Option<&[u8]>,
     ) -> Option<usize> {
-        let node = self.ports[port].node;
+        self.rule_hit((Some(port), None), frame, envelope_key)
+    }
+
+    /// The rule that a frame hits: an egress rule if it has a port to leave by.
+    fn rule_hit(
+        &self,
+        (ingress, egress): (Option<usize>, Option<usize>),
+        frame: &Frame,
+        envelope_key: Option<&[u8]>,
+    ) -> Option<usize> {
+        let node = self.ports[egress.or(ingress)?].node;
         let b = self.nodes[node].bridge.as_ref()?;
         let pkt = frame.pkt.as_ref()?;
-        let ingress = &self.ports[port].name;
+        let stage = match egress {
+            Some(_) => TcamStage::Egress,
+            None => TcamStage::Ingress,
+        };
+        let is_for = |ports: &[String], port: Option<usize>| {
+            ports.is_empty() || port.is_some_and(|p| ports.contains(&self.ports[p].name))
+        };
         let depth = b.parser_depth_b as usize;
         let mcu = self.nodes[node].mcu.as_deref();
         b.tcam.iter().enumerate().position(|(i, r)| {
             let begin = r.offset as usize;
             let end = begin + r.value.len();
             mcu.is_none_or(|m| m.rule_active(i))
-                && (r.ingress_ports.is_empty() || r.ingress_ports.contains(ingress))
+                && r.stage == stage
+                && is_for(&r.ingress_ports, ingress)
+                && is_for(&r.egress_ports, egress)
                 && end <= depth
                 && r.match_envelope == envelope_key.is_some()
                 && match envelope_key {
@@ -146,6 +217,65 @@ impl NetSim {
                     None => pkt.matches(begin, &r.value, &r.mask),
                 }
         })
+    }
+
+    /// Make the changes of the rule that the frame hit.
+    pub(super) fn edit_by_rule(&self, node: usize, frame: &mut Frame, hit: Option<usize>) {
+        let Some(rule) = hit.and_then(|i| self.nodes[node].bridge.as_ref()?.tcam.get(i)) else {
+            return;
+        };
+        let Some(packet) = frame.pkt.as_mut().filter(|_| !rule.edits.is_empty()) else {
+            return;
+        };
+        let packet = Arc::make_mut(packet);
+        for edit in &rule.edits {
+            let priority = |p: &Packet| p.vlan().map(|(pcp, _)| pcp);
+            let before = priority(packet).unwrap_or(frame.pcp);
+            packet.edit(edit, frame.pcp.min(7));
+            let written = matches!(edit, PacketEdit::Pcp(_));
+            // The priority that an edit writes decides the queue again.
+            if let Some(pcp) = priority(packet).filter(|&pcp| written || pcp != before) {
+                frame.pcp = pcp;
+                frame.queue_override = None;
+            }
+        }
+        frame.bytes = (packet.wire_len() + 4) as u32;
+    }
+
+    /// The egress rules on a frame that is about to join a queue of a bridge's `port`. `false`: one
+    /// of them drops it.
+    pub(super) fn passes_egress_rules(&mut self, now: u64, port: usize, frame: &mut Frame) -> bool {
+        let node = self.ports[port].node;
+        let ingress = frame.ingress_port;
+        let ingress = ingress.filter(|&p| self.ports[p].node == node);
+        let Some(hit) = self.rule_hit((ingress, Some(port)), frame, None) else {
+            return true;
+        };
+        self.count_hit(now, node, hit);
+        self.edit_by_rule(node, frame, Some(hit));
+        let action = &self.nodes[node]
+            .bridge
+            .as_ref()
+            .expect("a bridge's rule")
+            .tcam[hit]
+            .action;
+        match *action {
+            TcamAction::Drop => return false,
+            TcamAction::SetQueue(queue) => frame.queue_override = Some(queue),
+            TcamAction::SetPcp(pcp) => set_pcp(frame, pcp),
+            _ => {}
+        }
+        true
+    }
+
+    fn count_hit(&mut self, now: u64, node: usize, hit: usize) {
+        let n = &self.nodes[node];
+        self.obs.add(now, n.tcam_ids[hit], 1.0);
+        let rule = &n.bridge.as_ref().expect("a bridge's rule").tcam[hit];
+        let shared = rule.counter.filter(|_| rule.action != TcamAction::Drop);
+        if let Some(id) = shared.and_then(|counter| n.tcam_counters.get(&counter)) {
+            self.obs.add(now, *id, 1.0);
+        }
     }
 
     pub(super) fn rewrite_ingress_vlan(
@@ -198,30 +328,17 @@ impl NetSim {
         hit: Option<usize>,
     ) -> Ingress {
         let node = self.ports[port].node;
+        if let Some(i) = hit {
+            self.count_hit(now, node, i);
+        }
         let (Some(b), Some(_)) = (self.nodes[node].bridge.as_ref(), frame.pkt.as_ref()) else {
             return Ingress::Continue;
         };
         if let Some(i) = hit {
-            self.obs.add(now, self.nodes[node].tcam_ids[i], 1.0);
-            let rule = &b.tcam[i];
-            if !matches!(rule.action, TcamAction::Drop) {
-                if let Some(id) = rule
-                    .counter
-                    .and_then(|counter| self.nodes[node].tcam_counters.get(&counter))
-                {
-                    self.obs.add(now, *id, 1.0);
-                }
-            }
-            match &rule.action {
+            match &b.tcam[i].action {
                 TcamAction::Count => {}
                 TcamAction::SetQueue(queue) => frame.queue_override = Some(*queue),
-                TcamAction::SetPcp(pcp) => {
-                    let pcp = (*pcp).min(7);
-                    if Arc::make_mut(frame.pkt.as_mut().unwrap()).set_pcp(pcp) {
-                        frame.pcp = pcp;
-                        frame.queue_override = None;
-                    }
-                }
+                TcamAction::SetPcp(pcp) => set_pcp(frame, *pcp),
                 TcamAction::Drop => return self.switch_discard(now, port, frame, Note::TcamDrop),
                 TcamAction::ForwardVector {
                     mode,
@@ -304,6 +421,16 @@ impl NetSim {
             self.mark_lost(now, frame, upstream);
         }
         Ingress::Drop
+    }
+}
+
+/// The priority in the frame's tag, and so its queue. A frame without a tag stays as it is.
+fn set_pcp(frame: &mut Frame, pcp: u8) {
+    let pcp = pcp.min(7);
+    let tagged = frame.pkt.as_mut().map(Arc::make_mut);
+    if tagged.is_some_and(|packet| packet.set_pcp(pcp)) {
+        frame.pcp = pcp;
+        frame.queue_override = None;
     }
 }
 
