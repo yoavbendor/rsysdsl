@@ -342,7 +342,7 @@ const EXPLICIT: &str = r#"net Explicit {
     management 4000
     port a rate 100 Mbps frame_limits '{"rx_untagged": 1518, "rx_tagged": 1522, "tx": 1522}'
     l2_tables '{"vlans": {"100": {"fid": 10, "ports": ["a", "b"]}}, "pvids": {}, "static_entries": [], "flood_unknown_multicast": ["b"]}'
-    tcam_entry '{"name": "timing", "ingress_ports": ["a"], "offset": 0, "value": [0], "mask": [0], "action": {"forwardVector": {"mode": "add", "outputs": []}}}'
+    tcam_entry '{"name": "timing", "offset": 0, "value": [0], "mask": [0], "action": {"forwardVector": {"mode": "add", "outputs": []}}}'
   }
   link cable1 cam.eth <-> sw.a delay 20 ns
   link cable2 sw.b <-> host.eth delay 20 ns
@@ -381,7 +381,8 @@ fn forwarding_and_timing_can_be_given_in_full() {
     assert_eq!(through_sysml(&net), net.to_spec().unwrap());
 }
 
-/// Also the messages of the clocks that the rule takes: they reach the clock of the switch.
+/// Also the messages of the clocks, which the rule takes from both ports: they reach the clock of the
+/// switch, which is in step only with them.
 #[test]
 fn a_network_given_in_full_runs() {
     let verdicts = |text: &str| -> Vec<_> {
