@@ -191,6 +191,23 @@ pub(crate) struct MsysmlOptions<'a> {
     pub no_stdlib: bool,
 }
 
+/// Whether the argument stands for text that comes on standard input, not for a file.
+pub(crate) fn is_stdin(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
+/// The name of a model text in the findings, and the text.
+fn read_model(path: &Path) -> Result<(&Path, String), String> {
+    let (name, text) = if is_stdin(path) {
+        let name = Path::new("<stdin>");
+        (name, std::io::read_to_string(std::io::stdin()))
+    } else {
+        (path, std::fs::read_to_string(path))
+    };
+    let text = text.map_err(|e| format!("failed to read '{}': {e}", name.display()))?;
+    Ok((name, text))
+}
+
 /// Check a `.msysml` file, with patches on it and packages that must not change, without `rustc`.
 pub(crate) fn run_check_msysml(
     file: &Path,
@@ -203,8 +220,7 @@ pub(crate) fn run_check_msysml(
     let mut ok = true;
     let files = std::iter::once(file).chain(options.patches.iter().map(PathBuf::as_path));
     for (i, path) in files.enumerate() {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+        let (path, text) = read_model(path)?;
         let is_last = i == options.patches.len();
         let audit = !options.no_stdlib && is_last;
         let micro = crate::source::apply_msysml(&mut session, &text, audit);
@@ -237,7 +253,11 @@ pub(crate) fn run_check_msysml(
     let model = session.model();
     Ok(CheckReport {
         ok,
-        crate_dir: file.display().to_string(),
+        crate_dir: if is_stdin(file) {
+            "<stdin>".into()
+        } else {
+            file.display().to_string()
+        },
         stage_reached: stage.into(),
         emitted_sysml: None,
         readiness: ok.then(|| sysml_analyze::readiness_of(&model)),
