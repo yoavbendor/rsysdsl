@@ -174,7 +174,10 @@ const KINDS = {
   req_not_testable: ["Not testable", "test"], req_measures_nothing: ["Not testable", "test"], req_value_not_modelled: ["Value not in the model", "test"],
   req_about_nothing: ["Not traceable", "trace"], req_without_id: ["Not traceable", "trace"], req_without_source: ["No source", "trace"],
   req_items_alike: ["Two spellings?", "trace"], req_value_of_nothing: ["Not traceable", "trace"], req_named_as_item: ["Same name twice", "trace"],
-  logic_tradeoff: ["Trade-off", "other"], parse_error: ["Cannot be read", "other"],
+  req_looser_than_parent: ["Looser than its parent", "clash"], req_parts_exceed_whole: ["Parts exceed the whole", "clash"],
+  req_no_stakeholder: ["Nobody wants it", "trace"], req_no_test: ["No test", "test"], test_without_verdict: ["Test has no verdict", "test"],
+  test_measures_other: ["Tests another value", "test"], test_passes_too_easily: ["Test passes too easily", "test"], refines_loop: ["Comes from itself", "trace"],
+  satisfied_and_not: ["Satisfied and not", "clash"], logic_tradeoff: ["Trade-off", "other"], parse_error: ["Cannot be read", "other"],
 };
 const COUNTERS = [["clash", "contradictions", "bad"], ["copy", "copies", "warn"], ["test", "not testable", "warn"], ["trace", "not traceable", "warn"], ["other", "other findings", "warn"]];
 
@@ -373,7 +376,9 @@ function drawTable() {
     seen.requirements.map((r) => {
       const n = found(r), items = r.items.length ? r.items.map((i) => `<code>${esc(i)}</code>`).join(" ") : `<span class="no">nothing</span>`;
       const test = r.is_testable ? `<span class="yes">yes</span>${r.is_compared ? "" : `<br><span class="quiet">limit not compared</span>`}` : `<span class="no">no</span>`;
-      return `<tr data-line="${r.line}"><td><code>${esc(r.label)}</code></td><td>${esc(r.text || r.name)}</td><td>${items}</td><td>${test}</td><td>${n ? `<span class="no">${n}</span>` : `<span class="yes">0</span>`}</td></tr>`;
+      const links = [["comes from", r.comes_from], ["wanted by", r.stakeholders]].filter(([, names]) => names)
+        .map(([word, names]) => `<br><span class="quiet">${word} ${esc(names.join(", "))}</span>`).join("");
+      return `<tr data-line="${r.line}"><td><code>${esc(r.label)}</code></td><td>${esc(r.text || r.name)}${links}</td><td>${items}</td><td>${test}</td><td>${n ? `<span class="no">${n}</span>` : `<span class="yes">0</span>`}</td></tr>`;
     }).join("") + "</tbody></table>";
 }
 

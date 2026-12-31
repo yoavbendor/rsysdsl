@@ -45,9 +45,21 @@ abstract part, marked `@tbd`, with each value that a requirement limits. The tab
 | Not traceable | a requirement about no item, or without an ID |
 | No source | nothing says where the requirement comes from |
 | Two spellings? | `Battery` and `Batery` |
+| Looser than its parent | the battery `refines` a requirement of 60 kg, and may weigh 70 kg |
+| Parts exceed the whole | the parts that `refine` one limit of 60 kg may weigh 35 kg and 30 kg |
+| Comes from itself | A refines B, and B refines A |
+| Test has no verdict | a `verify` without `pass if`, for a requirement that nothing can compute |
+| Tests another value | the test passes on `mass`, and the requirement limits `speed` |
+| Test passes too easily | the test accepts 6 kg, and the requirement 5 kg |
+| No test | others have a `verify` case, and this one has none |
+| Nobody wants it | others name a stakeholder, and this one does not |
+
+The last two appear only when the text has test cases or stakeholders at all.
 
 A requirement that holds only sometimes says when: `assume isRaining; require speed <= 1.0 [m/s]`. One with
 `assume not isRaining` may then ask for the opposite.
+
+How to write levels, tests and people is in [the guide](../../docs/MSYSML.md#requirements-before-there-is-a-design).
 
 What `rsysdsl check` finds in every model is shown too: units that do not fit, an ID that is used twice, logic that
 contradicts itself.
