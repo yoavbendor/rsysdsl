@@ -38,3 +38,5 @@ crates/sysml-micro/src/wasm_math.rs: replace / with % in emit_ln_bounds_and_scal
 crates/sysml-micro/src/wasm_math.rs: replace / with * in emit_ln_bounds_and_scale  # speed only: a number is scaled by powers of two, exactly, and then back
 crates/sysml-micro/src/wasm_math.rs: replace < with <= in body_whole_power  # differs only for power 0, which is not written out
 crates/sysml-micro/src/wasm_math.rs: replace > with >= in body_whole_power  # one more square that nothing reads
+crates/sysml-micro/src/wasm_objects.rs: delete match arm (Some(n), _) in start  # a number is a formula too, with the same value
+crates/sysml-micro/src/wasm_objects.rs: delete match arm (_, Ok(Expr::Bool(b))) in start  # `true` is a formula too, with the same value

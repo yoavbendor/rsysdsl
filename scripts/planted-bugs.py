@@ -96,6 +96,8 @@ CORE = {
     "crates/sysml-micro/src/wasm_encode.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_run.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_math.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_expr.rs": CALCULATED,
+    "crates/sysml-micro/src/wasm_objects.rs": CALCULATED,
 }
 
 
