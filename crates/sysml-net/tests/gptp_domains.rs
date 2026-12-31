@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use sysml_net::capture::{CaptureRecord, CaptureSink};
+use sysml_net::capture::{CaptureRecord, CaptureSink, CaptureTimes};
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions};
 use sysml_net::net::codegen::rust_source;
 use sysml_net::net::*;
@@ -698,5 +698,43 @@ fn the_page_has_a_row_for_every_clock_and_domain() {
                 "{node} in {domain}: {seen}, {max}"
             );
         }
+    }
+}
+
+/// The domain numbers of the port times beside the records of `port`.
+fn domains_of_port_times(net: &Network, port: &str) -> Vec<u8> {
+    struct Domains(Rc<RefCell<Vec<u8>>>);
+    impl CaptureSink for Domains {
+        fn record(&mut self, _: &CaptureRecord) -> std::io::Result<()> {
+            unreachable!("the run gives the times")
+        }
+        fn record_with_times(&mut self, _: &CaptureRecord, t: CaptureTimes) -> std::io::Result<()> {
+            self.0.borrow_mut().push(t.port_tai.unwrap().0);
+            Ok(())
+        }
+    }
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let request = CaptureRequest {
+        ports: vec![format!("*.{port}")],
+        sink: Box::new(Domains(seen.clone())),
+    };
+    simulate_with_capture(net.to_spec().unwrap(), None, Some(request)).unwrap();
+    let mut seen = seen.take();
+    seen.dedup();
+    seen
+}
+
+/// Of the clock that is tied to the port, and where one clock has two domains, of the one that the
+/// applications of the node use.
+#[test]
+fn a_captured_packet_has_the_time_of_the_domain_of_its_port() {
+    let net = two_networks();
+    assert_eq!(domains_of_port_times(&net, "logger.eth"), [0]);
+    assert_eq!(domains_of_port_times(&net, "logger.eth1"), [1]);
+    for (domain, number) in [("utc", 0), ("mono", 1)] {
+        let mut net = one_network();
+        let cam = net.part_mut::<Unit>("cam").unwrap();
+        cam.station.time_domain = Some(domain.into());
+        assert_eq!(domains_of_port_times(&net, "cam.eth"), [number]);
     }
 }
