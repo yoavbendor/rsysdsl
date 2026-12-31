@@ -806,3 +806,54 @@ fn a_network_alone_is_a_model_too() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+/// `review --requirements` with `options`: the exit code, stdout and stderr.
+fn review_requirements(file: &std::path::Path, options: &[&str]) -> (Option<i32>, String, String) {
+    let mut command = Command::new(bin_path());
+    command.args(["review", "--requirements"]).arg(file);
+    let out = command.args(options).output().unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+#[test]
+fn requirements_are_reviewed_without_a_design() {
+    let page = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/requirements_desk");
+    let (robot, corrected) = (
+        page.join("warehouse_robot.msysml"),
+        page.join("warehouse_robot_corrected.msysml"),
+    );
+    let (code, text, _) = review_requirements(&robot, &[]);
+    assert_eq!(code, Some(0), "warnings alone are not a failure\n{text}");
+    for part in [
+        "14 requirement(s), 6 item(s) still to be designed, 8 finding(s).",
+        "- line 14: [req_contradiction] `speed >= 1.8 [m/s]` contradicts `SYS-003` in line 11",
+        "| `Drive` (TBD) | SYS-003, SYS-004 | `1.8 <= speed <= 1.5 [m/s]`: nothing |",
+    ] {
+        assert!(text.contains(part), "`{part}` is not in\n{text}");
+    }
+    assert_eq!(review_requirements(&robot, &["--strict"]).0, Some(1));
+    let (code, json, _) = review_requirements(&corrected, &["--strict", "--format", "json"]);
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!((code, &report["ok"]), (Some(0), &true.into()), "{json}");
+    assert!(report["model"]
+        .as_str()
+        .unwrap()
+        .contains("abstract part Battery"));
+}
+
+#[test]
+fn a_review_of_requirements_can_leave_out_a_warning_but_no_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("reqs.msysml");
+    let req = "req A \"R-1\" on Door { require width >= 0.9 [m] }";
+    std::fs::write(&file, format!("pkg P {{ {req} }}")).unwrap();
+    assert_eq!(review_requirements(&file, &["--strict"]).0, Some(1));
+    let ignore = ["--strict", "--ignore", "req_without_source,parse_error"];
+    assert_eq!(review_requirements(&file, &ignore).0, Some(0));
+    std::fs::write(&file, format!("pkg P {{ {req}")).unwrap();
+    let (code, text, _) = review_requirements(&file, &ignore);
+    assert_eq!(code, Some(1), "{text}");
+    let (code, _, error) = review_requirements(&dir.path().join("reqs.sysml"), &[]);
+    assert_eq!(code, Some(2), "{error}");
+}

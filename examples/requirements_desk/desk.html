@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Requirements desk — rsysdsl</title>
+<style>
+  :root {
+    --bg: #f8fafc; --panel: #fff; --line: #e2e8f0; --edge: #cbd5e1; --ink: #0f172a; --muted: #475569;
+    --accent: #0369a1; --accent-soft: #e0f2fe;
+    --bad: #b91c1c; --bad-bg: #fef2f2; --warn: #b45309; --warn-bg: #fffbeb; --ok: #15803d; --ok-bg: #f0fdf4;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --lh: 20px;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; font: 13px/1.45 var(--sans); color: var(--ink); background: var(--bg); }
+  button, select {
+    font: 500 12.5px var(--sans); padding: 5px 10px; border: 1px solid var(--edge); border-radius: 6px;
+    background: var(--panel); color: var(--ink); cursor: pointer;
+  }
+  button:hover { background: #f1f5f9; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--edge); }
+  header a { color: var(--muted); text-decoration: none; }
+  h1 { margin: 0 6px 0 0; font-size: 15px; }
+  .grow { flex: 1; }
+  .quiet { color: var(--muted); font-size: 12px; }
+
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 1px; background: var(--edge); }
+  section { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: #f1f5f9; min-height: 38px; }
+
+  .editor { flex: 1; min-height: 0; display: flex; font: 12.5px/var(--lh) var(--mono); position: relative; }
+  #gutter { width: 46px; overflow: hidden; padding: 10px 0; background: #f8fafc; border-right: 1px solid var(--line); color: #94a3b8; text-align: right; user-select: none; }
+  #gutter div { height: var(--lh); padding-right: 8px; border-left: 4px solid transparent; }
+  #gutter .warn { color: var(--warn); border-color: #f59e0b; font-weight: 700; cursor: pointer; }
+  #gutter .bad { color: var(--bad); border-color: #ef4444; font-weight: 700; cursor: pointer; }
+  .stage { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+  #marks, #text {
+    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 10px; border: 0;
+    font: inherit; white-space: pre; tab-size: 2; overflow: auto; letter-spacing: 0;
+  }
+  #marks { pointer-events: none; scrollbar-color: transparent transparent; }
+  #text { background: transparent; color: transparent; caret-color: var(--ink); resize: none; outline: none; }
+  #text::selection { background: rgba(3, 105, 161, .22); }
+  .row { display: block; height: var(--lh); min-width: 100%; width: max-content; }
+  .row.warn { background: #fffbeb; } .row.bad { background: #fef2f2; } .row.here { box-shadow: inset 3px 0 var(--accent); background: var(--accent-soft); }
+  .row u { text-decoration: underline wavy 1.5px; text-underline-offset: 3px; }
+  .row.warn u { text-decoration-color: var(--warn); } .row.bad u { text-decoration-color: var(--bad); }
+  .k { color: #0369a1; font-weight: 600; } .s { color: #15803d; } .c { color: #64748b; font-style: italic; } .n { color: #7c3aed; }
+  .drop::after { content: "Drop a .msysml file here"; position: absolute; inset: 8px; z-index: 5; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 10px; background: rgba(224, 242, 254, .92); font: 600 15px var(--sans); color: var(--accent); }
+
+  #counts { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .count { display: flex; align-items: baseline; gap: 6px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .count b { font-size: 17px; font-variant-numeric: tabular-nums; }
+  .count.bad { background: var(--bad-bg); border-color: #fecaca; color: var(--bad); }
+  .count.warn { background: var(--warn-bg); border-color: #fde68a; color: var(--warn); }
+  .count.ok { background: var(--ok-bg); border-color: #bbf7d0; color: var(--ok); }
+  .count.on { box-shadow: 0 0 0 2px currentColor; }
+  [role=tab] { border-color: transparent; background: none; color: var(--muted); }
+  [role=tab][aria-selected=true] { background: var(--panel); border-color: var(--edge); color: var(--ink); font-weight: 600; }
+  .body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
+  .old .body, .old #counts { opacity: .5; }
+
+  .finding { display: block; width: 100%; text-align: left; margin: 0 0 8px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--line); border-left: 4px solid #f59e0b; font-weight: 400; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .finding.bad { border-left-color: #ef4444; }
+  .finding.here { background: var(--accent-soft); }
+  .finding .what { font-weight: 650; color: var(--warn); } .finding.bad .what { color: var(--bad); }
+  .finding .at { float: right; color: var(--muted); font: 12px var(--mono); margin-left: 10px; }
+  .finding p { margin: 3px 0 0; } .finding .fix { color: var(--muted); }
+  code { font: .93em var(--mono); background: rgba(148, 163, 184, .16); border-radius: 3px; padding: 0 3px; }
+  .good { padding: 26px 16px; text-align: center; color: var(--ok); font-size: 14px; }
+
+  .item { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .item h3 { display: inline; margin: 0 8px 0 0; font: 650 14px var(--mono); }
+  .tag { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 99px; background: var(--ok-bg); color: var(--ok); }
+  .tag.tbd { background: var(--warn-bg); color: var(--warn); }
+  .value { display: grid; grid-template-columns: minmax(80px, 24%) 1fr; gap: 2px 12px; align-items: center; margin-top: 8px; }
+  .value > span { font: 12.5px var(--mono); overflow-wrap: anywhere; }
+  .track { position: relative; height: 8px; margin-top: 17px; border-radius: 4px; background: #e2e8f0; }
+  .track i { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: #4ade80; }
+  .track.none i { background: repeating-linear-gradient(45deg, #ef4444 0 4px, #fecaca 4px 8px); }
+  .track span { position: absolute; bottom: 10px; font: 11.5px var(--mono); white-space: nowrap; transform: translateX(-50%); }
+  .none-text { color: var(--bad); font-size: 12px; font-weight: 600; grid-column: 2; }
+  .refs { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+  .ref { padding: 1px 7px; font: 11.5px var(--mono); border-color: var(--line); color: var(--accent); }
+
+  table { border-collapse: collapse; width: 100%; }
+  th { text-align: left; font-size: 11.5px; color: var(--muted); font-weight: 600; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tbody tr { cursor: pointer; } tbody tr:hover { background: #f8fafc; }
+  td:first-child { white-space: nowrap; }
+  .yes { color: var(--ok); } .no { color: var(--bad); font-weight: 600; }
+  #model pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre; }
+
+  @media (max-width: 860px) {
+    body { height: auto; } main { display: block; }
+    section { height: 62dvh; min-height: 360px; border-bottom: 1px solid var(--edge); } .right { height: auto; min-height: 60dvh; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <a href="index.html">&larr; Showcase</a>
+  <h1>Requirements desk</h1>
+  <button id="open" class="main">Open file</button>
+  <input id="file" type="file" accept=".msysml,.txt" hidden>
+  <select id="sample" aria-label="Load an example">
+    <option value="">Load an example</option>
+    <option value="robot">Warehouse robot, with problems</option>
+    <option value="fixed">Warehouse robot, corrected</option>
+    <option value="empty">Start with one requirement</option>
+  </select>
+  <button id="save">Save requirements</button>
+  <span class="grow"></span>
+  <span class="quiet">Your text stays in this browser. Nothing is sent.</span>
+</header>
+<main>
+  <section>
+    <div class="head">
+      <b id="name">requirements.msysml</b>
+      <span class="quiet" id="speed"></span>
+      <span class="grow"></span>
+      <span class="quiet" id="place"></span>
+      <button id="previous" disabled title="Go to the finding before (Shift+F3 or Shift+F8)" aria-label="Previous finding">&uarr;</button>
+      <button id="next" disabled title="Go to the next finding (F3 or F8)">Next finding (F3) &darr;</button>
+    </div>
+    <div class="editor" id="editor">
+      <div id="gutter" aria-hidden="true"></div>
+      <div class="stage">
+        <pre id="marks" aria-hidden="true"></pre>
+        <textarea id="text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Requirements in .msysml"></textarea>
+      </div>
+    </div>
+  </section>
+  <section class="right" id="right">
+    <div id="counts" role="status"></div>
+    <div class="head" role="tablist" id="tabs">
+      <button role="tab" id="tab-findings" aria-controls="findings" aria-selected="true">Findings</button>
+      <button role="tab" id="tab-items" aria-controls="items" aria-selected="false">Items</button>
+      <button role="tab" id="tab-table" aria-controls="table" aria-selected="false">Requirements</button>
+      <button role="tab" id="tab-model" aria-controls="model" aria-selected="false">Model</button>
+    </div>
+    <div class="body" id="findings" role="tabpanel" aria-labelledby="tab-findings"></div>
+    <div class="body" id="items" role="tabpanel" aria-labelledby="tab-items" hidden></div>
+    <div class="body" id="table" role="tabpanel" aria-labelledby="tab-table" hidden></div>
+    <div class="body" id="model" role="tabpanel" aria-labelledby="tab-model" hidden>
+      <p style="margin-top:0">The requirements with the items that they name, each as an abstract part that is still to be designed.
+        <button id="save-model">Save .msysml</button> <button id="save-sysml">Save SysML v2</button></p>
+      <pre></pre>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const WASM = "__WASM_BASE64__";
+const SAMPLES = __SAMPLES_JSON__;
+const $ = (id) => document.getElementById(id);
+const [text, marks, gutter, right] = [$("text"), $("marks"), $("gutter"), $("right")];
+const KEY = "rsysdsl-requirements-desk";
+
+// What each finding is, in a few words, and the counter that it belongs to.
+const KINDS = {
+  req_contradiction: ["Contradiction", "clash"], req_impossible: ["Impossible", "clash"],
+  req_other_quantity: ["Two different units", "clash"], logic_contradiction: ["Contradiction", "clash"],
+  req_tradeoff: ["Trade-off", "other"],
+  req_copy: ["Copy", "copy"], req_covered: ["Already covered", "copy"], bad_duplicate_req_id: ["ID used twice", "copy"],
+  req_not_testable: ["Not testable", "test"], req_measures_nothing: ["Not testable", "test"], req_value_not_modelled: ["Value not in the model", "test"],
+  req_about_nothing: ["Not traceable", "trace"], req_without_id: ["Not traceable", "trace"], req_without_source: ["No source", "trace"],
+  req_items_alike: ["Two spellings?", "trace"], req_value_of_nothing: ["Not traceable", "trace"], req_named_as_item: ["Same name twice", "trace"],
+  logic_tradeoff: ["Trade-off", "other"], parse_error: ["Cannot be read", "other"],
+};
+const COUNTERS = [["clash", "contradictions", "bad"], ["copy", "copies", "warn"], ["test", "not testable", "warn"], ["trace", "not traceable", "warn"], ["other", "other findings", "warn"]];
+
+let wasm, seen = null, last = null, only = "", at = -1, fileName = "requirements.msysml";
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const code = (s) => esc(s).replace(/`([^`]*)`/g, "<code>$1</code>");
+const kind = (f) => (KINDS[f.code] || [f.severity === "error" ? "Error" : "Check", "other"]);
+const isBad = (f) => f.severity === "error" || kind(f)[1] === "clash";
+const number = (v) => String(Number(v.toPrecision(6)));
+
+async function load() {
+  const module = await WebAssembly.compile(Uint8Array.from(atob(WASM), (c) => c.charCodeAt(0)));
+  // A library in it can make random IDs; the review makes none.
+  const imports = {};
+  for (const { module: from, name } of WebAssembly.Module.imports(module)) (imports[from] ??= {})[name] = () => 0;
+  wasm = (await WebAssembly.instantiate(module, imports)).exports;
+}
+
+function review(source) {
+  const bytes = new TextEncoder().encode(source);
+  const ptr = wasm.alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  const len = wasm.review(ptr, bytes.length);
+  return JSON.parse(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.output_ptr(), len)));
+}
+
+function check() {
+  if (!wasm) return;
+  const start = performance.now();
+  try {
+    seen = review(text.value);
+  } catch (problem) {
+    // After a crash the memory of the module cannot be trusted.
+    wasm = null;
+    load();
+    seen = { is_read: false, findings: [{ code: "page", severity: "error", problem: `The check stopped: ${problem.message}`, fix: "undo the last change; this is a mistake of the page, not of the requirements" }] };
+  }
+  const ms = performance.now() - start;
+  $("speed").textContent = `checked in ${ms < 1 ? "under 1" : Math.round(ms)} ms`;
+  if (seen.is_read) last = seen;
+  right.classList.toggle("old", !seen.is_read && last !== null);
+  at = -1;
+  draw();
+}
+
+/* The text and its marks */
+
+const TOKENS = /(\/\/.*$)|("(?:[^"\\]|\\.)*"?)|(\[[^\]"]*\])|\b(pkg|req|on|require|attr|part|abstract|item|port|state|calc|action|logic|enum|import|satisfy|verify|verifies|by|bind|and|or|not|if|then|else)\b/g;
+const colored = (s) => {
+  let out = "", from = 0;
+  for (const m of s.matchAll(TOKENS)) {
+    out += esc(s.slice(from, m.index)) + `<span class="${m[1] ? "c" : m[2] ? "s" : m[3] ? "n" : "k"}">${esc(m[0])}</span>`;
+    from = m.index + m[0].length;
+  }
+  return out + esc(s.slice(from));
+};
+
+function drawText() {
+  const byLine = new Map();
+  for (const f of seen ? seen.findings : []) {
+    if (!f.line) continue;
+    const known = byLine.get(f.line);
+    if (!known || isBad(f) && !isBad(known)) byLine.set(f.line, f);
+  }
+  const here = seen && seen.findings[at] ? new Set((seen.findings[at].with || []).map((w) => w.line)) : new Set();
+  const lines = text.value.split("\n");
+  marks.innerHTML = lines.map((line, i) => {
+    const f = byLine.get(i + 1);
+    let html = colored(line);
+    if (f && f.col_start) {
+      const chars = [...line], [a, b] = [f.col_start - 1, Math.max(f.col_end - 1, f.col_start)];
+      html = colored(chars.slice(0, a).join("")) + `<u>${colored(chars.slice(a, b).join(""))}</u>` + colored(chars.slice(b).join(""));
+    }
+    return `<span class="row${f ? (isBad(f) ? " bad" : " warn") : ""}${here.has(i + 1) ? " here" : ""}">${html}\n</span>`;
+  }).join("");
+  gutter.innerHTML = lines.map((_, i) => {
+    const f = byLine.get(i + 1);
+    return f ? `<div class="${isBad(f) ? "bad" : "warn"}" data-line="${i + 1}" title="${esc(f.problem)}">${i + 1}</div>` : `<div>${i + 1}</div>`;
+  }).join("");
+  scrolled();
+}
+
+function scrolled() {
+  marks.scrollTop = gutter.scrollTop = text.scrollTop;
+  marks.scrollLeft = text.scrollLeft;
+}
+
+/// Puts the cursor at `line`, and brings it into view.
+function go(line, col = 1) {
+  const lines = text.value.split("\n");
+  const before = lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0);
+  const inLine = [...(lines[line - 1] || "")].slice(0, col - 1).join("").length;
+  text.focus({ preventScroll: true });
+  text.setSelectionRange(before + inLine, before + inLine);
+  const top = (line - 1) * 20;
+  if (top < text.scrollTop + 40 || top > text.scrollTop + text.clientHeight - 80) text.scrollTop = Math.max(0, top - text.clientHeight / 3);
+  text.scrollLeft = 0;
+  scrolled();
+}
+
+function select(i) {
+  at = i;
+  const f = seen.findings[i];
+  drawText();
+  drawFindings();
+  if (f.line) go(f.line, f.col_start || 1);
+  const card = document.querySelector(".finding.here");
+  if (card) card.scrollIntoView({ block: "nearest" });
+}
+
+/// Goes to the finding after the cursor, or before it, and from the last to the first.
+function next(step = 1) {
+  const shown = seen.findings.map((f, i) => i).filter((i) => !only || kind(seen.findings[i])[1] === only);
+  if (!shown.length) return;
+  const before = text.value.slice(0, text.selectionStart).split("\n");
+  const [line, col] = [before.length, [...before.at(-1)].length + 1];
+  const now = shown.indexOf(at);
+  // More than one finding can stand at one place.
+  if (now >= 0 && seen.findings[at].line === line) return select(shown[(now + step + shown.length) % shown.length]);
+  const away = (i) => (seen.findings[i].line - line || (seen.findings[i].col_start || 1) - col) * step;
+  const order = step > 0 ? shown : [...shown].reverse();
+  select(order.find((i) => away(i) > 0) ?? order[0]);
+}
+
+/* The right side */
+
+function draw() {
+  drawText();
+  drawCounts();
+  drawFindings();
+  $("next").disabled = $("previous").disabled = !seen.findings.length;
+  if (!seen.is_read) return;
+  drawItems();
+  drawTable();
+  $("model").querySelector("pre").innerHTML = colored(seen.model).replace(/\n/g, "\n");
+  $("save-sysml").disabled = !seen.sysml;
+  $("tab-items").textContent = `Items (${seen.items.length})`;
+  $("tab-table").textContent = `Requirements (${seen.requirements.length})`;
+}
+
+function drawCounts() {
+  if (!seen.is_read) {
+    $("counts").innerHTML = `<span class="count bad">The text cannot be read yet${last ? "; the right side shows what it said before" : ""}</span>`;
+    return;
+  }
+  const many = (n, one, more) => `<span class="count"><b>${n}</b> ${n === 1 ? one : more}</span>`;
+  const open = seen.items.filter((i) => !i.is_modelled).length;
+  const rows = COUNTERS.map(([id, label, look]) => [id, label, look, seen.findings.filter((f) => kind(f)[1] === id).length]);
+  if (!rows.some(([id, , , n]) => id === only && n)) only = "";
+  $("counts").innerHTML = many(seen.requirements.length, "requirement", "requirements") + many(open, "item to design", "items to design")
+    + rows.filter(([id, , , n]) => n || id !== "other").map(([id, label, look, n]) =>
+      `<button class="count ${n ? look : "ok"}${only === id ? " on" : ""}" data-only="${id}" ${n ? "" : "disabled"} aria-pressed="${only === id}"><b>${n}</b> ${label}</button>`).join("");
+}
+
+function drawFindings() {
+  $("tab-findings").textContent = `Findings (${seen.findings.length})`;
+  const cards = seen.findings.map((f, i) => [f, i]).filter(([f]) => !only || kind(f)[1] === only).map(([f, i]) =>
+    `<button class="finding${isBad(f) ? " bad" : ""}${i === at ? " here" : ""}" data-at="${i}">
+      ${f.line ? `<span class="at">line ${f.line}</span>` : ""}<span class="what">${esc(kind(f)[0])}</span>
+      <p>${code(f.problem)}</p><p class="fix">${code(f.fix)}</p></button>`);
+  const good = seen.requirements && seen.requirements.length ? "Each requirement is about an item, can be tested, and fits the others." : "Write a requirement on the left, or open a file.";
+  $("place").textContent = at >= 0 ? `${at + 1} of ${seen.findings.length}` : "";
+  $("findings").innerHTML = cards.join("") || `<div class="good">${good}</div>`;
+}
+
+const ref = (p) => `<button class="ref" data-line="${p.line}">${esc(p.label)}</button>`;
+
+function drawItems() {
+  $("items").innerHTML = seen.items.map((item) => `<div class="item">
+    <h3>${esc(item.name)}</h3><span class="tag${item.is_modelled ? "" : " tbd"}">${item.is_modelled ? "in the model" : "to be designed"}</span>
+    ${item.values.map(drawValue).join("")}
+    <div class="refs">${item.requirements.map(ref).join("")}</div></div>`).join("") || `<div class="good">No requirement names an item yet.</div>`;
+}
+
+/// The range that is left of a value. The bar shows the order of the limits, not their size.
+function drawValue(v) {
+  const { low, high } = v;
+  const at = (l, x, sign) => `<span style="left:${x}%" title="${esc(l.by)}">${sign} ${number(l.at)}</span>`;
+  const unit = v.unit && v.unit !== "1" ? ` [${esc(v.unit)}]` : "";
+  let bar = `<span class="quiet">no limit of its own</span>`;
+  const is_exact = low && high && low.at === high.at && !v.is_empty;
+  if (is_exact) bar = `<div class="track"><i style="left:49%;width:2%"></i>${at(low, 50, "=")}</div>`;
+  else if (low && high) {
+    const [a, b] = v.is_empty ? [70, 30] : [30, 70];
+    bar = `<div class="track${v.is_empty ? " none" : ""}"><i style="left:30%;width:40%"></i>${at(low, a, "≥")}${at(high, b, "≤")}</div>`;
+  } else if (low) bar = `<div class="track"><i style="left:30%;right:0"></i>${at(low, 30, "≥")}</div>`;
+  else if (high) bar = `<div class="track"><i style="left:0;width:70%"></i>${at(high, 70, "≤")}</div>`;
+  const none = v.is_empty ? `<div class="none-text">No value is left: ${esc(low.by)} and ${esc(high.by)}</div>` : "";
+  return `<div class="value"><span>${esc(v.name)}${unit}</span>${bar}${none}</div>`;
+}
+
+function drawTable() {
+  const found = (r) => seen.findings.filter((f) => f.line >= r.line && f.element.endsWith("::" + r.name)).length;
+  $("table").innerHTML = `<table><thead><tr><th>ID</th><th>What it says</th><th>About</th><th>Testable</th><th>Findings</th></tr></thead><tbody>` +
+    seen.requirements.map((r) => {
+      const n = found(r), items = r.items.length ? r.items.map((i) => `<code>${esc(i)}</code>`).join(" ") : `<span class="no">nothing</span>`;
+      const test = r.is_testable ? `<span class="yes">yes</span>${r.is_compared ? "" : `<br><span class="quiet">limit not compared</span>`}` : `<span class="no">no</span>`;
+      return `<tr data-line="${r.line}"><td><code>${esc(r.label)}</code></td><td>${esc(r.text || r.name)}</td><td>${items}</td><td>${test}</td><td>${n ? `<span class="no">${n}</span>` : `<span class="yes">0</span>`}</td></tr>`;
+    }).join("") + "</tbody></table>";
+}
+
+/* Files and buttons */
+
+/// Shows a new text, with the cursor at the first line that has a finding.
+function show(source, name) {
+  text.value = source.replace(/\r\n?/g, "\n");
+  fileName = name;
+  $("name").textContent = name;
+  [last, only] = [null, ""];
+  text.scrollTop = 0;
+  check();
+  keep();
+  if (seen && seen.findings.length) select(0);
+}
+
+function keep() {
+  try { localStorage.setItem(KEY, JSON.stringify({ source: text.value, name: fileName })); } catch { /* a private window */ }
+}
+
+function save(content, name) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([content], { type: "text/plain" }));
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+const stem = () => fileName.replace(/\.[^.]*$/, "");
+
+async function open(file) {
+  if (file) show(await file.text(), file.name);
+}
+
+function tab(id) {
+  for (const t of document.querySelectorAll("[role=tab]")) {
+    const is = t.id === `tab-${id}`;
+    t.setAttribute("aria-selected", is);
+    t.tabIndex = is ? 0 : -1;
+    $(t.getAttribute("aria-controls")).hidden = !is;
+  }
+}
+
+let waiting = 0;
+text.addEventListener("input", () => {
+  drawText();
+  clearTimeout(waiting);
+  waiting = setTimeout(() => { check(); keep(); }, 60);
+});
+text.addEventListener("scroll", scrolled);
+$("open").onclick = () => $("file").click();
+$("file").onchange = (e) => { open(e.target.files[0]); e.target.value = ""; };
+$("sample").onchange = (e) => { if (e.target.value) show(SAMPLES[e.target.value], `${e.target.value === "empty" ? "requirements" : "warehouse_robot"}.msysml`); e.target.value = ""; };
+$("save").onclick = () => save(text.value, fileName);
+$("save-model").onclick = () => save(seen.model, `${stem()}_model.msysml`);
+$("save-sysml").onclick = () => save(seen.sysml, `${stem()}.sysml`);
+$("next").onclick = () => next();
+$("previous").onclick = () => next(-1);
+document.addEventListener("keydown", (e) => {
+  if (seen && (e.key === "F3" || e.key === "F8")) { e.preventDefault(); next(e.shiftKey ? -1 : 1); }
+});
+$("tabs").addEventListener("keydown", (e) => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  const all = [...document.querySelectorAll("[role=tab]")];
+  const to = all[(all.indexOf(e.target) + step + all.length) % all.length];
+  tab(to.id.slice(4));
+  to.focus();
+});
+document.addEventListener("click", (e) => {
+  const on = (what) => e.target.closest(what);
+  if (on("[role=tab]")) return tab(on("[role=tab]").id.slice(4));
+  if (on("[data-only]")) { const id = on("[data-only]").dataset.only; only = only === id ? "" : id; at = -1; drawCounts(); drawFindings(); drawText(); tab("findings"); return; }
+  if (on("[data-at]")) return select(Number(on("[data-at]").dataset.at));
+  if (on("#gutter [data-line]")) { const line = Number(on("[data-line]").dataset.line); tab("findings"); only = ""; drawCounts(); return select(seen.findings.findIndex((f) => f.line === line)); }
+  if (on("[data-line]")) return go(Number(on("[data-line]").dataset.line));
+});
+const editor = $("editor");
+document.addEventListener("dragover", (e) => { e.preventDefault(); editor.classList.add("drop"); });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) editor.classList.remove("drop"); });
+document.addEventListener("drop", (e) => { e.preventDefault(); editor.classList.remove("drop"); open(e.dataTransfer.files[0]); });
+
+load().then(() => {
+  let kept = null;
+  try { kept = JSON.parse(localStorage.getItem(KEY)); } catch { /* nothing was kept */ }
+  if (kept && kept.source) show(kept.source, kept.name);
+  else show(SAMPLES.robot, "warehouse_robot.msysml");
+}).catch((problem) => {
+  $("findings").innerHTML = `<div class="finding bad"><span class="what">The page cannot start</span><p>${esc(problem.message)}</p></div>`;
+});
+</script>
+</body>
+</html>

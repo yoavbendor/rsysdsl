@@ -50,8 +50,6 @@ pub(crate) struct SymIndex<'a> {
     pub interfaces: BTreeMap<String, &'a InterfaceDef>,
     pub reqs: BTreeMap<String, &'a RequirementDef>,
     pub states: BTreeMap<String, &'a StateDef>,
-    pub actions: BTreeSet<String>,
-    pub calcs: BTreeSet<String>,
     pub items: BTreeMap<String, &'a ItemDef>,
     /// What the user wrote, with the path of its package.
     pub user_parts: Vec<(String, &'a PartDef)>,
@@ -147,7 +145,6 @@ impl<'a> SymIndex<'a> {
             }
             PackageMember::ActionDef(a) => {
                 self.kinds.insert(a.name.clone(), DefKind::Action);
-                self.actions.insert(a.name.clone());
             }
             PackageMember::StateDef(s) => {
                 self.kinds.insert(s.name.clone(), DefKind::State);
@@ -155,7 +152,6 @@ impl<'a> SymIndex<'a> {
             }
             PackageMember::CalcDef(c) => {
                 self.kinds.insert(c.name.clone(), DefKind::Calc);
-                self.calcs.insert(c.name.clone());
             }
             _ => {}
         }

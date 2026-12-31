@@ -8,6 +8,7 @@ mod analysis;
 mod io;
 mod product_line;
 mod quality;
+mod requirements;
 mod sim;
 
 pub(crate) use analysis::*;

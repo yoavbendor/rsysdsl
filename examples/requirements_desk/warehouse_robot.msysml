@@ -1,0 +1,45 @@
+// Requirements of a warehouse robot, as a customer could send them.
+// Some of them have a problem on purpose: the page shows which.
+pkg WarehouseRobot {
+  /// Source: customer letter, 1.1: "The robot weighs at most 60 kg."
+  req RobotMass "SYS-001" on Robot { require mass <= 60.0 [kg] }
+
+  /// Source: customer letter, 1.2: "It carries 40 kg."
+  req Payload "SYS-002" on Robot { require payload >= 40.0 [kg] }
+
+  /// Source: safety standard, 4.2: "It is not faster than 1.5 m/s near people."
+  req SpeedNearPeople "SYS-003" on Drive { require speed <= 1.5 [m/s] }
+
+  /// Source: customer letter, 1.3: "A tour of 1.8 m/s keeps up with the conveyor."
+  req TourSpeed "SYS-004" on Drive { require speed >= 1.8 [m/s] }
+
+  /// Source: customer letter, 2.1: "One charge lasts 8 hours."
+  req Endurance "SYS-005" on Battery { require runtime >= 8.0 [h] }
+
+  /// Source: battery team: "The battery has to last a shift, 480 min."
+  req ShiftLength "SYS-006" on Battery { require runtime >= 480.0 [min] }
+
+  /// Source: mechanics: "The battery is at least 35 kg."
+  req BatteryMass "SYS-007" on Battery { require mass >= 35.0 [kg] }
+
+  /// Source: mechanics: "Frame and drive are at least 30 kg."
+  req FrameMass "SYS-008" on Frame { require mass >= 30.0 [kg] }
+
+  /// Source: customer letter, 1.1: "All of it stays under the 60 kg."
+  req MassOfAll "SYS-009" { require Battery.mass + Frame.mass <= 60.0 [kg] }
+
+  /// Source: safety standard, 5.1: "The brake holds without power."
+  req HoldingBrake "SYS-010" on Brake { require holdsWithoutPower }
+
+  /// Source: customer letter, 3.1: "The robot stops quickly when someone steps in its way."
+  req StopQuickly "SYS-011" on Brake {}
+
+  /// Source: customer letter, 3.4: "Nobody has to train for more than a day."
+  req Training "SYS-012" { }
+
+  /// Source: battery team: "The cells stay below 60 °C."
+  req CellTemperature "SYS-013" on Batery { require temperature <= 333.0 [K] }
+
+  /// Source: customer letter, 1.5: "The robot weighs 80 kg at most with its load."
+  req RobotMassAgain "SYS-014" on Robot { require mass <= 80.0 [kg] }
+}

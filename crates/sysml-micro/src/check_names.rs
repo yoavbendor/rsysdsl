@@ -6,7 +6,9 @@ use crate::ast::{
     ActionLine, AttrDecl, CalcDecl, ConnectDecl, InterfaceDecl, MicroScript, PartDecl, PkgItem,
     PkgMode, PkgStmt, PortDecl, ReqDecl, ScriptItem, StateDecl,
 };
+use crate::check_types::is_users;
 use crate::diag::MicroDiagnostic;
+use crate::lower::new_package;
 use crate::source_map::SourceMap;
 
 /// What `script` declares twice. A patch that declares anew what an earlier statement declared is
@@ -17,6 +19,9 @@ pub(crate) fn check_names(script: &MicroScript) -> Vec<MicroDiagnostic> {
     for ScriptItem::Pkg(pkg) in &script.items {
         if pkg.mode == PkgMode::Declare && !packages.insert(&pkg.name) {
             out.push(twice_defined(&pkg.name, &pkg.name, pkg.line));
+        }
+        if !is_users(&new_package(pkg, false)) {
+            out.push(name_of_the_tool(pkg));
         }
         check_package(pkg, &pkg.name, &script.source, &mut out);
     }
@@ -46,6 +51,18 @@ fn check_package(pkg: &PkgStmt, path: &str, source: &SourceMap, out: &mut Vec<Mi
             check_members(&element, kind, &members, *line, source, out);
         }
     }
+}
+
+fn name_of_the_tool(pkg: &PkgStmt) -> MicroDiagnostic {
+    let name = &pkg.name;
+    let mut d = MicroDiagnostic::error(
+        "reserved_package_name",
+        name,
+        format!("`{name}` is a name for packages that come with the tool, which are not checked"),
+        "give the package another name",
+    );
+    d.line = Some(pkg.line);
+    d
 }
 
 fn twice_defined(element: &str, name: &str, line: usize) -> MicroDiagnostic {

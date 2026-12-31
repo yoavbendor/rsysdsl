@@ -36,8 +36,9 @@ pub(crate) fn check_program(model: &Model, meta: &ProgramMeta) -> Vec<MicroDiagn
     check_unused(&idx, &mut diags);
     check_unconnected(&idx, &mut diags);
     check_logic(&meta.logic, &mut diags);
+    let own = diags.len();
     for d in sysml_analyze::check_ir_behavior(&scoped.model) {
-        let already = diags
+        let already = diags[..own]
             .iter()
             .any(|e| e.code == d.code && e.element == d.element);
         if !already {

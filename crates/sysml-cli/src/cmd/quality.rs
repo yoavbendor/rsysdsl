@@ -13,7 +13,7 @@ use sysml_analyze::{
 };
 use sysml_lift::lift_sysml_units;
 
-use super::CliPhase;
+use super::{requirements, CliPhase};
 use crate::output::{exit, print_json, show, show_table, write_file, Format, Outcome, TableFormat};
 use crate::source::{read_units_with_std, Source};
 use crate::tool::Tool;
@@ -197,6 +197,11 @@ pub(crate) struct ReviewArgs {
     #[command(flatten)]
     source: Source,
 
+    /// Review the requirements of one `.msysml` file, which needs no design yet: contradictions,
+    /// copies, and what cannot be tested or traced.
+    #[arg(long, conflicts_with_all = ["model", "stdlib", "no_stdlib", "lib", "maturity"])]
+    requirements: bool,
+
     /// Output format: markdown or json.
     #[arg(long, value_enum, default_value = "markdown")]
     format: Format,
@@ -231,6 +236,16 @@ pub(crate) struct ReviewArgs {
 }
 
 pub(crate) fn cmd_review(a: ReviewArgs, tool: &Tool) -> Outcome {
+    if a.requirements {
+        let options = requirements::Options {
+            is_strict: a.strict,
+            ignored: &a.ignore,
+            format: a.format,
+            output: a.output.as_deref(),
+            pretty: tool.pretty,
+        };
+        return requirements::review(&a.source.files(), &options);
+    }
     let loaded = a.source.load(tool)?;
     let opts = ReviewOptions {
         stdlib_path: a.lib,
