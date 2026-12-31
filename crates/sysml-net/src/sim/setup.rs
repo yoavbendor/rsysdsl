@@ -232,6 +232,7 @@ impl Setup<'_> {
             rx_sink,
             reasm: HashMap::new(),
             reasm_used: 0,
+            egress_rules: bridge.is_some_and(classify::has_egress_rules),
             tcam_ids,
             tcam_counters,
         };

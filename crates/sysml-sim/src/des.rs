@@ -9,7 +9,7 @@
 //! convergence). Produces the exact same [`RunResult`] / [`RequirementResult`] / `VerificationReport`
 //! contract as [`crate::run`], so `rsysdsl verify` and `rsysdsl trace-matrix` work unchanged.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::fmt;
 use sysml_ir::Verdict;
@@ -56,42 +56,18 @@ impl fmt::Display for SimTimeNs {
     }
 }
 
-/// Internal heap entry ordered strictly by `(time_ns, seq)` so `E` needs no `Ord` impl.
-struct Scheduled<E> {
-    time: SimTimeNs,
-    seq: u64,
-    event: E,
-}
-
-impl<E> PartialEq for Scheduled<E> {
-    fn eq(&self, other: &Self) -> bool {
-        self.time == other.time && self.seq == other.seq
-    }
-}
-
-impl<E> Eq for Scheduled<E> {}
-
-impl<E> PartialOrd for Scheduled<E> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<E> Ord for Scheduled<E> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.time
-            .cmp(&other.time)
-            .then_with(|| self.seq.cmp(&other.seq))
-    }
-}
-
 /// The number of the first event of [`EventQueue::schedule`]: those of
 /// [`EventQueue::schedule_from_outside`] are below it.
 const FIRST_OWN_SEQ: u64 = 1 << 63;
 
 /// Deterministic min-heap event queue ordered by `(SimTimeNs, fifo_seq)`.
 pub struct EventQueue<E> {
-    heap: BinaryHeap<Reverse<Scheduled<E>>>,
+    /// Time, number and place in `events`. The events stay where they are while this is sorted:
+    /// one can hold a whole frame.
+    heap: BinaryHeap<Reverse<(SimTimeNs, u64, u32)>>,
+    events: Vec<Option<E>>,
+    /// Places in `events` without one.
+    free: Vec<u32>,
     next_seq: u64,
     next_outside_seq: u64,
 }
@@ -106,6 +82,8 @@ impl<E> EventQueue<E> {
     pub fn new() -> Self {
         Self {
             heap: BinaryHeap::new(),
+            events: Vec::new(),
+            free: Vec::new(),
             next_seq: FIRST_OWN_SEQ,
             next_outside_seq: 0,
         }
@@ -128,7 +106,12 @@ impl<E> EventQueue<E> {
     }
 
     fn push(&mut self, time: SimTimeNs, seq: u64, event: E) {
-        self.heap.push(Reverse(Scheduled { time, seq, event }));
+        let place = self.free.pop().unwrap_or_else(|| {
+            self.events.push(None);
+            self.events.len() as u32 - 1
+        });
+        self.events[place as usize] = Some(event);
+        self.heap.push(Reverse((time, seq, place)));
     }
 
     /// Schedule `event` at `now + delay_ns`.
@@ -138,12 +121,14 @@ impl<E> EventQueue<E> {
 
     /// Pop the earliest scheduled event (FIFO on equal timestamps).
     pub fn pop(&mut self) -> Option<(SimTimeNs, E)> {
-        self.heap.pop().map(|Reverse(s)| (s.time, s.event))
+        let Reverse((time, _, place)) = self.heap.pop()?;
+        self.free.push(place);
+        Some((time, self.events[place as usize].take()?))
     }
 
     /// Timestamp of the next scheduled event without removing it.
     pub fn peek_time(&self) -> Option<SimTimeNs> {
-        self.heap.peek().map(|Reverse(s)| s.time)
+        self.heap.peek().map(|Reverse((time, ..))| *time)
     }
 
     pub fn is_empty(&self) -> bool {

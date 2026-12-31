@@ -49,7 +49,7 @@ pub use dynamics::{DynamicValue, Dynamics, LawInputs, PortLoad};
 pub use from_sysml::FromSysml;
 pub use management::ManagementLive;
 pub use packet::{BufferPool, BufferPoolStats, PayloadBuf, PayloadSlice, HEADROOM};
-pub use vocabulary::{net_vocabulary, net_vocabulary::*, PortClock};
+pub use vocabulary::{net_vocabulary, net_vocabulary::*, Ip, PortClock};
 
 // ---------------------------------------------------------------------------------------------
 // Enumerations not already in `spec`

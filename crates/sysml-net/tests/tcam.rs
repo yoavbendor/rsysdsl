@@ -42,6 +42,7 @@ fn on_stream(spec: &NetSpec, stream: &str, name: &str, action: TcamAction) -> Tc
         value: (wire::UDP_DST_BASE + si as u16).to_be_bytes().to_vec(),
         mask: vec![0xff, 0xff],
         action,
+        ..sysml_net::net::TcamRule::default()
     }
 }
 
@@ -237,6 +238,7 @@ fn dscp_is_on_the_wire_and_a_rule_can_match_it() {
         value: vec![46 << 2],
         mask: vec![0xfc],
         action: TcamAction::Drop,
+        ..sysml_net::net::TcamRule::default()
     });
     let (s, hits) = run_with_hits(short(net));
     assert!(hits > 0.0);

@@ -120,6 +120,12 @@ library package SysmlStdNet {
         enum exponential;
     }
 
+    enum def TcamStage {
+        doc /* Where in the switch a TCAM rule looks at a frame. */
+        enum ingress;
+        enum egress;
+    }
+
     enum def PortVectorMode {
         doc /* How the TCAM port vector modifies the destination set from the VLAN bridge. */
         enum replace;
@@ -955,10 +961,51 @@ library package SysmlStdNet {
         }
     }
 
+    enum def PacketEditKind {
+        enum vlan;
+        enum pcp;
+        enum untag;
+        enum dstMac;
+        enum srcMac;
+        enum dscp;
+        enum dstIp;
+        enum srcIp;
+        enum dstPort;
+        enum srcPort;
+        enum bytes;
+    }
+
+    attribute def PacketEdit {
+        doc /*
+            A change to one field of a frame. A frame without the field stays as it is. The IPv4, UDP and
+            TCP checksums are made right again.
+        */
+        attribute kind : PacketEditKind default PacketEditKind::untag;
+        attribute vid : Natural[0..1];
+        attribute pcp : Natural[0..1];
+        attribute mac : String[0..1];
+        attribute dscp : Natural[0..1];
+        attribute ip : String[0..1];
+        attribute l4Port : Natural[0..1];
+        attribute offset : Natural[0..1];
+        attribute value : String[0..1];
+        attribute mask : String[0..1];
+    }
+
     part def TcamRule {
-        doc /* A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`. */
+        doc /*
+            A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`.
+            The rules of a stage are checked in order; the first match acts.
+        */
+        attribute stage : TcamStage default TcamStage::ingress;
+        attribute egressPorts : String[0..*] {
+            doc /* Of an egress rule: the ports it is for. Empty matches any. */
+        }
         attribute ingressPorts : String[0..*] {
-            doc /* Empty matches any ingress port. */
+            doc /*
+                Empty matches any ingress port. An egress rule with ports leaves the switch's own
+                messages alone.
+            */
         }
         attribute matchEnvelope : Boolean default false {
             doc /* Match the normalized control key of a framed monitor copy. */
@@ -976,6 +1023,12 @@ library package SysmlStdNet {
         attribute value : String default "";
         attribute mask : String default "";
         attribute act : TcamAction;
+        attribute edits : PacketEdit[0..*] {
+            doc /*
+                Changes to the frame, in order, before the action. At ingress they come before the VLAN
+                and address tables, which see the changed frame.
+            */
+        }
     }
 
     attribute def StaticMacEntry {
@@ -1036,8 +1089,8 @@ library package SysmlStdNet {
         part egress : EgressPort;
         part tcam[0..*] : TcamRule {
             doc /*
-                Classifier rules on the frame's bytes, checked in order at ingress; the first match
-                acts.
+                Classifier rules on the frame's bytes, for frames that come in and for frames that go
+                out; of each kind the first match acts.
             */
         }
         part l2[0..1] : L2Forwarding {

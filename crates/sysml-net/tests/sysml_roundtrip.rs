@@ -280,6 +280,26 @@ fn packetization() -> Packetization {
     }
 }
 
+fn edits() -> Vec<PacketEdit> {
+    vec![
+        PacketEdit::Vlan(20),
+        PacketEdit::Pcp(6),
+        PacketEdit::Untag,
+        PacketEdit::DstMac([2, 0, 0, 0, 0, 0x77]),
+        PacketEdit::SrcMac([2, 0, 0, 0, 0, 0x78]),
+        PacketEdit::Dscp(46),
+        PacketEdit::DstIp(Ip("10.0.0.7".parse().unwrap())),
+        PacketEdit::SrcIp(Ip("fd00::7".parse().unwrap())),
+        PacketEdit::DstPort(8000),
+        PacketEdit::SrcPort(7000),
+        PacketEdit::Bytes {
+            offset: 30,
+            value: vec![0x0a, 0x0b],
+            mask: vec![0xff, 0x0f],
+        },
+    ]
+}
+
 fn tcam() -> Vec<TcamRule> {
     let out = |port: &str, queue, tag| TcamEgress {
         port: port.into(),
@@ -315,6 +335,9 @@ fn tcam() -> Vec<TcamRule> {
     ];
     let rule = |(i, action): (usize, TcamAction)| TcamRule {
         // Order is meaning: the first match wins.
+        stage: TcamStage::Egress,
+        egress_ports: vec!["p3".into()],
+        edits: if i == 2 { edits() } else { Vec::new() },
         name: format!("{}-rule", ["z", "a", "m", "b", "y", "c"][i]),
         ingress_ports: vec!["p1".into(), "p2".into()],
         match_envelope: true,

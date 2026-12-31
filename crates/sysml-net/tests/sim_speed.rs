@@ -98,6 +98,7 @@ fn external_multicast_1540b_zero_copy_events_per_second() {
                 queue: None,
                 mirror: None,
             },
+            ..sysml_net::net::TcamRule::default()
         }],
         ..Bridge::with_ports(4)
     };

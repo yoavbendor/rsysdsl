@@ -911,6 +911,7 @@ fn l2less_bridge_forwarding_unicast_multicast_unknown_and_tcam_only() {
         mask: vec![0xff, 0xff],
         value: vec![0x08, 0x00],
         action: TcamAction::Drop,
+        ..sysml_net::net::TcamRule::default()
     });
     if let DeviceMut::Bridge(b) = net.node_mut("sw1").unwrap().device_mut() {
         *b = tcam_br;

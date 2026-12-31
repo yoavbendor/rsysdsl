@@ -76,6 +76,7 @@ fn rewrite_udp(input_vid: u16, output_vid: u16, queue: u8) -> TcamRule {
             queue: Some(queue),
             vlan: Some(output_vid),
         },
+        ..sysml_net::net::TcamRule::default()
     }
 }
 

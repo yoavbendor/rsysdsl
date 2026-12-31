@@ -344,48 +344,36 @@ fn multicast_control(line: &mut Line) -> Result<MulticastControl, String> {
 }
 
 /// `rule name [ports] vlan 100 pcp 5 -> drop`: what does not name a port, VLAN or priority takes
-/// them all. The first rule that takes a frame decides.
+/// them all. The first rule that takes a frame decides. `rule name [ports] egress [ports] ..` is
+/// for frames that go out, on the second ports.
 fn rule(line: &mut Line, ports: &[EthPort]) -> Result<TcamRule, String> {
     let name = line.name("rule name")?;
-    let on = |port: String, line: &Line| match ports.iter().any(|p| p.name == port) {
-        true => Ok(port),
-        false => Err(line.error(format!("the switch has no port `{port}`"))),
-    };
-    let mut ingress_ports = Vec::new();
-    if line.take("[") {
-        while !line.take("]") {
-            if !line.take(",") {
-                let port = line.name("a port or `]`")?;
-                ingress_ports.push(on(port, line)?);
-            }
-        }
+    let ingress_ports = rule_ports(line, ports)?;
+    let mut stage = TcamStage::Ingress;
+    let mut egress_ports = Vec::new();
+    if line.take("egress") {
+        stage = TcamStage::Egress;
+        egress_ports = rule_ports(line, ports)?;
     }
-    let (mut vlan, mut pcp) = (None, None);
+    let (mut vlan, mut pcp, mut gptp) = (None, None, false);
     while !line.take("->") {
         if line.take("vlan") {
             vlan = Some(line.vlan()?);
         } else if line.take("pcp") {
             pcp = Some(line.whole("pcp", 0, 7u8)?);
+        } else if line.take("gptp") {
+            gptp = true;
         } else {
-            line.expect("->` with an action, or `vlan` or `pcp")?;
+            line.expect("->` with an action, or `vlan`, `pcp` or `gptp")?;
         }
     }
-    let action = match line.text("an action")?.as_str() {
-        "drop" => TcamAction::Drop,
-        "requeue" => TcamAction::SetQueue(line.whole("a queue", 0, 7)?),
-        "redirect" => {
-            let port = line.name("target port after `redirect`")?;
-            TcamAction::Forward {
-                port: on(port, line)?,
-                queue: None,
-                vlan: None,
-            }
-        }
-        other => return Err(line.unknown("rule action", other, "drop, redirect, requeue")),
-    };
-    let (offset, value, mask) = tag_match(vlan, pcp);
+    let (action, edits) = rule_actions(line, ports)?;
+    let (offset, value, mask) = tag_match(vlan, pcp, gptp);
     Ok(TcamRule {
         name,
+        stage,
+        egress_ports,
+        edits,
         ingress_ports,
         offset,
         value,
@@ -395,15 +383,114 @@ fn rule(line: &mut Line, ports: &[EthPort]) -> Result<TcamRule, String> {
     })
 }
 
-/// The offset and the bytes of a VLAN tag that say `vlan` and `pcp`, and which of their bits
-/// count. Without either, one byte of which no bit counts: it takes every frame.
-fn tag_match(vlan: Option<u16>, pcp: Option<u8>) -> (u16, Vec<u8>, Vec<u8>) {
+fn port_of(port: String, line: &Line, ports: &[EthPort]) -> Result<String, String> {
+    match ports.iter().any(|p| p.name == port) {
+        true => Ok(port),
+        false => Err(line.error(format!("the switch has no port `{port}`"))),
+    }
+}
+
+/// `[p1 p2]`, or nothing.
+fn rule_ports(line: &mut Line, ports: &[EthPort]) -> Result<Vec<String>, String> {
+    let mut named = Vec::new();
+    if line.take("[") {
+        while !line.take("]") {
+            if !line.take(",") {
+                let port = line.name("a port or `]`")?;
+                named.push(port_of(port, line, ports)?);
+            }
+        }
+    }
+    Ok(named)
+}
+
+/// `set vlan 200 set dscp 46 requeue 7`: changes to the frame, and at most one action.
+fn rule_actions(
+    line: &mut Line,
+    ports: &[EthPort],
+) -> Result<(TcamAction, Vec<PacketEdit>), String> {
+    let (mut action, mut edits) = (None, Vec::new());
+    while line.end().is_err() || (action.is_none() && edits.is_empty()) {
+        if line.take("set") {
+            edits.push(packet_edit(line)?);
+            continue;
+        }
+        let word = line.text("an action")?;
+        let one = match word.as_str() {
+            "drop" => TcamAction::Drop,
+            "count" => TcamAction::Count,
+            "requeue" => TcamAction::SetQueue(line.whole("a queue", 0, 7)?),
+            "redirect" => {
+                let port = line.name("target port after `redirect`")?;
+                TcamAction::Forward {
+                    port: port_of(port, line, ports)?,
+                    queue: None,
+                    vlan: None,
+                }
+            }
+            other => {
+                let known = "count, drop, redirect, requeue, set";
+                return Err(line.unknown("rule action", other, known));
+            }
+        };
+        if action.replace(one).is_some() {
+            return Err(line.error("a rule has one action, next to what it `set`s"));
+        }
+    }
+    Ok((action.unwrap_or_default(), edits))
+}
+
+/// What follows `set`: the field and its new value.
+fn packet_edit(line: &mut Line) -> Result<PacketEdit, String> {
+    let field = line.text("a field after `set`")?;
+    let mac = |line: &mut Line| {
+        let text = line.text("a MAC address")?;
+        crate::check::parse_mac(&text)
+            .ok_or_else(|| line.error(format!("`{text}` is not a MAC address")))
+    };
+    let ip = |line: &mut Line| {
+        let text = line.text("an IP address")?;
+        let ip = text.parse().map(Ip);
+        ip.map_err(|_| line.error(format!("`{text}` is not an IP address")))
+    };
+    Ok(match field.as_str() {
+        "vlan" => PacketEdit::Vlan(line.vlan()?),
+        "pcp" => PacketEdit::Pcp(line.whole("pcp", 0, 7)?),
+        "untagged" => PacketEdit::Untag,
+        "dscp" => PacketEdit::Dscp(line.whole("dscp", 0, 63)?),
+        "dst_mac" => PacketEdit::DstMac(mac(line)?),
+        "src_mac" => PacketEdit::SrcMac(mac(line)?),
+        "dst_ip" => PacketEdit::DstIp(ip(line)?),
+        "src_ip" => PacketEdit::SrcIp(ip(line)?),
+        "dst_port" => PacketEdit::DstPort(line.whole("dst_port", 0, u16::MAX)?),
+        "src_port" => PacketEdit::SrcPort(line.whole("src_port", 0, u16::MAX)?),
+        other => {
+            let known =
+                "vlan, pcp, untagged, dscp, dst_mac, src_mac, dst_ip, src_ip, dst_port, src_port";
+            return Err(line.unknown("field", other, known));
+        }
+    })
+}
+
+/// The offset and the bytes that say `vlan`, `pcp` and gPTP, and which of their bits count. gPTP
+/// without a VLAN or priority is untagged. Without any, one byte of which no bit counts: it takes
+/// every frame.
+fn tag_match(vlan: Option<u16>, pcp: Option<u8>, gptp: bool) -> (u16, Vec<u8>, Vec<u8>) {
+    const GPTP: [u8; 2] = [0x88, 0xf7];
     if vlan.is_none() && pcp.is_none() {
-        return (0, vec![0], vec![0]);
+        return match gptp {
+            true => (TAG.1, GPTP.to_vec(), vec![0xff; 2]),
+            false => (0, vec![0], vec![0]),
+        };
     }
     let pack = |pcp: u16, vlan: u16| (pcp << 13 | vlan).to_be_bytes();
     let value = pack(pcp.unwrap_or(0).into(), vlan.unwrap_or(0));
     let mask = pack(pcp.map_or(0, |_| 7), vlan.map_or(0, |_| 0x0fff));
-    let value = [TAG.0, value].concat();
-    (TAG.1, value, [[0xff, 0xff], mask].concat())
+    let mut value = [TAG.0, value].concat();
+    let mut mask = [[0xff, 0xff], mask].concat();
+    if gptp {
+        value.extend(GPTP);
+        mask.extend([0xff; 2]);
+    }
+    (TAG.1, value, mask)
 }

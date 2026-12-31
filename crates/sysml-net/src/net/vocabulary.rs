@@ -91,6 +91,29 @@ impl Default for PipelineTrigger {
     }
 }
 
+/// An IPv4 or IPv6 address; `0.0.0.0` if nothing is said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Ip(pub std::net::IpAddr);
+
+impl Default for Ip {
+    fn default() -> Self {
+        Self(std::net::Ipv4Addr::UNSPECIFIED.into())
+    }
+}
+
+impl RustLiteral for Ip {
+    fn rust(&self) -> String {
+        format!("Ip({})", self.0.rust())
+    }
+}
+
+impl TcamStage {
+    fn is_ingress(&self) -> bool {
+        *self == Self::Ingress
+    }
+}
+
 impl TimeSource {
     fn is_oscillator(&self) -> bool {
         *self == Self::Oscillator
@@ -171,6 +194,22 @@ mod mac_text {
     }
     pub fn from_sysml(text: Sysml, warn: Warn) -> [u8; 6] {
         super::mac::from_sysml(Some(text), warn).unwrap_or_default()
+    }
+}
+
+/// An IPv4 or IPv6 address: `"10.0.0.7"`.
+mod ip_text {
+    use super::Ip;
+    use super::Warn;
+    pub type Sysml = String;
+    pub fn to_sysml(ip: &Ip) -> Sysml {
+        ip.0.to_string()
+    }
+    pub fn from_sysml(text: Sysml, warn: Warn) -> Ip {
+        text.trim().parse().map(Ip).unwrap_or_else(|_| {
+            warn(&format!("`{text}` is not an IP address"));
+            Ip::default()
+        })
     }
 }
 
@@ -575,6 +614,19 @@ pub mod net_vocabulary {
         Uniform,
         Normal,
         Exponential,
+    }
+
+    /// Where in the switch a TCAM rule looks at a frame.
+    #[sysml::enum_def(values)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub enum TcamStage {
+        /// As the frame came in, before the VLAN and address tables.
+        #[default]
+        Ingress,
+        /// As it is about to leave, once for each port it leaves by, before that port's queue. It
+        /// sees the messages of the switch itself too, gPTP among them.
+        Egress,
     }
 
     /// How the TCAM port vector modifies the destination set from the VLAN bridge.
@@ -1523,14 +1575,56 @@ pub mod net_vocabulary {
         Count,
     }
 
+    /// A change to one field of a frame. A frame without the field stays as it is. The IPv4, UDP and
+    /// TCP checksums are made right again.
+    #[sysml::data]
+    #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[serde(deny_unknown_fields)]
+    pub enum PacketEdit {
+        /// Another VLAN in the tag; a frame without a tag gets one.
+        Vlan(#[sysml::attr(name = "vid", dimensionless)] u16),
+        /// The priority in the tag, and so the queue.
+        Pcp(#[sysml::attr(name = "pcp", dimensionless, max = 7)] u8),
+        /// Take the VLAN tag off.
+        #[default]
+        Untag,
+        DstMac(#[sysml::attr(name = "mac", with = mac_text)] [u8; 6]),
+        SrcMac(#[sysml::attr(name = "mac", with = mac_text)] [u8; 6]),
+        Dscp(#[sysml::attr(name = "dscp", dimensionless, max = 63)] u8),
+        DstIp(#[sysml::attr(name = "ip", with = ip_text)] Ip),
+        SrcIp(#[sysml::attr(name = "ip", with = ip_text)] Ip),
+        /// The UDP or TCP port.
+        DstPort(#[sysml::attr(name = "l4Port", dimensionless)] u16),
+        SrcPort(#[sysml::attr(name = "l4Port", dimensionless)] u16),
+        /// The bits of `mask` at `offset` become those of `value`.
+        Bytes {
+            #[sysml::attr(dimensionless)]
+            offset: u16,
+            #[sysml::attr(with = bytes)]
+            value: Vec<u8>,
+            #[sysml::attr(with = bytes)]
+            mask: Vec<u8>,
+        },
+    }
+
     /// A ternary match on a frame's bytes: `(frame[offset + i] & mask[i]) == (value[i] & mask[i])`.
+    /// The rules of a stage are checked in order; the first match acts.
     #[sysml::part(values)]
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct TcamRule {
         #[sysml::usage_name]
         pub name: String,
-        /// Empty matches any ingress port.
+        #[serde(default, skip_serializing_if = "TcamStage::is_ingress")]
+        #[sysml::attr(default = TcamStage::Ingress)]
+        pub stage: TcamStage,
+        /// Of an egress rule: the ports it is for. Empty matches any.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[sysml::attr]
+        pub egress_ports: Vec<String>,
+        /// Empty matches any ingress port. An egress rule with ports leaves the switch's own
+        /// messages alone.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[sysml::attr]
         pub ingress_ports: Vec<String>,
@@ -1558,6 +1652,11 @@ pub mod net_vocabulary {
         pub mask: Vec<u8>,
         #[sysml::attr(name = "act")]
         pub action: TcamAction,
+        /// Changes to the frame, in order, before the action. At ingress they come before the VLAN
+        /// and address tables, which see the changed frame.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[sysml::attr]
+        pub edits: Vec<PacketEdit>,
     }
 
     /// A permanent unicast destination in the forwarding database.
@@ -1652,8 +1751,8 @@ pub mod net_vocabulary {
         #[serde(default = "super::default_parser_depth")]
         #[sysml::attr(name = "parserDepth", unit = "B", default = default_parser_depth())]
         pub parser_depth_b: u32,
-        /// Classifier rules on the frame's bytes, checked in order at ingress; the first match
-        /// acts.
+        /// Classifier rules on the frame's bytes, for frames that come in and for frames that go
+        /// out; of each kind the first match acts.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[sysml::part]
         pub tcam: Vec<TcamRule>,

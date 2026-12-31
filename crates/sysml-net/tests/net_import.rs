@@ -206,6 +206,7 @@ fn recent_model_values_round_trip() {
             value: vec![0x13, 0x8a],
             mask: vec![0xff, 0xff],
             action: TcamAction::SetPcp(2),
+            ..sysml_net::net::TcamRule::default()
         });
     }
     {

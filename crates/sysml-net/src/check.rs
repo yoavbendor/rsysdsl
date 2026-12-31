@@ -14,7 +14,7 @@ pub use sysml_ir::Severity;
 
 use serde::{Deserialize, Serialize};
 
-use crate::net::TcamAction;
+use crate::net::{PacketEdit, TcamAction, TcamRule};
 use crate::spec::{Allow, LinkSpec, LoopProtection, NetSpec, StreamSpec};
 use crate::wire;
 
@@ -397,16 +397,22 @@ fn shared_ports(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
 /// Streams whose listener throws every frame away, because its port is not in their VLAN. A rule
 /// that rewrites the VLAN on the way could still make it fit, so such networks are not checked.
 fn refused_streams(spec: &NetSpec, g: &Graph) -> Vec<Finding> {
-    let rewrites = |a: &TcamAction| match a {
-        TcamAction::Forward { vlan, .. } => vlan.is_some(),
-        _ => false,
+    let edits_vlan = |e: &PacketEdit| {
+        matches!(
+            e,
+            PacketEdit::Vlan(_) | PacketEdit::Untag | PacketEdit::Bytes { .. }
+        )
+    };
+    let rewrites = |r: &TcamRule| {
+        let by_action = matches!(r.action, TcamAction::Forward { vlan: Some(_), .. });
+        by_action || r.ingress_vlan.is_some() || r.edits.iter().any(edits_vlan)
     };
     let mut rules = spec
         .nodes
         .iter()
         .filter_map(|n| n.bridge.as_ref())
         .flat_map(|b| &b.tcam);
-    if rules.any(|r| rewrites(&r.action)) {
+    if rules.any(rewrites) {
         return Vec::new();
     }
     spec.streams

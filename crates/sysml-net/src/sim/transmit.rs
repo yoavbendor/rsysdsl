@@ -311,10 +311,15 @@ impl NetSim {
         self.enqueue_on_link(now, port, frame, q);
     }
 
-    fn enqueue_on_link(&mut self, now: u64, port: usize, frame: Frame, q: &mut EventQueue<Ev>) {
-        let p = &self.ports[port];
-        let queue = p.queue_of(&frame);
-        let (node, slot) = (p.node, frame.shared_slot);
+    fn enqueue_on_link(&mut self, now: u64, port: usize, mut frame: Frame, q: &mut EventQueue<Ev>) {
+        let (node, slot) = (self.ports[port].node, frame.shared_slot);
+        if self.nodes[node].egress_rules && !self.passes_egress_rules(now, port, &mut frame) {
+            self.abandon_shared_enqueue(node, slot);
+            let at = self.ports[port].loc;
+            self.log(now, EventKind::Drop, at, &frame, 0, 0.0, Note::TcamDrop);
+            return self.mark_lost(now, &frame, port);
+        }
+        let queue = self.ports[port].queue_of(&frame);
         let is_bridge = self.nodes[node].bridge.is_some();
         if let Some(why) = self.no_room(port, queue, &frame) {
             if is_bridge {

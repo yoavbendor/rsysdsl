@@ -156,6 +156,7 @@ fn tcam_queue_selection_composes_with_l2_and_keeps_wire_pcp() {
         value: vec![17],
         mask: vec![0xff],
         action: TcamAction::SetQueue(6),
+        ..sysml_net::net::TcamRule::default()
     });
     let mut net = fixture(bridge, 1, OTHER);
     stream(&mut net, "data", "source", "dest", 0.001, true);
@@ -189,6 +190,7 @@ fn tcam_redirect_checks_membership_of_the_rewritten_vlan() {
                 queue: None,
                 vlan: Some(vid),
             },
+            ..sysml_net::net::TcamRule::default()
         });
         let mut net = fixture(bridge, 1, OTHER);
         net.port_mut("dest", "eth").unwrap().vlans = vec![1, 21];
@@ -430,6 +432,7 @@ fn vector_rule(
             queue: Some(6),
             mirror,
         },
+        ..sysml_net::net::TcamRule::default()
     }
 }
 

@@ -11,7 +11,9 @@
 //! computed from the header, the 24 metadata bytes and the fill pattern's word sum (which has
 //! period 251 in the payload index, so a prefix table answers any range in O(1)).
 
+use super::{Ip, PacketEdit};
 use crate::rules::{is_queue, is_vlan_id, is_vlan_tag};
+use std::net::IpAddr;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -553,6 +555,140 @@ impl Packet {
         copy.window.splice_at_12(0, &[0x88, 0xa8, hi, lo]);
         copy.wire_len += 4;
         Some(copy)
+    }
+
+    /// Change one field, and the checksums over it. `false`: the frame does not have it. `pcp` is
+    /// the priority of a tag that has to be put in.
+    pub fn edit(&mut self, edit: &PacketEdit, pcp: u8) -> bool {
+        let ip = self.eth_len();
+        let v4 = match self.ethertype() {
+            ETH_IPV4 => Some(true),
+            ETH_IPV6 => Some(false),
+            _ => None,
+        };
+        let address = |address: &Ip, at_v4: usize, at_v6: usize| match (address.0, v4) {
+            (IpAddr::V4(a), Some(true)) => Some((ip + at_v4, a.octets().to_vec())),
+            (IpAddr::V6(a), Some(false)) => Some((ip + at_v6, a.octets().to_vec())),
+            _ => None,
+        };
+        let l4_port = |at: usize, port: u16| {
+            let (_, l4) = self.l4()?;
+            Some((l4 + at, port.to_be_bytes().to_vec()))
+        };
+        let field = match edit {
+            PacketEdit::Vlan(vid) if self.vlan().is_some() => return self.set_vlan_id(*vid),
+            PacketEdit::Vlan(vid) => return self.insert_vlan(*vid, pcp),
+            PacketEdit::Pcp(pcp) => return self.set_pcp(*pcp),
+            PacketEdit::Untag => return self.remove_vlan(),
+            PacketEdit::Bytes {
+                offset,
+                value,
+                mask,
+            } => return self.write(*offset as usize, value, mask),
+            PacketEdit::Dscp(dscp) => {
+                let class = dscp << 2;
+                return match v4 {
+                    Some(true) => self.write(ip + 1, &[class], &[0xfc]),
+                    Some(false) => self.write(ip, &[class >> 4, class << 4], &[0x0f, 0xc0]),
+                    None => false,
+                };
+            }
+            PacketEdit::DstMac(mac) => Some((0, mac.to_vec())),
+            PacketEdit::SrcMac(mac) => Some((6, mac.to_vec())),
+            PacketEdit::DstIp(a) => address(a, 16, 24),
+            PacketEdit::SrcIp(a) => address(a, 12, 8),
+            PacketEdit::DstPort(port) => l4_port(2, *port),
+            PacketEdit::SrcPort(port) => l4_port(0, *port),
+        };
+        field.is_some_and(|(at, value)| self.write(at, &value, &vec![0xff; value.len()]))
+    }
+
+    /// The protocol and the place of the UDP or TCP header, if this frame has it: of a datagram in
+    /// fragments only the first does.
+    fn l4(&self) -> Option<(u8, usize)> {
+        let w = &self.window[..];
+        let ip = self.eth_len();
+        let (protocol, at) = match self.ethertype() {
+            ETH_IPV4 => {
+                let first = be16(w.get(ip + 6..ip + 8)?, 0) & 0x1fff == 0;
+                let header = usize::from(w[ip] & 0x0f) * 4;
+                (first.then_some(*w.get(ip + 9)?)?, ip + header)
+            }
+            ETH_IPV6 if *w.get(ip + 6)? == 44 => {
+                let first = be16(w.get(ip + 42..ip + 44)?, 0) & 0xfff8 == 0;
+                (first.then_some(w[ip + 40])?, ip + 48)
+            }
+            ETH_IPV6 => (w[ip + 6], ip + 40),
+            _ => return None,
+        };
+        (matches!(protocol, 6 | 17) && w.len() >= at + 8).then_some((protocol, at))
+    }
+
+    /// Set the bits of `mask` at `at` to those of `value`. `false` past the window.
+    fn write(&mut self, at: usize, value: &[u8], mask: &[u8]) -> bool {
+        let end = at + value.len();
+        if value.len() != mask.len() || end > self.window.len() {
+            return false;
+        }
+        let before = self.window.to_vec();
+        for ((b, v), m) in self.window[at..end].iter_mut().zip(value).zip(mask) {
+            *b = *b & !m | v & m;
+        }
+        self.correct_checksums(&before);
+        true
+    }
+
+    /// The checksums of the frame that had `before` in its window.
+    fn correct_checksums(&mut self, before: &[u8]) {
+        let ip = self.eth_len();
+        let v4 = self.ethertype() == ETH_IPV4;
+        if v4 && self.window.len() >= ip + 20 {
+            let end = ip + usize::from(self.window[ip] & 0x0f) * 4;
+            if end >= ip + 20 && end <= self.window.len() && before[ip..end] != self.window[ip..end]
+            {
+                self.window[ip + 10..ip + 12].fill(0);
+                let sum = wire::checksum(&self.window[ip..end], 0);
+                self.window[ip + 10..ip + 12].copy_from_slice(&sum.to_be_bytes());
+            }
+        }
+        let Some((protocol, l4)) = self.l4() else {
+            return;
+        };
+        let at = l4 + if protocol == 17 { 6 } else { 16 };
+        let field = self.window.get(at..at + 2);
+        if field.is_none_or(|sum| protocol == 17 && sum == [0, 0]) {
+            return;
+        }
+        // Without the padding.
+        let length = if v4 { ip + 2 } else { ip + 4 };
+        let end = ip + usize::from(be16(&self.window, length)) + if v4 { 0 } else { 40 };
+        let end = end.min(before.len());
+        // RFC 1624: what changed is enough, so the bytes past the window do not matter.
+        let addresses = if v4 {
+            ip + 12..ip + 20
+        } else {
+            ip + 8..ip + 40
+        };
+        let old = u64::from(!be16(&self.window, at));
+        let word = |b: &[u8], i: usize| {
+            let low = b.get(i + 1).copied().unwrap_or(0);
+            u64::from(u16::from_be_bytes([b[i], low]))
+        };
+        let words = addresses.step_by(2).chain((l4..end).step_by(2));
+        let sum = words
+            .filter(|&i| i != at)
+            .map(|i| (word(before, i), word(&self.window, i)))
+            .filter(|(old, new)| old != new)
+            .map(|(old, new)| (0xffff - old) + new)
+            .sum::<u64>();
+        if sum == 0 {
+            return;
+        }
+        let new = match !fold(old + sum) {
+            0 if protocol == 17 => 0xffff,
+            new => new,
+        };
+        self.window[at..at + 2].copy_from_slice(&new.to_be_bytes());
     }
 
     /// Strip one 802.1Q tag without copying the payload. Preserves payload bytes and the 60 B minimum.

@@ -568,6 +568,7 @@ fn with_deny(net: &mut Network, inactive: bool) {
         value: vec![0x81, 0x00],
         mask: vec![0xff, 0xff],
         action: TcamAction::Drop,
+        ..sysml_net::net::TcamRule::default()
     });
     if inactive {
         b.management.as_mut().unwrap().inactive_rules = vec!["deny".into()];

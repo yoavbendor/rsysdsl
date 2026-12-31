@@ -5,10 +5,10 @@
 
 pub use crate::net::vocabulary::net_vocabulary::{
     BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IpVersion,
-    LoopProtection, MacLearning, MeterTraffic, MipiChannelSpec, PipelineInput, PipelineSpec,
-    PipelineTrigger, PortVectorMode, PowerSupply, Processor, SomeIpService, StaticGroupEntry,
-    StaticMacEntry, TcamAction, TcamEgress, TcamRule, TimestampPoint, TraceLevel, TxPattern,
-    VlanEdit, VlanTagMode,
+    LoopProtection, MacLearning, MeterTraffic, MipiChannelSpec, PacketEdit, PipelineInput,
+    PipelineSpec, PipelineTrigger, PortVectorMode, PowerSupply, Processor, SomeIpService,
+    StaticGroupEntry, StaticMacEntry, TcamAction, TcamEgress, TcamRule, TcamStage, TimestampPoint,
+    TraceLevel, TxPattern, VlanEdit, VlanTagMode,
 };
 use crate::net::{Bridge, EthPort, GptpDomain, HostStack, Nic, PortClock, PtpClock};
 use sysml_dsl::measures::*;

@@ -217,6 +217,7 @@ fn external_full_size_multicast_injection_and_pool_recycle() {
                 queue: None,
                 mirror: None,
             },
+            ..sysml_net::net::TcamRule::default()
         }],
         ..Bridge::with_ports(4)
     };
@@ -518,6 +519,7 @@ fn single_copy_multicast_shared_buffer_and_tx_done_release() {
                     queue: None,
                     mirror: None,
                 },
+                ..sysml_net::net::TcamRule::default()
             }],
             ..Bridge::with_ports(5)
         };
@@ -641,6 +643,7 @@ fn no_memory_leaks_under_loss_and_rolling_and_gptp_tcam() {
             value: vec![0x88, 0xf7],
             mask: vec![0xff, 0xff],
             action: TcamAction::Drop,
+            ..sysml_net::net::TcamRule::default()
         });
     }
     let mut sim_drop = NetSim::new(net_drop.to_spec().unwrap()).unwrap();

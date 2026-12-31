@@ -205,6 +205,32 @@ fn a_run_of_higher_priority_interrupts_one_of_lower() {
     assert_eq!(interrupted, 10);
 }
 
+/// Work waits until it starts for the first time; what interrupts it later is not counted.
+#[test]
+fn the_summary_says_how_long_work_waited_and_how_often_it_was_interrupted() {
+    let waits = |r: &RunSummary| {
+        let tasks = &cpu(r).tasks;
+        let runs = tasks.iter().find(|t| t.kind == "pipeline").unwrap();
+        (runs.wait_mean_s, runs.wait_max_s)
+    };
+    let rest = "stream video cam.eth -> ecu.eth { bytes 1000; period 10 ms; phase 1 ms }
+  pipeline first on ecu in video proc 3 ms
+  pipeline second on ecu in video proc 2 ms";
+    let (r, _) = run(&lab("processor receive 1 us", rest));
+    near(waits(&r).0, 1.5e-3);
+    near(waits(&r).1, 3e-3);
+    assert_eq!(cpu(&r).interrupted, 0);
+
+    // Two frames that no pipeline uses come during each run.
+    let rest = "stream video cam.eth -> ecu.eth { bytes 1000; period 100 ms; phase 1 ms }
+  stream alarm cam.eth -> ecu.eth { bytes 100; period 10 ms; phase 5 ms }
+  pipeline detect on ecu in video proc 20 ms";
+    let (r, _) = run(&lab("processor receive 1 us", rest));
+    assert_eq!(cpu(&r).interrupted, 20);
+    assert_eq!(waits(&r), (0.0, 0.0));
+    near(work(&r, "pipeline").1, 10.0 * 20e-3);
+}
+
 /// Of two runs that are interrupted, the one that came first goes on first.
 #[test]
 fn an_interrupted_run_keeps_its_place() {
@@ -407,6 +433,33 @@ fn a_result_without_room_is_lost() {
     assert!(last(&obs, "memoryUsed") > 30_000.0);
 }
 
+/// A result for a group behind two ports leaves by both, each time from the RAM.
+#[test]
+fn a_copy_for_each_port_takes_ram() {
+    let text = "net lab {
+  duration 0.1 s
+  warmup 0 s
+  gptp grandmaster cam
+  sensor cam [eth: 1 Gbps]
+  ecu ecu [eth, left, right: 1 Gbps] { processor receive 1 us send 1 us }
+  actuator a [eth: 1 Gbps]
+  actuator b [eth: 1 Gbps]
+  link l1 cam.eth <-> ecu.eth
+  link l2 ecu.left <-> a.eth
+  link l3 ecu.right <-> b.eth
+  stream video cam.eth -> ecu.eth { bytes 100; period 10 ms; phase 1 ms }
+  stream one ecu.left -> a.eth { bytes 1000; group \"g\" }
+  stream two ecu.right -> b.eth { bytes 1000; group \"g\" }
+  pipeline detect on ecu in video emit one proc 1 ms
+}";
+    let (r, obs) = run(&parse(text).unwrap_or_else(|e| panic!("{e}")));
+    assert!(["one", "two"]
+        .iter()
+        .all(|s| stream(&r, s).frames_delivered == 10));
+    assert_eq!(cpu(&r).max_memory_b, 2 * 1050);
+    assert_eq!(last(&obs, "memoryUsed"), 0.0);
+}
+
 /// A result that is dropped at the full queue of its NIC gives its RAM back.
 #[test]
 fn what_the_nic_drops_leaves_the_ram() {
@@ -475,6 +528,22 @@ fn a_power_failure_empties_the_ram_and_ends_the_work() {
     assert!((70..80).contains(&p.emitted), "{p:?}");
     let flight = obs.history("lab.pipelines[detect].inFlight").unwrap();
     assert!(flight.iter().all(|x| x.1 <= 3.0), "{flight:?}");
+}
+
+/// What the CPU did until the power failed is in the summary.
+#[test]
+fn a_run_that_a_power_failure_ends_took_cpu_time() {
+    let rest = "stream video cam.eth -> ecu.eth { bytes 1000; period 100 ms; phase 1 ms }
+  pipeline detect on ecu in video proc 40 ms";
+    let mut net = lab("processor receive 1 ns", rest);
+    net.power_mut("ecu").unwrap().off_at_s = Some(Seconds(0.32));
+    let (r, obs) = run(&net);
+    let busy = history(&obs, "busyCores");
+    let start = busy.iter().rfind(|x| x.1 == 1.0).unwrap().0;
+    assert!((0.301..0.302).contains(&start), "{start}");
+    let (done, took, _) = work(&r, "pipeline");
+    assert_eq!(done, 3);
+    near(took, 3.0 * 40e-3 + 0.32 - start);
 }
 
 // ---- frames of different sizes ----
