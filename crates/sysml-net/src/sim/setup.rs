@@ -598,7 +598,8 @@ fn shaper(n: &NodeSpec) -> Option<ShaperRt> {
 fn validate(spec: &NetSpec) -> Result<(), String> {
     domains::validate(spec)?;
     pipeline::validate(spec)?;
-    startup::validate(spec)
+    startup::validate(spec)?;
+    igmp::validate(spec)
 }
 
 fn check_port(p: &PortSpec, path: &str) -> Result<(), String> {

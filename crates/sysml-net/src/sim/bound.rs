@@ -1288,10 +1288,15 @@ fn largest_backlog(
         }
         let first = tx.partition_point(|&x| x <= a);
         let last = first + tx[first..].partition_point(|&x| x < b + horizon);
+        let end = utot(b + horizon) - rate * horizon;
         let (av, gv) = arrivals(a);
         let cells = (first..last).map(|k| (tx[k], &at_tx[k], &slope_tx[k]));
         for (j, (t0, av, gv)) in std::iter::once((a, &av, &gv)).chain(cells).enumerate() {
             let next = first + j;
+            // No later end can win either.
+            if t0 >= b && j > 0 && end.max(suffix[next - 1] + rate * b) - ltot < best - 1e-3 {
+                break;
+            }
             let t1 = if next < last { tx[next] } else { b + horizon };
             let cell = Rect {
                 s0: a,
@@ -1302,8 +1307,7 @@ fn largest_backlog(
             if cell.at_most(av, gv, &lval, rate) < best - 1e-3 {
                 continue;
             }
-            let v = rect_max(av, gv, &lval, alpha, rate, cell, &mut lines);
-            best = best.max(v);
+            best = best.max(rect_max(av, gv, &lval, alpha, rate, cell, &mut lines));
         }
     }
     best

@@ -545,6 +545,11 @@ pub(crate) fn copy_live_fields(from: &NetSpec, to: &mut NetSpec) {
                     port: std::mem::take(&mut y.port),
                     inactive_rules: std::mem::take(&mut y.inactive_rules),
                     cold_start: y.cold_start,
+                    // Its settings may change, not whether it is there.
+                    multicast: y
+                        .multicast
+                        .take()
+                        .and_then(|m| x.multicast.clone().or(Some(m))),
                     ..x.clone()
                 };
             }

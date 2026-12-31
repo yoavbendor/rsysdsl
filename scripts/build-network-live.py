@@ -26,6 +26,10 @@ def import_sysml(root: Path, files: list[Path], out: Path) -> None:
     )
 
 
+# What the page uses once, to read and write models: small rather than fast.
+SMALL = ["sysml-ir", "sysml-emit", "serde_json", "serde_core"]
+
+
 def build_wasm(root: Path, model_rs: Path | None = None, *, model_list: Path | None = None) -> Path:
     env = os.environ.copy()
     env.pop("RSYSDSL_LIVE_MODEL", None)
@@ -36,9 +40,10 @@ def build_wasm(root: Path, model_rs: Path | None = None, *, model_list: Path | N
         env["RSYSDSL_LIVE_MODELS"] = str(model_list.resolve())
     elif model_rs is not None:
         env["RSYSDSL_LIVE_MODEL"] = str(model_rs.resolve())
+    small = [f'--config=profile.release.package.{name}.opt-level="s"' for name in SMALL]
     build = subprocess.check_output([
         "cargo", "build", "--release", "-p", "network-live", "--lib",
-        "--target", "wasm32-unknown-unknown", "--message-format=json-render-diagnostics",
+        "--target", "wasm32-unknown-unknown", "--message-format=json-render-diagnostics", *small,
     ], cwd=root, env=env, text=True)
     wasm = [
         Path(f)

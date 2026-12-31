@@ -71,6 +71,8 @@ fn directive(
         "group" => stream.group = Some(line.text("the group's name")?),
         "group_mac" => stream.group_mac = Some(group_mac(line)?),
         "broadcast" => stream.broadcast = true,
+        "join_at" => stream.join_at_s = Some(line.span("join_at")?),
+        "leave_at" => stream.leave_at_s = Some(line.span("leave_at")?),
         "udp_multicast" => stream.udp_multicast_v4 = Some(udp_multicast(line)?),
         "ip" => {
             let versions = [("v4", IpVersion::Ipv4), ("v6", IpVersion::Ipv6)];
@@ -88,7 +90,7 @@ fn directive(
         }
         _ => {
             let known = "bytes, period, phase, deadline, udp_payload, active_fraction, lines, \
-                         pattern, group, group_mac, broadcast, udp_multicast, ip";
+                         pattern, group, group_mac, broadcast, udp_multicast, join_at, leave_at, ip";
             return Err(line.unknown("stream directive", &word, known));
         }
     }

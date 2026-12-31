@@ -1136,6 +1136,40 @@ fn err_detail(code: &str, message: impl Into<String>, detail: Value) -> ControlE
     }
 }
 
+/// What a `patch` may change while the run goes on.
+fn live_editable() -> Value {
+    json!([
+        { "path": "nodes.<node>.egress_shaper", "unit": "bit/s, B" },
+        { "path": "nodes.<node>.clock.drift_ppm", "unit": "ppm" },
+        { "path": "nodes.<node>.other_clocks.<clock>.drift_ppm", "unit": "ppm" },
+        { "path": "nodes.<node>.bridge.shared_buffer_b", "unit": "B" },
+        { "path": "nodes.<node>.bridge.fabric_latency", "unit": "s" },
+        { "path": "nodes.<node>.bridge.management.<time>.mean", "unit": "s", "time": [
+            "ptp_receive", "ptp_transmit", "timestamp_read", "servo_update", "table_write",
+            "background_work", "flash_sector_write"
+        ] },
+        { "path": "nodes.<node>.bridge.management.background_period_s", "unit": "s" },
+        { "path": "nodes.<node>.bridge.management.queue_limit", "unit": "tasks" },
+        { "path": "nodes.<node>.bridge.management.ptp_first", "unit": "bool" },
+        { "path": "nodes.<node>.bridge.management.boot_time_s", "unit": "s" },
+        { "path": "nodes.<node>.bridge.management.link_speed_bps", "unit": "bit/s" },
+        { "path": "nodes.<node>.bridge.management.multicast.<value>", "unit": "s, B or bool", "value": [
+            "message_work.mean", "forward_work.mean", "memory_b", "membership_b",
+            "query_interval_s", "max_response_s", "software_forwarding"
+        ] },
+        { "path": "nodes.<node>.bridge.management.events", "unit": "list; events later than now take effect" },
+        { "path": "nodes.<node>.ports.<port>.pcp_to_queue", "unit": "queue[8]" },
+        { "path": "nodes.<node>.ports.<port>.queue_capacity_b", "unit": "B[8]" },
+        { "path": "nodes.<node>.ports.<port>.max_frames", "unit": "frames" },
+        { "path": "nodes.<node>.ports.<port>.link_speed_bps", "unit": "bit/s" },
+        { "path": "links.<link>.propagation_delay_s", "unit": "s" },
+        { "path": "links.<link>.delay_asymmetry_s", "unit": "s" },
+        { "path": "links.<link>.bit_error_rate", "unit": "1" },
+        { "path": "links.<link>.speed_bps", "unit": "bit/s" },
+        { "path": "sim.duration_s", "unit": "s" }
+    ])
+}
+
 impl ControlSession {
     fn cmd_get_schema(&self) -> Value {
         let spec = &self.live.sim().spec;
@@ -1161,32 +1195,7 @@ impl ControlSession {
                 "streams": streams,
                 "domains": domains,
             },
-            "live_editable": [
-                { "path": "nodes.<node>.egress_shaper", "unit": "bit/s, B" },
-                { "path": "nodes.<node>.clock.drift_ppm", "unit": "ppm" },
-                { "path": "nodes.<node>.other_clocks.<clock>.drift_ppm", "unit": "ppm" },
-                { "path": "nodes.<node>.bridge.shared_buffer_b", "unit": "B" },
-                { "path": "nodes.<node>.bridge.fabric_latency", "unit": "s" },
-                { "path": "nodes.<node>.bridge.management.<time>.mean", "unit": "s", "time": [
-                    "ptp_receive", "ptp_transmit", "timestamp_read", "servo_update", "table_write",
-                    "background_work", "flash_sector_write"
-                ] },
-                { "path": "nodes.<node>.bridge.management.background_period_s", "unit": "s" },
-                { "path": "nodes.<node>.bridge.management.queue_limit", "unit": "tasks" },
-                { "path": "nodes.<node>.bridge.management.ptp_first", "unit": "bool" },
-                { "path": "nodes.<node>.bridge.management.boot_time_s", "unit": "s" },
-                { "path": "nodes.<node>.bridge.management.link_speed_bps", "unit": "bit/s" },
-                { "path": "nodes.<node>.bridge.management.events", "unit": "list; events later than now take effect" },
-                { "path": "nodes.<node>.ports.<port>.pcp_to_queue", "unit": "queue[8]" },
-                { "path": "nodes.<node>.ports.<port>.queue_capacity_b", "unit": "B[8]" },
-                { "path": "nodes.<node>.ports.<port>.max_frames", "unit": "frames" },
-                { "path": "nodes.<node>.ports.<port>.link_speed_bps", "unit": "bit/s" },
-                { "path": "links.<link>.propagation_delay_s", "unit": "s" },
-                { "path": "links.<link>.delay_asymmetry_s", "unit": "s" },
-                { "path": "links.<link>.bit_error_rate", "unit": "1" },
-                { "path": "links.<link>.speed_bps", "unit": "bit/s" },
-                { "path": "sim.duration_s", "unit": "s" }
-            ],
+            "live_editable": live_editable(),
             "structural_requires_restart": [
                 "nodes (add/remove/kind/mac/vlans/l2/tcam/host)",
                 "links (add/remove/endpoints)",

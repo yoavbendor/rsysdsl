@@ -292,6 +292,11 @@ pub struct StreamSpec {
     /// whose delivery is tracked, every other end station receives and discards it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broadcast: bool,
+    /// When the listener joins and leaves the group; `None`: at the start, and never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_at_s: Option<Seconds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leave_at_s: Option<Seconds>,
     /// The stream is one kind of service discovery message, which the simulator sends when it is
     /// due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -507,6 +512,16 @@ fn is_first(d: &usize) -> bool {
 }
 
 impl NodeSpec {
+    /// How the switch's controller directs multicast, if it does.
+    pub(crate) fn multicast_control(&self) -> Option<&crate::net::MulticastControl> {
+        self.bridge
+            .as_ref()?
+            .management
+            .as_ref()?
+            .multicast
+            .as_ref()
+    }
+
     /// The main clock, then the further ones.
     pub fn clocks(&self) -> impl Iterator<Item = &PtpClock> {
         std::iter::once(&self.clock).chain(self.other_clocks.iter().map(|c| &c.clock))

@@ -307,10 +307,10 @@ impl NetSim {
     }
 }
 
-/// Drop unmatched non-gPTP frames on `tcam_only` bridges, and on L2-less bridges after hop 1
+/// Drop unmatched frames other than link-local ones on `tcam_only` bridges, and on L2-less bridges after hop 1
 /// except `Payload::External` (which `forward_external_without_l2` routes across multiple hops).
 fn drops_unmatched(b: &Bridge, frame: &Frame) -> bool {
-    if matches!(frame.payload, Payload::Ptp { .. }) {
+    if frame.payload.is_link_local() {
         return false;
     }
     b.tcam_only

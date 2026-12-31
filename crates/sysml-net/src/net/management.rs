@@ -12,7 +12,7 @@
 //! The default times are plausible for a mid-range microcontroller that reaches the switch over
 //! a serial register bus. They are not from a data sheet: measure yours and set them.
 
-use super::SwitchManagement;
+use super::{MulticastControl, SwitchManagement};
 use crate::net::us;
 
 /// The controller's run state at the last time the run published it. Counts are since t = 0.
@@ -26,6 +26,27 @@ pub struct ManagementLive {
     pub queue: u32,
     /// Tasks and messages lost: full queue, or the CPU was booting.
     pub dropped: u64,
+}
+
+impl MulticastControl {
+    fn check(&self) -> Result<(), String> {
+        for (name, v) in [
+            ("memory", self.memory_b.0),
+            ("membershipSize", self.membership_b.0),
+        ] {
+            if !(v.is_finite() && v >= 1.0) {
+                return Err(format!("{name} must be at least 1 B"));
+            }
+        }
+        let (interval, response) = (self.query_interval_s.0, self.max_response_s.0);
+        if !(interval.is_finite() && interval >= 1e-3) {
+            return Err("queryInterval must be at least 1 ms".into());
+        }
+        if !(response >= 0.0 && response < interval) {
+            return Err("maxResponseTime must be shorter than queryInterval".into());
+        }
+        Ok(())
+    }
 }
 
 impl SwitchManagement {
@@ -49,6 +70,9 @@ impl SwitchManagement {
             if p < us(1.0) {
                 return Err("backgroundPeriod must be at least 1 us".into());
             }
+        }
+        if let Some(multicast) = &self.multicast {
+            multicast.check().map_err(|e| format!("multicast.{e}"))?;
         }
         if self.queue_limit == 0 {
             return Err("queueLimit must be at least 1".into());

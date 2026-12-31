@@ -8,9 +8,12 @@
 //! - A message the bridge sends is built by the CPU, crosses the internal port and joins the
 //!   front port's egress queue. Its egress timestamp is read back by a task of its own.
 //! - Table writes, flash writes and background work are tasks of the same CPU.
+//! - With [`crate::net::MulticastControl`] so are the messages of multicast listeners, and the
+//!   packets it forwards in software ([`super::igmp`]).
 //!
 //! Tasks run to their end, one at a time, in order of arrival (`ptp_first`: waiting gPTP first).
 
+use super::igmp::{GroupList, GroupMsg, Mac, MulticastControlSummary};
 use super::*;
 use crate::net::vocabulary::net_vocabulary::{
     handle_event, restore_settings, ControllerState, Restart, RestoreRules, SettingsSaved,
@@ -38,9 +41,19 @@ pub(super) enum McuEv {
     Event {
         ix: u16,
     },
+    /// Ask again who listens to multicast.
+    Query,
+    /// After a boot: every listener had the time to answer.
+    Learnt,
+    /// Repeat a join or leave towards the talkers of a group.
+    TellAgain {
+        mac: Mac,
+        port: u32,
+        listened: bool,
+    },
 }
 
-enum Task {
+pub(super) enum Task {
     Receive(Message),
     Transmit(Frame),
     /// Read the egress timestamp of a message that has left, and act on it.
@@ -49,21 +62,39 @@ enum Task {
     /// Write one table entry: a TCAM rule on or off, or another table's.
     Table(Option<(usize, bool)>),
     Flash,
+    /// Write back the multicast entry that a reset has cleared.
+    Restore(Mac),
+    /// Write a multicast entry as the list of listeners has it.
+    Entry(Mac),
+    /// Take in a message about multicast groups that came by a front port.
+    Group {
+        port: u32,
+        msg: GroupMsg,
+    },
+    /// Build and send one, out of these front ports.
+    GroupSend {
+        frame: Frame,
+        ports: Vec<u32>,
+    },
+    /// Forward a multicast packet in software.
+    Forward(Frame),
 }
 
-struct Message {
+pub(super) struct Message {
     at: PtpEnd,
     msg: Ptp,
     stamps: (f64, f64),
 }
 
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 8] = [
     "ptpReceive",
     "ptpTransmit",
     "timestampRead",
     "background",
     "tableWrite",
     "flashWrite",
+    "multicastMessage",
+    "multicastForward",
 ];
 
 impl Task {
@@ -73,9 +104,15 @@ impl Task {
             Task::Transmit(_) => 1,
             Task::Timestamp(_) => 2,
             Task::Background => 3,
-            Task::Table(_) => 4,
+            Task::Table(_) | Task::Restore(_) | Task::Entry(_) => 4,
             Task::Flash => 5,
+            Task::Group { .. } | Task::GroupSend { .. } => 6,
+            Task::Forward(_) => 7,
         }
+    }
+    /// Those that the CPU hands itself one by one always find room.
+    fn needs_room(&self) -> bool {
+        !matches!(self.kind(), 4 | 5)
     }
     fn is_ptp(&self) -> bool {
         self.kind() < 3
@@ -98,6 +135,7 @@ struct Running {
 /// other tasks get in between.
 enum Step {
     Rule(usize, bool),
+    Multicast(Mac),
     Table,
     Flash,
     /// The flash now holds the rules as they are.
@@ -115,6 +153,8 @@ struct Work<'a> {
     /// Per rule: is it in the table, and in the saved settings?
     active: &'a [bool],
     saved: &'a [bool],
+    /// The multicast entries that a reset has cleared.
+    cleared: Vec<Mac>,
 }
 
 impl Receives<WriteRules> for Work<'_> {
@@ -131,6 +171,8 @@ impl Receives<RestoreRules> for Work<'_> {
         let written = rules.filter(|(_, (saved, active))| **saved || **active);
         self.steps
             .extend(written.map(|(rule, (saved, _))| Step::Rule(rule, *saved)));
+        self.steps
+            .extend(self.cleared.drain(..).map(Step::Multicast));
     }
 }
 
@@ -175,8 +217,8 @@ pub(super) struct McuRt {
     other: VecDeque<Waiting>,
     running: Option<Running>,
     order: u64,
-    /// Messages on the internal port towards the CPU, and when each direction is free again.
-    arriving: VecDeque<Message>,
+    /// Frames on the internal port towards the CPU, and when each direction is free again.
+    arriving: VecDeque<Task>,
     in_free: u64,
     out_free: u64,
     in_busy_ns: u64,
@@ -196,7 +238,9 @@ pub(super) struct McuRt {
     active: Vec<bool>,
     saved: Vec<bool>,
     pub(super) forwarding: bool,
-    stats: [KindStats; 6],
+    /// If it directs multicast.
+    pub(super) groups: Option<GroupList>,
+    stats: [KindStats; 8],
     queue_max: usize,
     /// Highest queue since [`McuRt::take_queue_peak`].
     queue_peak: usize,
@@ -209,7 +253,8 @@ pub(super) struct McuRt {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ManagementTaskSummary {
-    /// `ptpReceive`, `ptpTransmit`, `timestampRead`, `background`, `tableWrite`, `flashWrite`.
+    /// `ptpReceive`, `ptpTransmit`, `timestampRead`, `background`, `tableWrite`, `flashWrite`,
+    /// `multicastMessage`, `multicastForward`.
     pub kind: String,
     pub done: u64,
     pub dropped: u64,
@@ -243,6 +288,9 @@ pub struct ManagementSummary {
     pub reboots: u32,
     pub down_s: f64,
     pub tasks: Vec<ManagementTaskSummary>,
+    /// If it directs multicast.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multicast: Option<MulticastControlSummary>,
 }
 
 pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
@@ -254,6 +302,12 @@ pub(super) fn validate(node: &NodeSpec) -> Result<(), String> {
     };
     let ports: Vec<&str> = node.ports.iter().map(|p| p.name.as_str()).collect();
     let rules: Vec<&str> = bridge.tcam.iter().map(|r| r.name.as_str()).collect();
+    if m.multicast.is_some() && (bridge.l2.is_some() || bridge.tcam_only) {
+        return Err(format!(
+            "{}.management: multicast control needs the bridge's multicast table; with `l2` or `tcamOnly` it forwards by other tables",
+            node.name
+        ));
+    }
     m.check(&ports, &rules)
         .map_err(|e| format!("{}.management: {e}", node.name))
 }
@@ -273,6 +327,7 @@ impl McuRt {
             .collect();
         Self {
             rng: Rng::for_path(seed, &path),
+            groups: m.multicast.as_ref().map(|_| GroupList::new(&path, obs)),
             loc: obs.loc(&path),
             ids: Ids {
                 busy: obs.num(format!("{path}.cpuBusy"), "1", 0.0),
@@ -373,7 +428,7 @@ impl NetSim {
         mcu.is_some_and(|m| m.is_booting()) || !self.runs(node)
     }
 
-    fn mcu_at(&mut self, at: u64, node: usize, what: McuEv, q: &mut EventQueue<Ev>) {
+    pub(super) fn mcu_at(&mut self, at: u64, node: usize, what: McuEv, q: &mut EventQueue<Ev>) {
         let m = self.mcu(node);
         let epoch = match what {
             McuEv::Arrive => 0,
@@ -394,6 +449,8 @@ impl NetSim {
             self.schedule_events(0, node, &[], q);
             if self.management(node).cold_start && self.runs(node) {
                 self.mcu_boot(0, node, true, q);
+            } else if self.directs_multicast(node) && self.runs(node) {
+                self.mcu_at(0, node, McuEv::Query, q);
             }
         }
     }
@@ -454,8 +511,8 @@ impl NetSim {
         let m = self.mcu(node);
         match what {
             McuEv::Arrive => {
-                let msg = m.arriving.pop_front().expect("a message on the port");
-                self.mcu_push(now, node, Task::Receive(msg), q);
+                let task = m.arriving.pop_front().expect("a frame on the port");
+                self.mcu_push(now, node, task, q);
             }
             McuEv::TaskDone if epoch == m.epoch => self.mcu_task_done(now, node, q),
             McuEv::FlashDone if epoch == m.epoch => {
@@ -463,6 +520,13 @@ impl NetSim {
                 self.mcu_step(now, node, q);
             }
             McuEv::Booted if epoch == m.epoch => self.mcu_booted(now, node, q),
+            McuEv::Query if epoch == m.epoch => self.on_query_timer(now, node, q),
+            McuEv::Learnt if epoch == m.epoch => self.cpu_learnt_groups(now, node, q),
+            McuEv::TellAgain {
+                mac,
+                port,
+                listened,
+            } if epoch == m.epoch => self.cpu_tells_again(now, node, (mac, port), listened, q),
             McuEv::Background if epoch == m.background_epoch => {
                 if !m.is_booting() {
                     self.mcu_push(now, node, Task::Background, q);
@@ -494,13 +558,46 @@ impl NetSim {
         (msg, stamps): (Ptp, (f64, f64)),
         q: &mut EventQueue<Ev>,
     ) {
-        let (wire, latency) = self.mcu_port_ns(at.node, bytes);
-        let m = self.mcu(at.node);
+        let task = Task::Receive(Message { at, msg, stamps });
+        self.mcu_enter(now, at.node, bytes, task, q);
+    }
+
+    /// A frame of `bytes` crosses the internal port and becomes a task of the CPU.
+    pub(super) fn mcu_enter(
+        &mut self,
+        now: u64,
+        node: usize,
+        bytes: u32,
+        task: Task,
+        q: &mut EventQueue<Ev>,
+    ) {
+        let (wire, latency) = self.mcu_port_ns(node, bytes);
+        let m = self.mcu(node);
         m.in_free = m.in_free.max(now) + wire;
         m.in_busy_ns += wire;
-        m.arriving.push_back(Message { at, msg, stamps });
+        m.arriving.push_back(task);
         let arrives = m.in_free + latency;
-        self.mcu_at(arrives, at.node, McuEv::Arrive, q);
+        self.mcu_at(arrives, node, McuEv::Arrive, q);
+    }
+
+    /// A frame of the CPU crosses the internal port, once, and joins the queues of `ports`.
+    pub(super) fn mcu_leave(
+        &mut self,
+        now: u64,
+        node: usize,
+        frame: &Frame,
+        ports: &[u32],
+        q: &mut EventQueue<Ev>,
+    ) {
+        let (wire, latency) = self.mcu_port_ns(node, frame.bytes);
+        let m = self.mcu(node);
+        m.out_free = m.out_free.max(now) + wire;
+        m.out_busy_ns += wire;
+        let at = SimTimeNs(m.out_free + latency);
+        for &port in ports {
+            let frame = frame.clone();
+            q.schedule(at, Ev::Enqueue { port, frame });
+        }
     }
 
     fn mcu_port_ns(&self, node: usize, bytes: u32) -> (u64, u64) {
@@ -544,14 +641,18 @@ impl NetSim {
 
     // ---- the CPU ----
 
-    fn mcu_push(&mut self, now: u64, node: usize, task: Task, q: &mut EventQueue<Ev>) {
+    pub(super) fn mcu_push(&mut self, now: u64, node: usize, task: Task, q: &mut EventQueue<Ev>) {
         let limit = self.management(node).queue_limit as usize;
         let m = self.mcu(node);
-        // The steps of an event are handed over one by one, so they always have room.
-        let counts = task.kind() < 4;
-        if m.is_booting() || (counts && m.running.is_some() && m.waiting() >= limit) {
+        if m.is_booting() || (task.needs_room() && m.running.is_some() && m.waiting() >= limit) {
             return self.mcu_drop(now, node, task);
         }
+        if let Task::Forward(frame) = &task {
+            if !self.cpu_keeps_packet(now, node, frame.bytes) {
+                return self.mcu_drop(now, node, task);
+            }
+        }
+        let m = self.mcu(node);
         m.order += 1;
         let (is_ptp, order) = (task.is_ptp(), m.order);
         let queue = if is_ptp { &mut m.ptp } else { &mut m.other };
@@ -582,6 +683,10 @@ impl NetSim {
                 if let Payload::Ptp { msg, .. } = frame.payload {
                     self.gptp.in_flight.release(msg);
                 }
+            }
+            Task::Forward(frame) => {
+                let port = frame.ingress_port.expect("it came in by a front port");
+                self.switch_discard(now, port, &frame, Note::ManagementDrop);
             }
             _ => {}
         }
@@ -625,8 +730,12 @@ impl NetSim {
             Task::Transmit(_) => [Some(m.ptp_transmit), None],
             Task::Timestamp(_) => [Some(m.timestamp_read), None],
             Task::Background => [Some(m.background_work), None],
-            Task::Table(_) => [Some(m.table_write), None],
+            Task::Table(_) | Task::Restore(_) | Task::Entry(_) => [Some(m.table_write), None],
             Task::Flash => [Some(m.flash_sector_write), None],
+            Task::Group { .. } | Task::GroupSend { .. } => {
+                [m.multicast.as_ref().map(|c| c.message_work), None]
+            }
+            Task::Forward(_) => [m.multicast.as_ref().map(|c| c.forward_work), None],
         };
         let rng = &mut self.mcu(node).rng;
         parts.iter().flatten().map(|d| s_to_ns(rng.sample(d))).sum()
@@ -649,13 +758,8 @@ impl NetSim {
                 self.gptp.in_flight.release(m.msg);
             }
             Task::Transmit(frame) => {
-                let (wire, latency) = self.mcu_port_ns(node, frame.bytes);
-                let m = self.mcu(node);
-                m.out_free = m.out_free.max(now) + wire;
-                m.out_busy_ns += wire;
-                let at = SimTimeNs(m.out_free + latency);
                 let port = self.routes[frame.route as usize][0];
-                q.schedule(at, Ev::Enqueue { port, frame });
+                self.mcu_leave(now, node, &frame, &[port], q);
             }
             Task::Timestamp(m) => self.on_ptp_egress(now, m.at, m.msg, m.stamps, q),
             Task::Background => {}
@@ -666,6 +770,14 @@ impl NetSim {
                 self.mcu_step(now, node, q);
             }
             Task::Flash => self.mcu_step(now, node, q),
+            Task::Restore(mac) => {
+                self.restore_multicast_entry(now, node, mac);
+                self.mcu_step(now, node, q);
+            }
+            Task::Entry(mac) => self.cpu_wrote_entry(now, node, mac, q),
+            Task::Group { port, msg } => self.cpu_group_message(now, node, (port, msg), q),
+            Task::GroupSend { frame, ports } => self.mcu_leave(now, node, &frame, &ports, q),
+            Task::Forward(frame) => self.forward_from_cpu(now, node, frame, q),
         }
         self.mcu_run(now, node, q);
     }
@@ -688,6 +800,7 @@ impl NetSim {
             let task = match step {
                 Step::Table => Task::Table(None),
                 Step::Rule(rule, on) => Task::Table(Some((rule, on))),
+                Step::Multicast(mac) => Task::Restore(mac),
                 Step::Flash => Task::Flash,
                 Step::Saved => {
                     m.saved.clone_from(&m.active);
@@ -739,6 +852,7 @@ impl NetSim {
             changes,
             active: &mcu.active,
             saved: &mcu.saved,
+            cleared: self.cleared_multicast_entries(node),
         };
         action(self.management(node), &mut work);
         let steps = work.steps;
@@ -811,6 +925,7 @@ impl NetSim {
         let (busy, queue) = (m.ids.busy, m.ids.queue);
         self.obs.set(now, busy, 0.0);
         self.obs.set(now, queue, 0.0);
+        self.forget_groups(now, node, resets_switch);
         for task in lost {
             self.mcu_drop(now, node, task);
         }
@@ -860,12 +975,16 @@ impl NetSim {
         self.note_running(now, node);
         self.mcu_work(node, Vec::new(), |_, work| restore_settings(work));
         self.mcu_step(now, node, q);
+        if self.directs_multicast(node) {
+            self.cpu_learns_groups(now, node, q);
+        }
     }
 
     // ---- results ----
 
-    /// CPU time per second that gPTP (every message in time, every port asCapable) and the
-    /// background work ask of a switch's controller.
+    /// CPU time per second that gPTP (every message in time, every port asCapable), the
+    /// background work and the groups without a place in the multicast table ask of a switch's
+    /// controller.
     fn mcu_expected_load(&self, node: usize) -> f64 {
         let m = self.management(node);
         let (rx, tx, ts) = (
@@ -876,6 +995,9 @@ impl NetSim {
         let mut load = m
             .background_period_s
             .map_or(0.0, |p| m.background_work.mean / p);
+        if let Some(control) = &m.multicast {
+            load += self.software_forwarding_rate(node) * control.forward_work.mean.0;
+        }
         for (n, rt) in self.nodes.iter().enumerate() {
             for pd in &rt.pdelay {
                 if self.ports[pd.port].external_ptp_channel {
@@ -948,6 +1070,7 @@ impl NetSim {
                             wait_max_s: k.wait_max_ns as f64 * 1e-9,
                         })
                         .collect(),
+                    multicast: m.groups.as_ref().map(GroupList::summary),
                 }
             })
             .collect()
@@ -967,6 +1090,7 @@ pub(super) fn warnings(summaries: &[ManagementSummary]) -> Vec<String> {
                 m.utilization * 100.0
             ));
         }
+        out.extend(m.multicast.iter().flat_map(|c| c.warnings(&m.path)));
         for (what, s) in [
             ("Sync residence time", m.sync_residence_max_s),
             ("Pdelay turnaround time", m.pdelay_turnaround_max_s),

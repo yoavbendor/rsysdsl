@@ -14,6 +14,8 @@
 //! latency and deadlines stay per listener: a copy dropped on one branch is lost only for the
 //! listeners below it.
 
+use super::igmp::{GroupControl, GroupMsg, Mac};
+use super::mcu::Task;
 use super::*;
 
 /// Multicast groups and the tables by which the nodes forward them.
@@ -22,13 +24,27 @@ pub(super) struct Multicast {
     pub(super) groups: Vec<McastRt>,
     /// One per node.
     tables: Vec<Mdb>,
+    /// Only if a switch's CPU directs multicast.
+    pub(super) control: Option<GroupControl>,
+}
+
+impl Multicast {
+    pub(super) fn group_label(&self, msg: GroupMsg) -> (WhatId, u32, u32, u16) {
+        let control = self.control.as_ref().expect("its message");
+        (control.what, msg.seq(), 0, 0)
+    }
 }
 
 /// A bridge's multicast forwarding table.
 #[derive(Default, Clone)]
 struct Mdb {
     /// Group MAC -> egress ports (global indices).
-    table: HashMap<[u8; 6], Vec<u32>>,
+    table: HashMap<Mac, Vec<u32>>,
+    /// What a reset of the switch core has cleared and the CPU has not written again.
+    cleared: Vec<(Mac, Vec<u32>)>,
+    /// Groups that pass here beyond `multicastEntries`.
+    without_room: Vec<usize>,
+    id_entries: Option<StateId>,
     misses: u64,
     id_misses: Option<StateId>,
     /// End stations: received group or broadcast frames not for them.
@@ -78,13 +94,17 @@ impl NetSim {
     }
 
     /// The [`Self::members`] that get what `si` sends now: a listener to an event of a service
-    /// only while it is subscribed.
-    pub(super) fn receivers(&self, si: usize) -> Vec<usize> {
+    /// only while it is subscribed, and one with a time to join or leave only while it is in the
+    /// group.
+    pub(super) fn receivers(&self, si: usize, now: u64) -> Vec<usize> {
         let mut members = self.members(si);
-        if self.discovery.is_some() {
-            members.retain(|&m| !self.not_subscribed(m));
-        }
+        members.retain(|&m| !self.not_subscribed(m) && self.listens(m, now));
         members
+    }
+
+    /// The stream is an event of a service to which nobody has subscribed.
+    pub(super) fn nobody_subscribed(&self, si: usize) -> bool {
+        self.discovery.is_some() && self.members(si).iter().all(|&m| self.not_subscribed(m))
     }
 
     /// The bridge of `node` where `route` would enter through a port other than the tree's, if any.
@@ -295,7 +315,8 @@ impl NetSim {
         }
     }
 
-    /// Apply `multicastEntries` and register the tables' states.
+    /// Apply `multicastEntries`, register the tables' states, and leave the tables of the switches
+    /// whose CPU directs multicast to it.
     fn limit_tables(&mut self) {
         for n in 0..self.nodes.len() {
             let Some(b) = &self.nodes[n].bridge else {
@@ -303,6 +324,7 @@ impl NetSim {
             };
             let cap = b.multicast_entries.map(|c| c as usize);
             let path = self.nodes[n].path.clone();
+            let directs = self.directs_multicast(n);
             let mut kept = 0;
             let mut seen = std::collections::HashSet::new();
             for g in 0..self.multicast.groups.len() {
@@ -312,6 +334,10 @@ impl NetSim {
                 }
                 if cap.is_some_and(|c| kept >= c) {
                     self.multicast.tables[n].table.remove(&mac);
+                    self.multicast.tables[n].without_room.push(g);
+                    if directs {
+                        continue; // which ones have none depends on who joins first
+                    }
                     let fate = if b.unknown_multicast == UnknownMulticast::Flood {
                         "flooded to every other port"
                     } else {
@@ -326,14 +352,20 @@ impl NetSim {
                     kept += 1;
                 }
             }
-            self.obs
-                .num(format!("{path}.multicastTable.entries"), "1", kept as f64);
+            if directs {
+                // Its CPU writes the table when listeners join.
+                self.multicast.tables[n].table.clear();
+                kept = 0;
+            }
+            let entries = format!("{path}.multicastTable.entries");
+            self.multicast.tables[n].id_entries = Some(self.obs.num(entries, "1", kept as f64));
             self.multicast.tables[n].id_misses = Some(self.obs.num(
                 format!("{path}.multicastTable.misses"),
                 "1",
                 0.0,
             ));
         }
+        self.build_group_control();
     }
 
     /// A frame of group `g` reached a node that does not listen to it. Service discovery listens
@@ -353,11 +385,88 @@ impl NetSim {
     }
 
     /// The ports that a bridge's table has for `mac`; a frame does not go back where it came from.
-    fn multicast_ports(&self, node: usize, mac: &[u8; 6], from: usize) -> Option<Vec<u32>> {
+    fn multicast_ports(&self, node: usize, mac: &Mac, from: usize) -> Option<Vec<u32>> {
         let mut ports = self.multicast.tables[node].table.get(mac)?.clone();
         ports.retain(|&p| p as usize != from);
         Some(ports)
     }
+
+    // ---- the table ----
+
+    pub(super) fn multicast_entry(&self, node: usize, mac: &Mac) -> Option<&Vec<u32>> {
+        self.multicast.tables[node].table.get(mac)
+    }
+
+    /// The groups in the table, in the order of their addresses.
+    pub(super) fn multicast_entries(&self, node: usize) -> Vec<Mac> {
+        let mut macs: Vec<Mac> = self.multicast.tables[node].table.keys().copied().collect();
+        macs.sort_unstable();
+        macs
+    }
+
+    /// Write an entry; no ports: remove it. False: the table is full.
+    pub(super) fn set_multicast_entry(
+        &mut self,
+        now: u64,
+        node: usize,
+        mac: Mac,
+        ports: Vec<u32>,
+    ) -> bool {
+        let bridge = self.nodes[node].bridge.as_ref();
+        let room = bridge.and_then(|b| b.multicast_entries);
+        let table = &mut self.multicast.tables[node].table;
+        if ports.is_empty() {
+            table.remove(&mac);
+        } else if table.contains_key(&mac) || room.is_none_or(|n| table.len() < n as usize) {
+            table.insert(mac, ports);
+        } else {
+            return false;
+        }
+        self.show_entries(now, node);
+        true
+    }
+
+    fn show_entries(&mut self, now: u64, node: usize) {
+        let t = &self.multicast.tables[node];
+        if let Some(id) = t.id_entries {
+            self.obs.set(now, id, t.table.len() as f64);
+        }
+    }
+
+    /// The switch core was reset. `restore`: the CPU will write the entries again.
+    pub(super) fn clear_multicast_table(&mut self, now: u64, node: usize, restore: bool) {
+        if self.nodes[node].l2.is_some() {
+            return; // forwards by its L2 tables
+        }
+        let t = &mut self.multicast.tables[node];
+        let mut entries: Vec<(Mac, Vec<u32>)> = t.table.drain().collect();
+        if restore {
+            t.cleared.append(&mut entries);
+            t.cleared.sort_unstable();
+        }
+        self.show_entries(now, node);
+    }
+
+    /// The entries that a reset has cleared, still to be written.
+    pub(super) fn cleared_multicast_entries(&self, node: usize) -> Vec<Mac> {
+        let cleared = &self.multicast.tables[node].cleared;
+        cleared.iter().map(|(mac, _)| *mac).collect()
+    }
+
+    pub(super) fn restore_multicast_entry(&mut self, now: u64, node: usize, mac: Mac) {
+        let cleared = &mut self.multicast.tables[node].cleared;
+        if let Some(ix) = cleared.iter().position(|(m, _)| *m == mac) {
+            let (_, ports) = cleared.remove(ix);
+            self.set_multicast_entry(now, node, mac, ports);
+        }
+    }
+
+    /// The groups (by index) that pass `node` beyond the entries its table has.
+    pub(super) fn groups_without_room(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+        self.multicast.tables[node].without_room.iter().copied()
+    }
+
+    // ---- frames ----
 
     /// A multicast copy arrived at `port`: replicate it at a bridge, deliver it at a listener.
     pub(super) fn on_mcast_rx(
@@ -368,92 +477,119 @@ impl NetSim {
         q: &mut EventQueue<Ev>,
     ) {
         let node = self.ports[port].node;
-        let g = frame.mcast as usize - 1;
-        if self.nodes[node].bridge.is_some() {
-            let mac = self.multicast.groups[g].mac;
-            let entry = if self.multicast.groups[g].flood {
-                None
-            } else {
-                self.multicast_ports(node, &mac, port)
-            };
-            let outs = match entry {
-                Some(outs) => outs,
-                None => {
-                    if !self.multicast.groups[g].flood {
-                        let t = &mut self.multicast.tables[node];
-                        t.misses += 1;
-                        if let Some(id) = t.id_misses {
-                            self.obs.set(now, id, t.misses as f64);
-                        }
-                    }
-                    let flood = self.multicast.groups[g].flood
-                        || self.nodes[node]
-                            .bridge
-                            .as_ref()
-                            .is_some_and(|b| b.unknown_multicast == UnknownMulticast::Flood);
-                    if !flood {
-                        self.switch_discard(now, port, &frame, Note::TableMiss);
-                        return;
-                    }
-                    // Every connected port of this bridge (except ingress) that admits the frame's VLAN.
-                    let base = self.nodes[node].port_base;
-                    let frame_vid = frame.pkt.as_deref().and_then(|pkt| pkt.vlan_id());
-                    (base..self.ports.len())
-                        .take_while(|&p| self.ports[p].node == node)
-                        .filter(|&p| {
-                            if p == port || self.ports[p].peer.is_none() {
-                                return false;
-                            }
-                            let Some(vid) = frame_vid else {
-                                return true;
-                            };
-                            let local = p - base;
-                            let vlans = &self.spec.nodes[node].ports[local].vlans;
-                            vlans.is_empty() || vlans.contains(&vid)
-                        })
-                        .map(|p| p as u32)
-                        .collect()
-                }
-            };
-            let mut frame = frame;
-            if let Some(hops) = frame.switch_hops.as_mut() {
-                if *hops == 0 {
-                    self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
-                    return;
-                }
-                *hops -= 1;
-            }
-            if let Some(copies) = &mut self.copies {
-                copies.branch(&frame, outs.len());
-            }
-            if outs.is_empty() {
-                if self.copies.is_some() {
-                    self.settle_copy(now, &frame, None);
-                } else if let Some(up) = self.ports[port].peer {
-                    self.mark_lost(now, &frame, up);
-                }
-                return;
-            }
-            let lat = {
-                let n = &mut self.nodes[node];
-                match &n.bridge {
-                    Some(b) => s_to_ns(n.rng.sample(&b.fabric_latency)),
-                    None => 0,
-                }
-            };
-            let shared_slot = if outs.len() > 1 {
-                self.alloc_shared_slot(node, frame.bytes, outs.len())
-            } else {
-                0
-            };
-            for out in outs {
-                let mut frame = frame.clone();
-                frame.shared_slot = shared_slot;
-                let lat = lat + self.held_for_faster_port(out as usize, &frame);
-                self.enqueue_after(now, lat, out as usize, frame, q);
-            }
-            return;
+        if self.nodes[node].bridge.is_none() {
+            return self.receive_multicast(now, port, frame, q);
         }
+        let group = &self.multicast.groups[frame.mcast as usize - 1];
+        let (mac, broadcast) = (group.mac, group.flood);
+        let entry = match broadcast {
+            true => None,
+            false => self.multicast_ports(node, &mac, port),
+        };
+        if entry.is_none() && !broadcast {
+            let t = &mut self.multicast.tables[node];
+            t.misses += 1;
+            if let Some(id) = t.id_misses {
+                self.obs.set(now, id, t.misses as f64);
+            }
+            if self.forwards_in_software(node) {
+                let bytes = frame.bytes;
+                return self.mcu_enter(now, node, bytes, Task::Forward(frame), q);
+            }
+        }
+        let outs = entry.or_else(|| self.flooded_ports(port, &frame, broadcast));
+        let Some(outs) = outs else {
+            self.switch_discard(now, port, &frame, Note::TableMiss);
+            return;
+        };
+        let Some((frame, outs)) = self.branch(now, port, frame, outs) else {
+            return;
+        };
+        let n = &mut self.nodes[node];
+        let lat = n
+            .bridge
+            .as_ref()
+            .map_or(0, |b| s_to_ns(n.rng.sample(&b.fabric_latency)));
+        for out in outs {
+            let lat = lat + self.held_for_faster_port(out as usize, &frame);
+            self.enqueue_after(now, lat, out as usize, frame.clone(), q);
+        }
+    }
+
+    /// The CPU has handled a packet that the table had no entry for: at `at` it is back in the
+    /// switch core and goes out.
+    pub(super) fn forward_from_cpu(
+        &mut self,
+        now: u64,
+        node: usize,
+        frame: Frame,
+        q: &mut EventQueue<Ev>,
+    ) {
+        let port = frame.ingress_port.expect("it came in by a front port");
+        let known = self.cpu_looks_up(now, node, &frame);
+        let outs = known.or_else(|| self.flooded_ports(port, &frame, false));
+        let Some(outs) = outs else {
+            self.switch_discard(now, port, &frame, Note::TableMiss);
+            return;
+        };
+        if let Some((frame, outs)) = self.branch(now, port, frame, outs) {
+            self.mcu_leave(now, node, &frame, &outs, q);
+        }
+    }
+
+    /// Every connected port of the bridge, except the one the frame came by, that admits its VLAN;
+    /// `None` if the bridge drops frames of groups that it does not know.
+    fn flooded_ports(&self, port: usize, frame: &Frame, broadcast: bool) -> Option<Vec<u32>> {
+        let node = self.ports[port].node;
+        let bridge = self.nodes[node].bridge.as_ref();
+        let floods = bridge.is_some_and(|b| b.unknown_multicast == UnknownMulticast::Flood);
+        if !(broadcast || floods) {
+            return None;
+        }
+        let base = self.nodes[node].port_base;
+        let frame_vid = frame.pkt.as_deref().and_then(|pkt| pkt.vlan_id());
+        let admits = |p: usize| {
+            let vlans = &self.spec.nodes[node].ports[p - base].vlans;
+            frame_vid.is_none_or(|vid| vlans.is_empty() || vlans.contains(&vid))
+        };
+        let ports = self.connected_ports(node).into_iter();
+        let ports = ports.filter(|&p| p != port && admits(p));
+        Some(ports.map(|p| p as u32).collect())
+    }
+
+    /// One frame becomes a copy for each of `outs`; `None` if that is none, or it has gone too far.
+    fn branch(
+        &mut self,
+        now: u64,
+        port: usize,
+        mut frame: Frame,
+        outs: Vec<u32>,
+    ) -> Option<(Frame, Vec<u32>)> {
+        if let Some(hops) = frame.switch_hops.as_mut() {
+            if *hops == 0 {
+                self.switch_discard(now, port, &frame, Note::L2ForwardingDrop);
+                return None;
+            }
+            *hops -= 1;
+        }
+        if let Some(copies) = &mut self.copies {
+            copies.branch(&frame, outs.len());
+        }
+        if outs.is_empty() {
+            self.settle_copy(now, &frame, None);
+            return None;
+        }
+        frame.shared_slot = match outs.len() {
+            1 => 0,
+            n => self.alloc_shared_slot(self.ports[port].node, frame.bytes, n),
+        };
+        Some((frame, outs))
+    }
+
+    /// A multicast copy arrived at an end station.
+    fn receive_multicast(&mut self, now: u64, port: usize, frame: Frame, q: &mut EventQueue<Ev>) {
+        let node = self.ports[port].node;
+        let g = frame.mcast as usize - 1;
         let local_port = self.local_port(port);
         let member = self.multicast.groups[g].members.iter().copied().find(|&m| {
             let sp = &self.spec.streams[self.streams[m].spec_ix];
@@ -462,6 +598,7 @@ impl NetSim {
                     .listener_port
                     .is_none_or(|expected| expected == local_port)
         });
+        let member = member.filter(|&m| self.listens(m, now));
         let Some(m) = member else {
             self.record_unwanted(now, node, g);
             self.settle_copy(now, &frame, None);

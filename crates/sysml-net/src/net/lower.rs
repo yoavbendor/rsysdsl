@@ -585,6 +585,14 @@ fn talker_of(part: &dyn NetNode) -> Talker<'_> {
     }
 }
 
+impl Talker<'_> {
+    /// What its data rate makes of one frame.
+    fn bytes_per_frame(&self) -> Option<Bytes> {
+        let fps = self.frame_rate_hz.filter(|fps| *fps > Hertz(0.0))?;
+        Some(Bytes(self.avg_data_rate_bps?.0 / fps.0 / 8.0))
+    }
+}
+
 fn lower_streams(
     model: &[Stream],
     order: &[&NodeEntry],
@@ -608,15 +616,11 @@ fn lower_streams(
             }
         };
         let t = talker_of(order[ti].part.as_ref());
-        let bytes = match (s.bytes_per_frame, t.avg_data_rate_bps, t.frame_rate_hz) {
-            (Some(b), _, _) => b,
-            (None, Some(rate), Some(fps)) if fps > Hertz(0.0) => Bytes(rate.0 / fps.0 / 8.0),
-            _ => {
-                w.push(format!(
-                    "{ctx}: no bytesPerFrame and the talker has no avgDataRate/frameRate; stream not simulated"
-                ));
-                continue;
-            }
+        let Some(bytes) = s.bytes_per_frame.or_else(|| t.bytes_per_frame()) else {
+            w.push(format!(
+                "{ctx}: no bytesPerFrame and the talker has no avgDataRate/frameRate; stream not simulated"
+            ));
+            continue;
         };
         let own = s.release.clone();
         let mut release = own.or_else(|| t.release.cloned()).unwrap_or_default();
@@ -653,6 +657,8 @@ fn lower_streams(
             traffic,
             allocated_links: Vec::new(),
             broadcast: s.broadcast,
+            join_at_s: s.join_at_s,
+            leave_at_s: s.leave_at_s,
             group: s.group.clone().filter(|g| !g.is_empty()),
             group_mac: s.group_mac,
             udp_multicast_v4: s.udp_multicast_v4,
