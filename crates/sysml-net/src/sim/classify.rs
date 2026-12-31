@@ -34,6 +34,10 @@ pub(super) fn validate_queue_maps(node: &NodeSpec) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn has_egress_rules(bridge: &super::Bridge) -> bool {
+    bridge.tcam.iter().any(|r| r.stage == TcamStage::Egress)
+}
+
 /// Whether a rule's ports, stage and edits go together.
 fn validate_stage(node: &NodeSpec, rule: &TcamRule, depth: u32) -> Result<(), String> {
     let mut ports = rule.ingress_ports.iter().chain(&rule.egress_ports);

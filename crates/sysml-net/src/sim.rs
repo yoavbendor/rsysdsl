@@ -455,6 +455,8 @@ struct NodeRt {
     id_reasm: StateId,
     id_reasm_drops: StateId,
     /// Hits of each of the bridge's TCAM rules (`<node>.tcam[<rule>].hits`).
+    /// Whether a TCAM rule acts on the frames that leave.
+    egress_rules: bool,
     tcam_ids: Vec<StateId>,
     tcam_counters: BTreeMap<u16, StateId>,
 }

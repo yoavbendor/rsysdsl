@@ -313,7 +313,7 @@ impl NetSim {
 
     fn enqueue_on_link(&mut self, now: u64, port: usize, mut frame: Frame, q: &mut EventQueue<Ev>) {
         let (node, slot) = (self.ports[port].node, frame.shared_slot);
-        if !self.passes_egress_rules(now, port, &mut frame) {
+        if self.nodes[node].egress_rules && !self.passes_egress_rules(now, port, &mut frame) {
             self.abandon_shared_enqueue(node, slot);
             let at = self.ports[port].loc;
             self.log(now, EventKind::Drop, at, &frame, 0, 0.0, Note::TcamDrop);
