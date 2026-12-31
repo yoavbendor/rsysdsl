@@ -30,21 +30,32 @@ pub struct CaptureRecord {
 pub struct CaptureTimes {
     /// Domain number and TAI nanoseconds read on the modeled clock serving this port.
     pub port_tai: Option<(u8, u64)>,
-    /// POSIX UTC nanoseconds when the host handled the capture event.
+    /// POSIX UTC nanoseconds when the host handled the capture event; only read for a sink that
+    /// asks for it ([`CaptureSink::wants_host_time`]).
     pub host_utc_ns: Option<u64>,
 }
 
+/// What the packet times of a PCAPNG file are.
 #[derive(Clone, Copy, Default)]
 pub enum CaptureTimebase {
+    /// Simulation time since the start.
     #[default]
     Elapsed,
+    /// TAI on the modeled clock of the packet's port.
     Port,
+    /// UTC on the computer that runs the simulation.
     Host,
 }
 
 /// A consumer may stream captures to disk without accumulating a run in memory.
 pub trait CaptureSink {
     fn record(&mut self, record: &CaptureRecord) -> std::io::Result<()>;
+    /// Whether [`CaptureTimes::host_utc_ns`] is to be read. It differs in every run, so a file
+    /// that has it is never the same twice.
+    fn wants_host_time(&self) -> bool {
+        false
+    }
+    /// [`Self::record`], with what other clocks showed at that moment.
     fn record_with_times(
         &mut self,
         record: &CaptureRecord,
@@ -96,6 +107,26 @@ impl<W: std::io::Write> PcapNgWriter<W> {
     }
 }
 
+/// Where the bytes are from, and what the clocks beside the packet time showed.
+fn packet_comment(record: &CaptureRecord, times: CaptureTimes) -> String {
+    use std::fmt::Write as _;
+    let mut comment = match record.packet.provenance() {
+        crate::packet::PacketProvenance::Supplied => "rsysdsl: supplied bytes",
+        crate::packet::PacketProvenance::Synthetic => "rsysdsl: synthetic bytes",
+    }
+    .to_string();
+    if times.port_tai.is_some() || times.host_utc_ns.is_some() {
+        let _ = write!(comment, "; sim_elapsed_ns={}", record.time.0);
+    }
+    if let Some((domain, ns)) = times.port_tai {
+        let _ = write!(comment, "; port_domain={domain}; port_tai_ns={ns}");
+    }
+    if let Some(ns) = times.host_utc_ns {
+        let _ = write!(comment, "; host_utc_ns={ns}");
+    }
+    comment
+}
+
 impl<W: std::io::Write> CaptureSink for PcapNgWriter<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.output.flush()
@@ -103,6 +134,10 @@ impl<W: std::io::Write> CaptureSink for PcapNgWriter<W> {
 
     fn record(&mut self, record: &CaptureRecord) -> std::io::Result<()> {
         self.record_with_times(record, CaptureTimes::default())
+    }
+
+    fn wants_host_time(&self) -> bool {
+        matches!(self.timebase, CaptureTimebase::Host)
     }
 
     fn record_with_times(
@@ -147,21 +182,7 @@ impl<W: std::io::Write> CaptureSink for PcapNgWriter<W> {
             Direction::Ingress => 1,
             Direction::Egress => 2,
         };
-        let provenance = match record.packet.provenance() {
-            crate::packet::PacketProvenance::Supplied => b"rsysdsl: supplied bytes".as_slice(),
-            crate::packet::PacketProvenance::Synthetic => b"rsysdsl: synthetic bytes".as_slice(),
-        };
-        let mut comment = String::from_utf8_lossy(provenance).into_owned();
-        if times.port_tai.is_some() || times.host_utc_ns.is_some() {
-            use std::fmt::Write as _;
-            let _ = write!(comment, "; sim_elapsed_ns={}", record.time.0);
-            if let Some((domain, ns)) = times.port_tai {
-                let _ = write!(comment, "; port_domain={domain}; port_tai_ns={ns}");
-            }
-            if let Some(ns) = times.host_utc_ns {
-                let _ = write!(comment, "; host_utc_ns={ns}");
-            }
-        }
+        let comment = packet_comment(record, times);
         let packet = pcapng::CapturedPacket {
             interface,
             raw_time: stamp,

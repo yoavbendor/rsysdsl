@@ -284,6 +284,10 @@ The bytes (`src/wire.rs`):
     timestamps alone and gets the modelled cable delay.
 
 Capture timestamps (the pcapng packet times) are elapsed simulation time, not any node's clock.
+`--capture-timebase port` writes the clock of the packet's port instead (TAI; an error on a port
+without one), and `--capture-timebase host` the UTC of the computer that runs the simulation, which
+makes each file different. Records keep the order of the simulation. The comment of each packet has
+its elapsed time and that of its port's clock in every file.
 
 ## Configuration checks
 

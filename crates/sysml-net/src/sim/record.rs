@@ -109,6 +109,15 @@ pub fn simulate_with_capture(
     Ok((summary, sim.obs, result))
 }
 
+/// The browser module has no clock of its own.
+fn host_utc_ns() -> Option<u64> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    u64::try_from(since.ok()?.as_nanos()).ok()
+}
+
 impl NetSim {
     /// Capture path of a port: `<system>.<node>.<port>`, what capture globs match.
     fn port_capture_path(&self, port: usize) -> String {
@@ -195,6 +204,22 @@ impl NetSim {
             packet: PacketBytes::new(bytes, len, PacketProvenance::Synthetic)
                 .expect("stored length equals frame length"),
         };
+        let times = self.capture_times(port, t);
+        let c = self.capture.as_mut().unwrap();
+        c.seq += 1;
+        c.pending.push(std::cmp::Reverse(PendingRecord {
+            t,
+            seq: c.seq,
+            rec,
+            times,
+        }));
+        // Records made from now on are stamped no earlier than now - horizon.
+        let before = now.saturating_sub(c.horizon_ns);
+        c.release(before);
+    }
+
+    /// What the port's clock shows at true time `t`, and the computer's now if the sink asks.
+    fn capture_times(&self, port: usize, t: u64) -> crate::capture::CaptureTimes {
         let port_rt = &self.ports[port];
         let node = &self.nodes[port_rt.node];
         let uses_port_clock =
@@ -210,28 +235,15 @@ impl NetSim {
                 let ns = spec.ptp_epoch_s as i128 * 1_000_000_000 + g.clock.read(t).round() as i128;
                 Some((spec.profile.domain_number, u64::try_from(ns).ok()?))
             });
-        #[cfg(not(target_arch = "wasm32"))]
-        let host_utc_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| u64::try_from(d.as_nanos()).ok());
-        #[cfg(target_arch = "wasm32")]
-        let host_utc_ns = None;
-        let times = crate::capture::CaptureTimes {
+        let wanted = |c: &CaptureRt| c.sink.wants_host_time();
+        let host_utc_ns = match self.capture.as_ref().is_some_and(wanted) {
+            true => host_utc_ns(),
+            false => None,
+        };
+        crate::capture::CaptureTimes {
             port_tai,
             host_utc_ns,
-        };
-        let c = self.capture.as_mut().unwrap();
-        c.seq += 1;
-        c.pending.push(std::cmp::Reverse(PendingRecord {
-            t,
-            seq: c.seq,
-            rec,
-            times,
-        }));
-        // Records made from now on are stamped no earlier than now - horizon.
-        let before = now.saturating_sub(c.horizon_ns);
-        c.release(before);
+        }
     }
 
     /// Wire bytes of a frame (destination MAC to the end of the payload, no FCS).
