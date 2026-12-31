@@ -12,7 +12,7 @@ use crate::ast::{
 };
 use crate::diag::MicroDiagnostic;
 use crate::lower::{apply_one_pkg_item, lower_attr, new_package, upsert_member, ProgramMeta};
-use crate::subject::subject;
+use crate::subject::{condition, subject};
 
 pub(crate) fn apply_ext_pkg_item(
     pkg: &mut Package,
@@ -213,9 +213,13 @@ fn lower_flow_def(d: &FlowDefDecl, pkg: &str, meta: &mut ProgramMeta) -> FlowDef
 
 fn lower_verify(d: &VerifyDecl) -> VerificationDef {
     VerificationDef {
-        name: d.name.clone(),
-        doc: d.doc.clone(),
-        subject: d.subject.as_deref().map(subject),
+        name: d.passes.name.clone(),
+        doc: d.passes.doc.clone(),
+        subject: d.passes.subject.as_deref().map(subject),
+        pass_if: d.passes.requires.first().map(|e| {
+            let e = crate::parse_util::normalize_bool_ops(e);
+            condition(&e, d.passes.subject.as_ref())
+        }),
         verifies: d
             .verifies
             .iter()

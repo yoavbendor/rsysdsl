@@ -2,6 +2,7 @@
 
 use super::*;
 use sysml_ir::names::path_names;
+use sysml_ir::Derivation;
 
 /// The type of each requirement, by the name that it is used under.
 pub(super) type Names = BTreeMap<String, String>;
@@ -21,6 +22,9 @@ pub(super) struct IndexedModel<'a> {
     pub(super) pkg_part_usages: Vec<(String, &'a PartUsage)>,
     pub(super) pkg_satisfies: Vec<(String, &'a SatisfyStmt)>,
     pub(super) pkg_allocations: Vec<(String, &'a AllocationUsage)>,
+    derivations: Vec<(String, &'a Derivation)>,
+    /// `not satisfy`, with the package that it is in.
+    denied: Vec<(String, &'a SatisfyStmt)>,
     pub(super) pkg_usage_maps: BTreeMap<String, Names>,
     pub(super) global_usage_map: BTreeMap<String, String>,
 }
@@ -50,10 +54,36 @@ fn refined_by(idx: &IndexedModel<'_>) -> Vec<BTreeSet<usize>> {
             }
         }
     }
+    for (qpkg, d) in &idx.derivations {
+        let meant = |name: &String| idx.meant_by(name, &idx.pkg_usage_maps[qpkg]);
+        for original in meant(&d.original) {
+            out[original].extend(d.derived.iter().flat_map(meant).filter(|i| *i != original));
+        }
+    }
     out
 }
 
 impl IndexedModel<'_> {
+    /// What `number` is derived from, by the `#derivation connection`s.
+    pub(super) fn originals(&self, number: usize) -> Vec<String> {
+        let is_of = |(qpkg, d): &&(String, &Derivation)| {
+            let names = &self.pkg_usage_maps[qpkg];
+            let mut derived = d.derived.iter().flat_map(|r| self.meant_by(r, names));
+            derived.any(|i| i == number)
+        };
+        let its = self.derivations.iter().filter(is_of);
+        its.map(|(_, d)| d.original.clone()).collect()
+    }
+
+    /// The requirements that something says not to satisfy.
+    pub(super) fn denied(&self) -> BTreeSet<usize> {
+        let meant = |(qpkg, s): &(String, &SatisfyStmt)| {
+            let names = &self.pkg_usage_maps[qpkg];
+            self.meant_by(&s.requirement, names).collect::<Vec<_>>()
+        };
+        self.denied.iter().flat_map(meant).collect()
+    }
+
     /// The places in `reqs` of what `reference` means where the usages `names` can be seen: a
     /// requirement of that name, or the type of a usage of that name.
     pub(super) fn meant_by(
@@ -102,14 +132,8 @@ pub(super) fn record_req_usage_map(
     }
 }
 
-fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
-    if pkg.comes_with_the_tool() {
-        return;
-    }
-    let qpkg = match prefix {
-        "" => pkg.name.clone(),
-        _ => format!("{prefix}::{}", pkg.name),
-    };
+/// The requirement usages of `pkg`, by name, and the type of each.
+fn usage_map(pkg: &Package, idx: &mut IndexedModel<'_>) -> BTreeMap<String, String> {
     let mut pkg_map = BTreeMap::new();
     for m in &pkg.members {
         let usages = match m {
@@ -121,6 +145,18 @@ fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
             record_req_usage_map(ru, &mut pkg_map, &mut idx.global_usage_map);
         }
     }
+    pkg_map
+}
+
+fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
+    if pkg.comes_with_the_tool() {
+        return;
+    }
+    let qpkg = match prefix {
+        "" => pkg.name.clone(),
+        _ => format!("{prefix}::{}", pkg.name),
+    };
+    let pkg_map = usage_map(pkg, idx);
     idx.pkg_usage_maps.insert(qpkg.clone(), pkg_map);
 
     for m in &pkg.members {
@@ -135,6 +171,8 @@ fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
             }
             PackageMember::PartDef(p) => {
                 idx.part_defs.push((pkg.name.clone(), qpkg.clone(), p));
+                let denied = p.not_satisfied.iter();
+                idx.denied.extend(denied.map(|s| (qpkg.clone(), s)));
                 idx.part_defs_by_name.entry(p.name.clone()).or_insert(p);
                 for ru in &p.requirements {
                     record_req_usage_map(ru, &mut BTreeMap::new(), &mut idx.global_usage_map);
@@ -152,10 +190,14 @@ fn walk_pkg<'a>(pkg: &'a Package, prefix: &str, idx: &mut IndexedModel<'a>) {
             }
             PackageMember::PartUsage(pu) => {
                 idx.pkg_part_usages.push((qpkg.clone(), pu));
+                let denied = pu.not_satisfied.iter();
+                idx.denied.extend(denied.map(|s| (qpkg.clone(), s)));
             }
             PackageMember::Satisfy(s) => {
                 idx.pkg_satisfies.push((qpkg.clone(), s));
             }
+            PackageMember::NotSatisfy(s) => idx.denied.push((qpkg.clone(), s)),
+            PackageMember::Derivation(d) => idx.derivations.push((qpkg.clone(), d)),
             PackageMember::Allocation(a) => {
                 idx.pkg_allocations.push((qpkg.clone(), a));
             }

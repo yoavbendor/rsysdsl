@@ -188,16 +188,8 @@ impl LifterCtx {
         lift_subject(u)
     }
 
-    pub(super) fn satisfy(
-        &mut self,
-        at: Place,
-        m: &ast::Member,
-        u: &ast::Usage,
-    ) -> Option<SatisfyStmt> {
-        if matches!(u.detail, ast::UsageDetail::Satisfy { negated: true, .. }) {
-            self.not_lifted(at, m, "not satisfy", "a requirement that is not satisfied");
-            return None;
-        }
+    /// `satisfy` and, for the caller to tell apart, `not satisfy`.
+    pub(super) fn satisfy(&mut self, at: Place, u: &ast::Usage) -> SatisfyStmt {
         self.stats.satisfy_links += 1;
         self.check_body(
             at,
@@ -222,7 +214,7 @@ impl LifterCtx {
         for value in satisfy.bindings.iter_mut().filter_map(|b| b.value.as_mut()) {
             value.omit_owner(part);
         }
-        Some(satisfy)
+        satisfy
     }
 
     pub(super) fn verify(&mut self, at: Place, u: &ast::Usage) -> VerifyStmt {

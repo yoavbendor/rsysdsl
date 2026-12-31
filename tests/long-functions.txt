@@ -135,5 +135,4 @@ sysml-view/src/product_line_view.rs module_nodes_and_edges 74
 sysml-view/src/product_line_view.rs upper_nodes 84
 sysml-view/src/viewer.rs SnapshotBuilder::convert_part_def 126
 sysml-view/src/viewer.rs SnapshotBuilder::convert_part_usage 81
-sysml-view/src/viewer.rs SnapshotBuilder::convert_requirement_def 63
 sysml-view/src/viewer.rs dim_detached_behaviour 74

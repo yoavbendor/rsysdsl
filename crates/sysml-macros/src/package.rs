@@ -413,13 +413,16 @@ fn defined(id: &Ident, member: &str, of_trait: &str, function: &str) -> TokenStr
 
 /// The member that a struct stands for, by its `#[sysml::...]` attribute.
 fn struct_member(id: &Ident, attrs: &[Attribute]) -> Option<TokenStream> {
-    let is_usage = |a: &Attribute| is_sysml_attr(a, "part") && has_flag(a, "usage");
+    let has_with = |kind: &str, flag: &str| {
+        let is_it = |a: &Attribute| is_sysml_attr(a, kind) && has_flag(a, flag);
+        attrs.iter().any(is_it)
+    };
     let has_values = |a: &Attribute| {
         is_sysml_attr(a, "interface")
             && a.parse_args::<KvArgs>()
                 .is_ok_and(|kv| kv.has_flag("values"))
     };
-    if attrs.iter().any(is_usage) {
+    if has_with("part", "usage") {
         return Some(quote!(::sysml_dsl::ir::PackageMember::PartUsage(#id::__sysml_usage())));
     }
     if let Some(def) = features_def(attrs) {
@@ -442,23 +445,19 @@ fn struct_member(id: &Ident, attrs: &[Attribute]) -> Option<TokenStream> {
         defined(id, "ActionDef", "SysmlAction", "action_def")
     } else if has(attrs, "state") {
         defined(id, "StateDef", "SysmlState", "state_def")
+    } else if has_with("requirement", "concern") {
+        defined(id, "ConcernDef", "SysmlRequirement", "requirement_def")
     } else if has(attrs, "requirement") {
         defined(id, "RequirementDef", "SysmlRequirement", "requirement_def")
     } else if has(attrs, "specification") {
         quote!(::sysml_dsl::ir::PackageMember::RequirementUsage(#id::requirement_usage()))
     } else if has(attrs, "verification") {
         quote!(::sysml_dsl::ir::PackageMember::VerificationDef(#id::verification_def()))
-    } else if attrs
-        .iter()
-        .any(|a| is_sysml_attr(a, "view") && has_flag(a, "def"))
-    {
+    } else if has_with("view", "def") {
         quote!(::sysml_dsl::ir::PackageMember::ViewDef(#id::__sysml_view_def()))
     } else if has(attrs, "view") {
         quote!(::sysml_dsl::ir::PackageMember::ViewUsage(#id::__sysml_usage()))
-    } else if attrs
-        .iter()
-        .any(|a| is_sysml_attr(a, "calc") && has_flag(a, "usage"))
-    {
+    } else if has_with("calc", "usage") {
         defined(id, "CalcUsage", "SysmlCalc", "calc_def")
     } else if has(attrs, "calc") {
         defined(id, "CalcDef", "SysmlCalc", "calc_def")
@@ -615,14 +614,33 @@ fn package_links(attrs: &[syn::Attribute]) -> syn::Result<Vec<TokenStream>> {
                     doc: #doc,
                 }
             )));
-        } else if is_sysml_attr(attr, "satisfy") {
+        } else if is_sysml_attr(attr, "derivation") {
+            let kv: KvArgs = attr.parse_args()?;
+            let name = quote_opt_str(&kv.get_str("name"));
+            let original = required(attr, &kv, "original")?;
+            required(attr, &kv, "derived")?;
+            let derived = crate::util::quote_vec_str(&kv.get_all_str("derived"));
+            members.push(quote!(::sysml_dsl::ir::PackageMember::Derivation(
+                ::sysml_dsl::ir::Derivation {
+                    name: #name,
+                    original: ::std::string::String::from(#original),
+                    derived: #derived,
+                }
+            )));
+        } else if is_sysml_attr(attr, "satisfy") || is_sysml_attr(attr, "not_satisfy") {
+            let is_met = is_sysml_attr(attr, "satisfy");
+            let kind = if is_met {
+                quote!(Satisfy)
+            } else {
+                quote!(NotSatisfy)
+            };
             let kv = attr.parse_args::<WithBody>()?.0;
             let bound = kv.body.requirement_bindings();
             let is_typed = kv.has_flag("typed");
             let requirement = required(attr, &kv, "requirement")?;
             let (by, asserted) = (quote_opt_str(&kv.get_str("by")), kv.has_flag("assert"));
             let name = quote_opt_str(&kv.get_str("name"));
-            members.push(quote!(::sysml_dsl::ir::PackageMember::Satisfy(
+            members.push(quote!(::sysml_dsl::ir::PackageMember::#kind(
                 ::sysml_dsl::ir::SatisfyStmt {
                     asserted: #asserted,
                     is_typed: #is_typed,

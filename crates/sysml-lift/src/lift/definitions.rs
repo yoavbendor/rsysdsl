@@ -61,8 +61,10 @@ impl LifterCtx {
             ast::DefKind::Action => PackageMember::ActionDef(self.action_def(at, def)),
             ast::DefKind::State => PackageMember::StateDef(self.state_def(at, def)),
             ast::DefKind::Requirement => {
+                self.stats.requirement_defs += 1;
                 PackageMember::RequirementDef(self.requirement_def(at, def))
             }
+            ast::DefKind::Concern => PackageMember::ConcernDef(self.requirement_def(at, def)),
             ast::DefKind::Verification => {
                 PackageMember::VerificationDef(self.verification_def(at, def))
             }
@@ -338,7 +340,6 @@ impl LifterCtx {
     }
 
     fn requirement_def(&mut self, at: Place, def: &ast::Definition) -> RequirementDef {
-        self.stats.requirement_defs += 1;
         let mut out = RequirementDef {
             short_name: short_name_of(&def.id),
             name: at.owner.to_string(),
@@ -369,10 +370,27 @@ impl LifterCtx {
                     ast::UsageKind::Metadata => self.requirement_metadata(at, m, u, &mut out),
                     _ => self.unsupported_member(at, m, "requirement def"),
                 },
-                _ => self.unsupported_member(at, m, "requirement def"),
+                _ => self.involved(at, m, &mut out.involved),
             }
         }
         out
+    }
+
+    /// `stakeholder pilot : Pilot;`, `actor env : Weather;` or `frame concern : Safety;`.
+    fn involved(&mut self, at: Place, m: &ast::Member, to: &mut Involved) {
+        let (what, u, list) = match &m.kind {
+            ast::MemberKind::Stakeholder(u) => ("stakeholder", u, &mut to.stakeholders),
+            ast::MemberKind::Actor(u) => ("actor", u, &mut to.actors),
+            ast::MemberKind::FramedConcern(u) => ("concern", u, &mut to.concerns),
+            _ => return self.unsupported_member(at, m, "requirement def"),
+        };
+        // One without a type refers to a usage, which is not kept.
+        let Some(type_name) = first_typed_by(&u.declaration).0 else {
+            return self.unsupported_member(at, m, "requirement def");
+        };
+        self.check_body(at, what, u, |_| false);
+        let name = name_of(&u.declaration.id).unwrap_or_default();
+        list.push(SubjectDecl { name, type_name });
     }
 
     /// `@TBD { ... }`, `@Rationale { text = "..."; }` or `@SafetyGoal { ... }`.
@@ -416,6 +434,9 @@ impl LifterCtx {
                             _ => self.unsupported_member(at, m, "objective"),
                         }
                     }
+                }
+                ast::MemberKind::Return(u) if pass_condition(u).is_some() => {
+                    out.pass_if = pass_condition(u);
                 }
                 _ => self.unsupported_member(at, m, "verification def"),
             }

@@ -1,5 +1,6 @@
 //! What the text of a requirement says that no test can decide, or that another says too.
 
+use super::levels::Levels;
 use super::reqs::Requirements;
 use super::{warning, Finding};
 
@@ -44,6 +45,7 @@ const VAGUE: [&str; 36] = [
 ];
 
 pub(crate) fn check(reqs: &Requirements) -> Vec<Finding> {
+    let levels = Levels::of(reqs);
     let mut out = Vec::new();
     for (at, r) in reqs.all.iter().enumerate() {
         if r.decl.strength.as_deref() == Some("info") {
@@ -65,11 +67,13 @@ pub(crate) fn check(reqs: &Requirements) -> Vec<Finding> {
             let fix = "write its source above it: `/// Source: contract, section 3: \"...\"`";
             out.push(warning(reqs, at, "req_without_source", problem, fix));
         }
-        if !r.is_testable() && r.decl.tbd.is_none() {
+        // What one of the lower ones can be tested for is enough for the higher one.
+        let is_split = levels.below(at).any(|b| reqs.all[b].is_testable());
+        if !r.is_testable() && r.decl.tbd.is_none() && !is_split {
             out.push(untestable(reqs, at));
         }
     }
-    out.extend(copied(reqs));
+    out.extend(copied(reqs, &levels));
     out
 }
 
@@ -108,7 +112,7 @@ fn words_of(text: &str) -> Vec<String> {
 }
 
 /// The same sentence about the same item.
-fn copied(reqs: &Requirements) -> Vec<Finding> {
+fn copied(reqs: &Requirements, levels: &Levels) -> Vec<Finding> {
     let texts: Vec<_> = reqs.all.iter().map(|r| words_of(&r.text())).collect();
     let mut out = Vec::new();
     for (at, r) in reqs
@@ -121,6 +125,7 @@ fn copied(reqs: &Requirements) -> Vec<Finding> {
         let is_same = |other: &usize| {
             let o = &reqs.all[*other];
             texts[*other] == texts[at]
+                && !levels.are_related(*other, at)
                 && o.items == r.items
                 && !(o.is_testable() && r.is_testable())
         };

@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::names::{closest, last};
 use sysml_ir::scope::out_of_sight;
 use sysml_ir::{
-    ActionNode, InterfaceDef, Model, Package, PackageMember, PartDef, SatisfyStmt, StateDef,
+    ActionNode, InterfaceDef, Model, Package, PackageMember, PartDef, RequirementDef, SatisfyStmt,
+    StateDef,
 };
 
 use crate::check_types::{is_users, SymIndex};
@@ -81,6 +82,7 @@ fn word_of(m: &PackageMember) -> Option<(&str, &'static str)> {
         PackageMember::ActionDef(d) => (&d.name, "action"),
         PackageMember::StateDef(d) => (&d.name, "state"),
         PackageMember::RequirementDef(d) => (&d.name, "req"),
+        PackageMember::ConcernDef(d) => (&d.name, "concern"),
         PackageMember::EnumDef(d) => (&d.name, "enum"),
         PackageMember::AttributeDef(d) => (&d.name, "attr def"),
         _ => return None,
@@ -138,11 +140,8 @@ impl Check<'_, '_> {
                         self.carried(&element(&d.name), &item.name, &item.type_name);
                     }
                 }
-                PackageMember::RequirementDef(d) => {
-                    if let Some(subject) = &d.subject {
-                        let words = ["part", "item", "action", "state", "port", "interface"];
-                        self.declared(&element(&d.name), "it is about", &subject.type_name, &words);
-                    }
+                PackageMember::RequirementDef(d) | PackageMember::ConcernDef(d) => {
+                    self.requirement(&element(&d.name), d);
                 }
                 PackageMember::ItemDef(d) => {
                     for base in &d.specializes {
@@ -167,6 +166,43 @@ impl Check<'_, '_> {
         };
         let problem = format!("it imports `{target}`, but no package has that name");
         self.refuse(element, problem, fix);
+    }
+
+    fn requirement(&mut self, element: &str, d: &RequirementDef) {
+        if let Some(subject) = &d.subject {
+            let words = ["part", "item", "action", "state", "port", "interface"];
+            self.declared(element, "it is about", &subject.type_name, &words);
+        }
+        for (word, s) in d.involved.all() {
+            let how = format!("its {word} is");
+            let words: &[_] = match word {
+                "concern" => &["concern"],
+                _ => &["part", "item"],
+            };
+            self.declared(element, &how, &s.type_name, words);
+        }
+        for parent in d.refinements.iter().map(|r| &r.supplier) {
+            self.declared(element, "it refines", parent, &["req"]);
+        }
+        let others = self.idx.user_reqs.iter().map(|(_, r)| *r);
+        let known: BTreeMap<&str, &RequirementDef> = others.map(|r| (last(&r.name), r)).collect();
+        let (mut next, mut seen) = (vec![d], BTreeSet::new());
+        while let Some(r) = next.pop() {
+            let parents = r.refinements.iter();
+            let parents = parents.filter_map(|p| known.get(last(&p.supplier)));
+            next.extend(parents.filter(|p| seen.insert(&p.name)));
+        }
+        if seen.contains(&d.name) {
+            let first = |name: &&&String| **name < &d.name;
+            if seen.iter().find(first).is_none() {
+                self.diags.push(MicroDiagnostic::error(
+                    "refines_loop",
+                    element,
+                    format!("`{}` comes from itself, through what it refines", d.name),
+                    "remove one `refines`: the one from the higher to the lower level",
+                ));
+            }
+        }
     }
 
     /// What flows through a port: an item, or a value of a library type.
@@ -225,7 +261,20 @@ impl Check<'_, '_> {
         for feature in excluded {
             self.declared(element, "it names the feature", feature, &["part"]);
         }
-        for satisfy in &d.satisfies {
+        for denied in &d.not_satisfied {
+            let req = &denied.requirement;
+            self.declared(element, "it does not satisfy", req, &["req"]);
+            let is_said = |s: &SatisfyStmt| s.requirement == *req && s.by == denied.by;
+            if d.satisfies.iter().any(is_said) {
+                self.diags.push(MicroDiagnostic::error(
+                    "satisfied_and_not",
+                    element,
+                    format!("it says both `satisfy {req}` and `not satisfy {req}`"),
+                    "remove the one that is not true",
+                ));
+            }
+        }
+        for satisfy in d.satisfies.iter().chain(&d.not_satisfied) {
             if let Some(by) = &satisfy.by {
                 self.feature(element, d, by);
                 self.whose_values(element, d, satisfy, by);

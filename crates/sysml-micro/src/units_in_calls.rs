@@ -65,7 +65,7 @@ fn in_package<'a>(
                 };
                 let written = written(Env {
                     values: d.attributes.iter().filter_map(named).collect(),
-                    parts: subject::names_of(&d.subject),
+                    parts: subject::names_in_requirement(d),
                     ..Env::default()
                 });
                 written.values(&d.attributes, &mut new.attributes);
@@ -74,6 +74,14 @@ fn in_package<'a>(
                 let assumed = d.assume_constraints.iter();
                 let conditions = required.chain(assumed.zip(&mut new.assume_constraints));
                 conditions.for_each(|(old, new)| written.formula(old, DimVal::WILDCARD, new));
+            }
+            (PackageMember::VerificationDef(d), PackageMember::VerificationDef(new)) => {
+                let written = written(Env {
+                    parts: subject::names_of(&d.subject),
+                    ..Env::default()
+                });
+                let passes = d.pass_if.iter().zip(&mut new.pass_if);
+                passes.for_each(|(old, new)| written.formula(old, DimVal::WILDCARD, new));
             }
             (PackageMember::CalcDef(d), PackageMember::CalcDef(new)) if d.rate_of.is_none() => {
                 if let Some(calc) = calcs

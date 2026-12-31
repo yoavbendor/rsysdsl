@@ -5,28 +5,30 @@ use std::collections::BTreeMap;
 use sysml_core::units::{DimKind, DimVal};
 
 use super::applies::Applies;
+use super::levels::Levels;
 use super::limits::{designed, statements, Demand, Statement, Sum};
 use super::reqs::{Kind, Quantity, Requirement, Requirements};
 use super::{warning, Finding, Limit, ReviewedItem, ReviewedValue};
+use crate::ast::AttrValue;
 
 /// One statement of requirement `at`.
-struct Said<'a> {
-    at: usize,
-    statement: Statement<'a>,
+pub(crate) struct Said<'a> {
+    pub at: usize,
+    pub statement: Statement<'a>,
 }
 
 /// A number that a value has to stay below or above, and who says so.
 #[derive(Clone, Copy)]
-struct Bound {
-    limit: f64,
+pub(crate) struct Bound {
+    pub limit: f64,
     is_open: bool,
     by: usize,
 }
 
 #[derive(Default, Clone, Copy)]
-struct Range {
-    low: Option<Bound>,
-    high: Option<Bound>,
+pub(crate) struct Range {
+    pub low: Option<Bound>,
+    pub high: Option<Bound>,
 }
 
 pub(crate) fn check(reqs: &Requirements) -> Vec<Finding> {
@@ -84,7 +86,10 @@ fn is_met_by(reqs: &Requirements, demand: &Demand) -> Option<(bool, String)> {
 }
 
 /// What the requirements say of which `counts` is true; a remark demands nothing.
-fn all_said<'a>(reqs: &Requirements<'a>, counts: impl Fn(usize) -> bool) -> Vec<Said<'a>> {
+pub(crate) fn all_said<'a>(
+    reqs: &Requirements<'a>,
+    counts: impl Fn(usize) -> bool,
+) -> Vec<Said<'a>> {
     let clashes = clashes(reqs);
     // 5 kg and 5 W are the same number and cannot be compared.
     let can_compare = |s: &Statement| match &s.demand {
@@ -104,7 +109,7 @@ fn all_said<'a>(reqs: &Requirements<'a>, counts: impl Fn(usize) -> bool) -> Vec<
 }
 
 /// The limits that `demand` sets to a single value.
-fn bounds(demand: &Demand, by: usize) -> Option<(&Quantity, Range)> {
+pub(crate) fn bounds(demand: &Demand, by: usize) -> Option<(&Quantity, Range)> {
     let (sum, is_open, is_exact) = match demand {
         Demand::Sum { sum, is_below } => (sum, *is_below, false),
         Demand::Zero(sum) => (sum, false, true),
@@ -181,6 +186,21 @@ fn contradictions(reqs: &Requirements, said: &[Said], applies: &Applies) -> Vec<
     out
 }
 
+/// "; `priority` is 1 here and 3 there", if both say it.
+fn priorities(reqs: &Requirements, here: usize, there: usize) -> String {
+    let of = |at: usize| {
+        let mut attrs = reqs.all[at].decl.attrs.iter();
+        match &attrs.find(|a| a.name == "priority")?.value {
+            AttrValue::Expr(value) => Some(value),
+            _ => None,
+        }
+    };
+    match (of(here), of(there)) {
+        (Some(a), Some(b)) => format!("; `priority` is {a} here and {b} there"),
+        _ => String::new(),
+    }
+}
+
 fn contradiction(reqs: &Requirements, later: &Said, earlier: &Said, of: &str) -> Finding {
     let (now, before) = (later.statement.text, earlier.statement.text);
     if later.at == earlier.at {
@@ -197,12 +217,15 @@ fn contradiction(reqs: &Requirements, later: &Said, earlier: &Said, of: &str) ->
     let are_strict = reqs.all[later.at].is_strict() && reqs.all[earlier.at].is_strict();
     let mut f = match are_strict {
         true => {
-            let problem = format!("`{now}` contradicts {place}, which says `{before}`: no {of}");
+            let problem = format!(
+                "`{now}` contradicts {place}, which says `{before}`: no {of}{}",
+                priorities(reqs, later.at, earlier.at)
+            );
             let fix = "agree on one limit, or say when each of them holds: `assume isRaining;`";
             warning(reqs, later.at, "req_contradiction", problem, fix)
         }
         false => {
-            let problem = format!("`{now}` cannot be reached together with {place}, which says `{before}`, and not both are required");
+            let problem = format!("`{now}` cannot be reached together with {place}, which says `{before}`, and not both are required{}", priorities(reqs, later.at, earlier.at));
             let fix = "accept the one that is not required as open, or change its limit";
             warning(reqs, later.at, "req_tradeoff", problem, fix)
         }
@@ -305,9 +328,11 @@ fn repeated(reqs: &Requirements, said: &[Said], applies: &Applies) -> Vec<Findin
                 .iter()
                 .all(|b| of[a].iter().any(|a| implies(&a.demand, &b.demand)))
     };
+    let levels = Levels::of(reqs);
     let mut out = Vec::new();
     for later in &told {
-        let others = told.iter().filter(|other| *other != later);
+        let is_other = |other: &&usize| *other != later && !levels.are_related(**other, *later);
+        let others = told.iter().filter(is_other);
         let mut more = others.filter(|other| covers(**other, *later));
         let found = more.find_map(|other| match covers(*later, *other) {
             true => (other < later).then_some((*other, true)),

@@ -26,8 +26,8 @@ use crate::util::{
     analyze_rust_type, build_auto_default_impl, comment_tokens, ensure_default_derives,
     extract_doc, extract_sysml_name_override, has_no_std_mode, is_sysml_attr,
     parse_multiplicity_str, path_to_sysml_string, quote_opt_formula, quote_opt_mult, quote_opt_str,
-    quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs,
-    PathList, RefName,
+    quote_vec_names, quote_vec_str, refinement_tokens, reflect_cfg, snake_to_camel,
+    strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 use args::{AllocateArgs, ConnectArgs};
 
@@ -51,6 +51,7 @@ struct PartAttrs {
     specializes: Vec<Path>,
     performs: Vec<PerformArgs>,
     satisfies: Vec<ReqLinkArgs>,
+    not_satisfied: Vec<ReqLinkArgs>,
     verifies: Vec<ReqLinkArgs>,
     connects: Vec<ConnectArgs>,
     allocates: Vec<AllocateArgs>,
@@ -77,6 +78,8 @@ impl PartAttrs {
                 out.performs.push(attr.parse_args()?);
             } else if is("satisfy") {
                 out.satisfies.push(attr.parse_args()?);
+            } else if is("not_satisfy") {
+                out.not_satisfied.push(attr.parse_args()?);
             } else if is("verify") {
                 out.verifies.push(attr.parse_args()?);
             } else if is("connect") {
@@ -208,6 +211,7 @@ fn rcfg(kv: &KvArgs, item: &ItemStruct) -> TokenStream {
 struct Links {
     performs: Vec<TokenStream>,
     satisfies: Vec<TokenStream>,
+    not_satisfied: Vec<TokenStream>,
     verifies: Vec<TokenStream>,
     connections: Vec<TokenStream>,
     allocations: Vec<TokenStream>,
@@ -224,6 +228,11 @@ impl Links {
         };
         let performs = take(links::performs(ident, &attrs.performs));
         let satisfies = take(links::satisfies(ident, &attrs.satisfies)?);
+        let mut denied = Expanded::default();
+        for s in &attrs.not_satisfied {
+            denied.add(links::satisfy(ident, s)?);
+        }
+        let not_satisfied = take(denied);
         let verifies = take(links::verifies(ident, &attrs.verifies));
         let connections = take(links::connects(ident, &attrs.connects, reach)?);
         let allocations = take(links::allocates(ident, &attrs.allocates));
@@ -231,6 +240,7 @@ impl Links {
         Ok(Self {
             performs,
             satisfies,
+            not_satisfied,
             verifies,
             connections,
             allocations,
@@ -250,16 +260,13 @@ fn part_def(
     links: &Links,
     pl_mark: TokenStream,
 ) -> syn::Result<TokenStream> {
-    let ident = &item.ident;
-    let rcfg = rcfg(kv, item);
-    let is_abstract = kv.has_flag("abstract");
-    let is_individual = kv.has_flag("individual");
+    let (ident, rcfg) = (&item.ident, rcfg(kv, item));
+    let [is_abstract, is_individual] = ["abstract", "individual"].map(|f| kv.has_flag(f));
     let doc = quote_opt_str(&extract_doc(&item.attrs));
     let comments = comment_tokens(&item.attrs)?;
     let refinements = refinement_tokens(&item.attrs, sysml_name)?;
     let tbd = crate::tbd::tbd_vec_tokens(&item.attrs)?;
-    let bases: Vec<RefName> = attrs.specializes.iter().map(RefName::of).collect();
-    let bases = quote_vec_str(&bases);
+    let bases = quote_vec_names(&attrs.specializes);
     let fields::FieldsOut {
         attributes,
         parts,
@@ -271,6 +278,7 @@ fn part_def(
     let Links {
         performs,
         satisfies,
+        not_satisfied,
         verifies,
         connections,
         allocations,
@@ -286,8 +294,9 @@ fn part_def(
         ..
     } = attrs;
     let asil_decompositions = &attrs.asil_decompositions.model;
-    let has_values = kv.has_flag("values");
-    let fill_values = has_values.then(|| crate::values::fill_part(ident));
+    let fill_values = kv
+        .has_flag("values")
+        .then(|| crate::values::fill_part(ident));
     Ok(quote! {
         #rcfg
         impl ::sysml_dsl::ir::SysmlPart for #ident {
@@ -312,6 +321,7 @@ fn part_def(
                     exhibit_states: ::std::vec![#(#exhibits),*],
                     requirements: ::std::vec![#(#requirements),*],
                     satisfies: ::std::vec![#(#satisfies),*],
+                    not_satisfied: ::std::vec![#(#not_satisfied),*],
                     verifies: ::std::vec![#(#verifies),*],
                     refinements: ::std::vec![#(#refinements),*],
                     fmea: ::std::vec![#(#fmea),*],

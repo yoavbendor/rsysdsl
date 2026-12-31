@@ -54,11 +54,16 @@ impl LifterCtx {
             if let Some(u) = declared(m) {
                 lost.extend(lost_in_usage(m, u, holder));
             }
+            let is_derivation = |u: &ast::Usage| derivation(u).is_some();
+            let is_derivation = declared(m).is_some_and(is_derivation);
+            lost.retain(|word| !is_derivation || *word != "#metadata");
             for word in lost {
                 let detail = format!("the element is read without its `{word}`");
                 self.record(at, m.span.start, "word", detail);
             }
             match &m.kind {
+                // The marks of its ends are what makes them so.
+                MemberKind::Usage(_) if is_derivation => {}
                 MemberKind::Usage(u) => self.report_inside(at, u, usage_holder(u)),
                 MemberKind::StateSubaction {
                     action: Some(u), ..
@@ -132,6 +137,7 @@ fn declared(m: &ast::Member) -> Option<&ast::Usage> {
     match &m.kind {
         MemberKind::Usage(u) | MemberKind::Subject(u) | MemberKind::Return(u) => Some(u),
         MemberKind::RequirementVerification(u) | MemberKind::Objective(u) => Some(u),
+        MemberKind::Stakeholder(u) | MemberKind::Actor(u) | MemberKind::FramedConcern(u) => Some(u),
         MemberKind::RequirementConstraint { usage, .. } => Some(usage),
         MemberKind::StateSubaction { action, .. } => action.as_ref(),
         _ => None,
@@ -150,6 +156,10 @@ fn kept_parts(m: &ast::Member, u: &ast::Usage, holder: Holder) -> Option<&'stati
     Some(match (&m.kind, u.kind, holder) {
         _ if is_portion(u, holder) => &["second type", ":>", ":>>", "[n]"],
         (MemberKind::Subject(_) | MemberKind::Objective(_), ..) => &[],
+        (MemberKind::Stakeholder(_) | MemberKind::Actor(_) | MemberKind::FramedConcern(_), ..) => {
+            &[]
+        }
+        (MemberKind::Return(_), _, Holder::Analysis) => &[VALUE, ":>>"],
         (MemberKind::Return(_), ..) => &["[n]", VALUE, ONE],
         (MemberKind::RequirementVerification(_), ..) => &["::>"],
         (MemberKind::RequirementConstraint { .. }, ..) | (_, AssertConstraint, _) => &[],
@@ -222,6 +232,9 @@ fn keeps_type(m: &ast::Member, u: &ast::Usage, holder: Holder) -> bool {
     match (&m.kind, u.kind, holder) {
         _ if is_portion(u, holder) => true,
         (MemberKind::Return(_) | MemberKind::Subject(_), ..) => true,
+        (MemberKind::Stakeholder(_) | MemberKind::Actor(_) | MemberKind::FramedConcern(_), ..) => {
+            true
+        }
         (MemberKind::Objective(_) | MemberKind::RequirementConstraint { .. }, ..)
         | (_, AssertConstraint, _) => false,
         (MemberKind::RequirementVerification(_), ..) | (_, Satisfy, _) => {

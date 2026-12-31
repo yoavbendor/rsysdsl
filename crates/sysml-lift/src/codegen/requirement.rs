@@ -252,6 +252,13 @@ fn statements(r: &RequirementDef, types: &Types) -> String {
         let name = quoted(&s.name);
         format!("subject(name = {name}, ty = {})", types.rust(&s.type_name))
     };
+    let involved = |(word, s): (&str, &SubjectDecl)| {
+        let (name, ty) = (quoted(&s.name), quoted(&s.type_name));
+        match s.name.is_empty() {
+            true => format!("{word}(ty = {ty})"),
+            false => format!("{word}(name = {name}, ty = {ty})"),
+        }
+    };
     let refines = |rf: &RefinementDependency| {
         let (client, supplier) = (quoted(&rf.client), quoted(&rf.supplier));
         format!("refines(client = {client}, supplier = {supplier})")
@@ -260,21 +267,26 @@ fn statements(r: &RequirementDef, types: &Types) -> String {
     let all = rationale
         .map(|text| format!("rationale({})", quoted(text)))
         .chain(r.subject.iter().map(subject))
+        .chain(r.involved.all().map(involved))
         .chain(assumed.map(|c| format!("assume_constraint({})", quoted(c))))
         .chain((r.require_constraints.iter()).map(|c| format!("require_constraint({})", quoted(c))))
         .chain(r.refinements.iter().map(refines));
     all.map(|line| format!("    #[sysml::{line}]\n")).collect()
 }
 
-pub(super) fn requirement_def(r: &RequirementDef, cx: &mut Context<'_, '_>, out: &mut String) {
+pub(super) fn requirement_def(
+    r: &RequirementDef,
+    is_concern: bool,
+    cx: &mut Context<'_, '_>,
+    out: &mut String,
+) {
     let enums = &cx.features.enums;
     let rname = to_pascal_ident(&r.name);
     let bodies = requirement_bodies(&r.nested_requirements, &rname, cx, out);
     emit_doc_comments(&r.doc, "    ", out);
     let mut args = Vec::new();
-    if r.is_abstract {
-        args.push("abstract".to_string());
-    }
+    args.extend(is_concern.then(|| "concern".to_string()));
+    args.extend(r.is_abstract.then(|| "abstract".to_string()));
     if let Some(short) = &r.short_name {
         args.push(format!("id = \"{}\"", escape_rust_str(short)));
     }
@@ -342,6 +354,10 @@ pub(super) fn verification(
     for v in &v.verifies {
         let args = verify_args(v, &nested, features, defs).join(", ");
         let _ = writeln!(out, "    #[sysml::verify({args})]");
+    }
+    if let Some(passes) = &v.pass_if {
+        let passes = structure::quoted(passes);
+        let _ = writeln!(out, "    #[sysml::pass_if({passes})]");
     }
     let _ = writeln!(out, "    #[derive(Debug, Clone, Default)]");
     let _ = writeln!(out, "    pub struct {name};\n");

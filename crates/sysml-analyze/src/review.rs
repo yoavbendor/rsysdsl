@@ -478,9 +478,12 @@ fn lint_code_category(code: &str) -> &'static str {
 /// Category and fix of an audit rule that has one fix.
 pub fn audit_rule_fix(rule: &str) -> Option<(&'static str, &'static str)> {
     Some(match rule {
-        "orphan-requirement" => (
-            "traceability",
+        "orphan-requirement" => ("traceability",
             "Add `#[sysml::satisfy(req = ReqType, id = \"...\")]` on a realizing `#[sysml::part]`.",
+        ),
+        "requirement-not-satisfied" => (
+            "traceability",
+            "Change the design until it meets the requirement and write `satisfy`, or agree with its stakeholder on what it can meet.",
         ),
         "tbd-overdue" | "overdue-tbd" => (
             "tbd",

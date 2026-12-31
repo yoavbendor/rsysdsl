@@ -190,11 +190,30 @@ fn record_member(qpkg: &str, m: &PackageMember, g: &mut SemanticGraph) {
         PackageMember::FlowUsage(f) => record_flow(qpkg, f, g),
         PackageMember::Allocation(a) => record_allocation(qpkg, a, g),
         PackageMember::MetadataDef(m) => record_metadata_def(qpkg, m, g),
-        PackageMember::Satisfy(sat) => {
-            satisfies(qpkg, std::slice::from_ref(sat), g);
+        _ => record_requirement_member(qpkg, m, g),
+    }
+}
+
+/// What says something about requirements, and is not one.
+fn record_requirement_member(qpkg: &str, m: &PackageMember, g: &mut SemanticGraph) {
+    match m {
+        PackageMember::Satisfy(s) => satisfies(qpkg, std::slice::from_ref(s), g),
+        PackageMember::NotSatisfy(s) => {
+            satisfies(&format!("not: {qpkg}"), std::slice::from_ref(s), g);
+        }
+        PackageMember::Derivation(d) => g.refinements.extend(
+            (d.derived.iter()).map(|r| format!("{qpkg}: {r} is derived from {}", d.original)),
+        ),
+        PackageMember::ConcernDef(c) => record_requirement_def(qpkg, c, g),
+        PackageMember::VerificationDef(v) => {
+            constraints(
+                &format!("{qpkg}::{} passes if", v.name),
+                v.pass_if.as_slice(),
+                g,
+            );
         }
         // Compared field by field only, see `fields`.
-        PackageMember::ConnectionDef(_) | PackageMember::VerificationDef(_) => {}
+        _ => {}
     }
 }
 
@@ -246,6 +265,7 @@ fn record_part_def(qpkg: &str, p: &PartDef, g: &mut SemanticGraph) {
     }
     bindings(&qp, &p.bindings, g);
     satisfies(&qp, &p.satisfies, g);
+    satisfies(&format!("not: {qp}"), &p.not_satisfied, g);
     for ver in &p.verifies {
         g.verify_links
             .insert(format!("{qp} verify {}", norm_simple_ref(&ver.requirement)));
@@ -317,6 +337,9 @@ fn record_requirement_def(qpkg: &str, r: &RequirementDef, g: &mut SemanticGraph)
     constraints(&qr, &r.require_constraints, g);
     constraints(&format!("{qr} assumes"), &r.assume_constraints, g);
     refinements(&qr, &r.refinements, g);
+    let involved = r.involved.all();
+    g.constraints
+        .extend(involved.map(|(word, s)| format!("{qr} {word} {} : {}", s.name, s.type_name)));
 }
 
 fn record_requirement_usage(qpkg: &str, ru: &RequirementUsage, g: &mut SemanticGraph) {
@@ -419,6 +442,12 @@ fn constraints(owner: &str, texts: &[Formula], g: &mut SemanticGraph) {
     g.constraints.extend(facts);
 }
 
+/// What `owner` satisfies, and what it says not to.
+fn satisfies_or_not(owner: &str, yes: &[SatisfyStmt], no: &[SatisfyStmt], g: &mut SemanticGraph) {
+    satisfies(owner, yes, g);
+    satisfies(&format!("not: {owner}"), no, g);
+}
+
 /// Record a (possibly nested) part / ref usage and everything it owns.
 fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGraph) {
     let pname = pu
@@ -486,7 +515,7 @@ fn record_part_usage(owner: &str, sep: &str, pu: &PartUsage, g: &mut SemanticGra
     for alloc in &pu.allocations {
         record_allocation(&qp, alloc, g);
     }
-    satisfies(&qp, &pu.satisfies, g);
+    satisfies_or_not(&qp, &pu.satisfies, &pu.not_satisfied, g);
 }
 
 fn record_port(owner: &str, port: &PortUsage, g: &mut SemanticGraph) {

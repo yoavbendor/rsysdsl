@@ -18,6 +18,7 @@ fn defined(m: &PackageMember) -> Option<(&'static str, &str)> {
         PackageMember::StateDef(d) => ("state_def", &d.name),
         PackageMember::CalcDef(d) => ("calc_def", &d.name),
         PackageMember::RequirementDef(d) => ("requirement_def", &d.name),
+        PackageMember::ConcernDef(d) => ("concern_def", &d.name),
         PackageMember::RequirementUsage(u) => ("requirement", &u.name),
         PackageMember::VerificationDef(d) => ("verification_def", &d.name),
         PackageMember::MetadataDef(d) => ("metadata_def", &d.name),
@@ -151,7 +152,8 @@ fn member(
         PackageMember::ConnectionDef(d) => emit_rust_connection_def(d, cx.types, enums, out),
         PackageMember::ActionDef(d) => emit_action(d, pkg, cx, out),
         PackageMember::StateDef(d) => emit_state(d, pkg, cx.behaviors, cx.dropped, out),
-        PackageMember::RequirementDef(d) => requirement_def(d, cx, out),
+        PackageMember::RequirementDef(d) => requirement_def(d, false, cx, out),
+        PackageMember::ConcernDef(d) => requirement_def(d, true, cx, out),
         PackageMember::RequirementUsage(u) => {
             specification(u, &to_pascal_ident(&u.name), None, cx, out);
         }
@@ -179,7 +181,11 @@ fn member(
         PackageMember::PartDef(p) => emit_part(p, PartForm::default(), cx, out),
         PackageMember::PartUsage(u) => part_usage(u, cx, out),
         // On the package itself, see `emit_package_links`.
-        PackageMember::Satisfy(_) | PackageMember::Allocation(_) | PackageMember::FlowUsage(_) => {}
+        PackageMember::Satisfy(_)
+        | PackageMember::NotSatisfy(_)
+        | PackageMember::Derivation(_)
+        | PackageMember::Allocation(_)
+        | PackageMember::FlowUsage(_) => {}
         PackageMember::CalcDef(c) => calc_def(c, cx.behaviors, out),
         PackageMember::AnalysisDef(d) => emit_rust_analysis_def(d, out),
         PackageMember::AnalysisUsage(u) => emit_rust_analysis_usage(u, out),
@@ -201,7 +207,7 @@ fn attributes_of<'a>(m: &'a PackageMember, package: &'a str) -> (&'a [AttributeU
         PackageMember::FlowDef(d) => (&d.attributes, &d.name),
         PackageMember::AttributeDef(d) => (&d.attributes, &d.name),
         PackageMember::MetadataDef(d) => (&d.attributes, &d.name),
-        PackageMember::RequirementDef(d) => (&d.attributes, &d.name),
+        PackageMember::RequirementDef(d) | PackageMember::ConcernDef(d) => (&d.attributes, &d.name),
         PackageMember::AttributeUsage(a) => (std::slice::from_ref(a), package),
         _ => (&[], package),
     }

@@ -132,6 +132,8 @@ fn blast_radius(
 pub(crate) struct Coupling {
     /// Something says that it satisfies it.
     pub is_satisfied: bool,
+    /// Something says `not satisfy`.
+    pub is_denied: bool,
     /// As [`BlastRadiusReport::design_coupled`].
     pub is_coupled: bool,
     pub is_refined: bool,
@@ -141,10 +143,12 @@ pub(crate) struct Coupling {
 pub(crate) fn couplings(model: &Model) -> BTreeMap<String, Coupling> {
     let idx = index_model(model);
     let hits = search(&idx, |_| true, &part_types(&idx));
+    let denied = idx.denied();
     let of = |(i, req): (usize, &Requirement<'_>)| {
         let targets = with_refinements(&idx, i);
         let coupling = Coupling {
             is_satisfied: hits.satisfied.contains(&i),
+            is_denied: denied.contains(&i),
             is_coupled: targets.iter().any(|t| hits.coupled.contains(t)),
             is_refined: targets.len() > 1,
         };
@@ -184,6 +188,7 @@ fn impact(
     let reach = Reach::new(idx, &hits.part_defs, &part_types);
     let (logic_statements, logically_coupled) = logic(idx, &targets);
     let refinements = targets[1..].iter().map(|t| idx.reqs[*t].def.name.clone());
+    let number = target;
     let target = &idx.reqs[target];
     let id = target.def.short_name.as_ref().unwrap_or(&target.def.name);
     let mut report = BlastRadiusReport {
@@ -195,7 +200,7 @@ fn impact(
         satisfied_by: listed(hits.satisfied_by),
         bound_attributes: listed(hits.bound_attributes),
         budget_bindings: listed(hits.budget_bindings),
-        refines_upstream: listed(upstream(target.def)),
+        refines_upstream: listed(upstream(idx, number)),
         refined_by_downstream: listed(refinements.collect()),
         verified_by: listed(hits.verified_by),
         allocated_actions: listed(reach.actions()),
@@ -242,7 +247,8 @@ impl BlastRadiusReport {
 }
 
 /// The requirements that `target` refines or specializes.
-fn upstream(target: &RequirementDef) -> BTreeSet<String> {
+fn upstream(idx: &IndexedModel<'_>, number: usize) -> BTreeSet<String> {
+    let target = idx.reqs[number].def;
     let is_own = |client: &str| {
         let name = last_bare(client);
         client.trim().is_empty()
@@ -251,7 +257,9 @@ fn upstream(target: &RequirementDef) -> BTreeSet<String> {
     };
     let refined = target.refinements.iter().filter(|r| is_own(&r.client));
     let refined = refined.map(|r| r.supplier.clone());
-    refined.chain(target.specializes.iter().cloned()).collect()
+    let derived = idx.originals(number).into_iter();
+    let known = target.specializes.iter().cloned();
+    refined.chain(known).chain(derived).collect()
 }
 
 /// The type of each part of a package.

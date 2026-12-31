@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use sysml_core::units::{unit_mismatch, DimKind, DimVal};
 use sysml_ir::expr::Expr;
+use sysml_ir::names::{closest, last};
 use sysml_ir::{AttributeUsage, BudgetRole, Formula};
 
 use crate::check_types::{unit_said, SymIndex};
@@ -54,31 +55,65 @@ fn check_req_constraints<'a>(
         let env = &Env {
             values: r.attributes.iter().filter_map(named).collect(),
             truths: truths("", &r.attributes).collect(),
-            parts: subject::names_of(&r.subject),
+            parts: subject::names_in_requirement(r),
         };
         check_values(idx, calcs, env, elem, &r.attributes, diags);
-        let code = "mixed_units_constraint";
         for c in r.require_constraints.iter().chain(&r.assume_constraints) {
-            if let Err(e) = c.tree() {
-                diags.push(MicroDiagnostic::error(
-                    "bad_constraint_syntax",
-                    elem,
-                    format!("invalid constraint `{}`: {e}", c.as_str()),
-                    "use valid expression syntax (comparisons, +, -, *, /, and, or, if/then/else)",
-                ));
-                continue;
-            }
-            Infer {
-                idx,
-                calcs,
-                env,
-                code,
-                elem,
-                diags,
-            }
-            .condition(c);
+            check_condition(idx, calcs, env, elem, c, diags);
         }
     }
+    for (pkg, test) in &idx.user_tests {
+        let elem = &format!("{pkg}::{}", test.name);
+        let env = &Env {
+            parts: subject::names_of(&test.subject),
+            ..Env::default()
+        };
+        for c in test.pass_if.iter() {
+            check_condition(idx, calcs, env, elem, c, diags);
+        }
+        for verified in &test.verifies {
+            if idx.req(&verified.requirement).is_none() {
+                let name = &verified.requirement;
+                let known = idx.user_reqs.iter().map(|(_, r)| r.name.as_str());
+                let fix = match closest(last(name), known) {
+                    Some(meant) => format!("did you mean `{meant}`?"),
+                    None => format!("declare `req {name}`, or correct the name"),
+                };
+                let problem = format!("it verifies `{name}`, but no `req` has that name");
+                diags.push(MicroDiagnostic::error("unknown_name", elem, problem, fix));
+            }
+        }
+    }
+}
+
+/// What has to be true or false, with units that fit.
+fn check_condition<'a>(
+    idx: &SymIndex<'a>,
+    calcs: &'a CalcSigs,
+    env: &Env<'a>,
+    elem: &str,
+    c: &Formula,
+    diags: &mut Vec<MicroDiagnostic>,
+) {
+    if let Err(e) = c.tree() {
+        diags.push(MicroDiagnostic::error(
+            "bad_constraint_syntax",
+            elem,
+            format!("invalid constraint `{}`: {e}", c.as_str()),
+            "use valid expression syntax (comparisons, +, -, *, /, and, or, if/then/else)",
+        ));
+        return;
+    }
+    let code = "mixed_units_constraint";
+    Infer {
+        idx,
+        calcs,
+        env,
+        code,
+        elem,
+        diags,
+    }
+    .condition(c);
 }
 
 /// The names of the attributes that are true or false.

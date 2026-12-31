@@ -67,8 +67,20 @@ pub(crate) enum Named<'r> {
     Nothing,
 }
 
+/// A `verify`: when it passes, read as a requirement, and what it verifies.
+pub(crate) struct Test<'a> {
+    pub passes: Requirement<'a>,
+    pub verifies: Vec<usize>,
+}
+
 pub(crate) struct Requirements<'a> {
     pub all: Vec<Requirement<'a>>,
+    pub tests: Vec<Test<'a>>,
+    /// Each `concern`: what it is about is not compared.
+    pub concerns: Vec<Requirement<'a>>,
+    /// The unit of a quantity that one requirement says: in `current <= limit` both have the same.
+    known: BTreeMap<Quantity, Kind>,
+    is_settled: bool,
     /// Every name that the script declares in a package, but for those of requirements.
     pub declared: BTreeMap<&'a str, usize>,
     pub parts: BTreeMap<&'a str, &'a PartDecl>,
@@ -78,15 +90,23 @@ impl<'a> Requirements<'a> {
     pub fn of(script: &'a MicroScript) -> Self {
         let mut out = Self {
             all: Vec::new(),
+            tests: Vec::new(),
+            concerns: Vec::new(),
+            known: BTreeMap::new(),
+            is_settled: false,
             declared: BTreeMap::new(),
             parts: BTreeMap::new(),
         };
         for ScriptItem::Pkg(pkg) in &script.items {
             out.read(pkg, &pkg.name);
         }
+        for ScriptItem::Pkg(pkg) in &script.items {
+            out.read_tests(pkg, &pkg.name);
+        }
         for i in 0..out.all.len() {
             out.all[i].bound = out.bound(&out.all[i].decl.name);
         }
+        out.settle();
         for i in 0..out.all.len() {
             let (quantities, of_nothing) = out.named_in(&out.all[i]);
             let items = out.items_of(&out.all[i], &quantities);
@@ -96,9 +116,26 @@ impl<'a> Requirements<'a> {
         out
     }
 
+    /// Carries units over from value to value until nothing new is known.
+    fn settle(&mut self) {
+        while !self.is_settled {
+            let of = self.all.iter().flat_map(|r| self.named_in(r).0);
+            let is_sure =
+                |(q, kind): &(Quantity, Kind)| *kind != Kind::Unsure && !self.known.contains_key(q);
+            let new: Vec<_> = of.filter(is_sure).collect();
+            self.is_settled = new.is_empty();
+            for (q, kind) in new {
+                self.known.entry(q).or_insert(kind);
+            }
+        }
+    }
+
     fn read(&mut self, pkg: &'a PkgStmt, path: &str) {
         for (item, line) in pkg.items.iter().zip(&pkg.item_lines) {
-            let is_req = matches!(item, PkgItem::Req(_) | PkgItem::Verify(_));
+            let is_req = matches!(
+                item,
+                PkgItem::Req(_) | PkgItem::Verify(_) | PkgItem::Concern(_)
+            );
             if let Some(name) = item.name().filter(|_| !is_req) {
                 self.declared.entry(name).or_insert(*line);
             }
@@ -108,17 +145,26 @@ impl<'a> Requirements<'a> {
                     self.parts.insert(&part.name, part);
                 }
                 PkgItem::Req(decl) => {
-                    self.all.push(Requirement {
-                        decl,
-                        path: format!("{path}::{}", decl.name),
-                        line: *line,
-                        formulas: read(&decl.requires),
-                        conditions: read(&decl.assumes),
-                        items: Vec::new(),
-                        quantities: BTreeMap::new(),
-                        of_nothing: Vec::new(),
-                        bound: BTreeMap::new(),
-                    });
+                    self.all.push(Requirement::new(decl, path, *line));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn read_tests(&mut self, pkg: &'a PkgStmt, path: &str) {
+        for (item, line) in pkg.items.iter().zip(&pkg.item_lines) {
+            match item {
+                PkgItem::SubPkg(sub) => self.read_tests(sub, &format!("{path}::{}", sub.name)),
+                PkgItem::Concern(d) => {
+                    self.concerns.push(Requirement::new(d, path, *line));
+                }
+                PkgItem::Verify(d) => {
+                    let verified = d.verifies.iter();
+                    let verifies = verified.filter_map(|(req, _)| self.named_like(last(req)));
+                    let verifies = verifies.collect();
+                    let passes = Requirement::new(&d.passes, path, *line);
+                    self.tests.push(Test { passes, verifies });
                 }
                 _ => {}
             }
@@ -211,7 +257,9 @@ impl<'a> Requirements<'a> {
             let of = subject.map(|s| Named::Of(self.inside(s, path)));
             return of.unwrap_or(Named::Nothing);
         }
+        let actor = r.actor(first);
         let of = match subject {
+            _ if actor.is_some() => actor.map(|of| (of, rest)),
             Some(s) if first == "subject" || is_usage_of(first, s) => Some((s, rest)),
             _ if self.is_modelled(last(first)) || first.starts_with(char::is_uppercase) => {
                 Some((last(first), rest))
@@ -256,11 +304,33 @@ impl<'a> Requirements<'a> {
             Expr::If(c, a, b) => [c, a, b].iter().for_each(|e| self.condition(r, e, out)),
             Expr::Bin(_, a, b) => {
                 let kind = self.kind(r, a).or_else(|| self.kind(r, b));
-                let kind = kind.unwrap_or(Kind::Unit("1".into()));
+                let kind = kind.unwrap_or_else(|| self.shared_kind(r, a, b));
                 self.values(r, a, &kind, out);
                 self.values(r, b, &kind, out);
             }
             _ => self.values(r, e, &Kind::Truth, out),
+        }
+    }
+
+    /// What two values that are compared are, if neither says it here: as another requirement has it
+    /// for one of them.
+    fn shared_kind(&self, r: &Requirement<'_>, a: &Expr, b: &Expr) -> Kind {
+        let of = |e: &Expr| match e {
+            Expr::Ref(path) => match self.named(r, path) {
+                Named::Of(q) => Some(q),
+                _ => None,
+            },
+            _ => None,
+        };
+        let plain = Kind::Unit("1".into());
+        let Some((a, b)) = of(a).zip(of(b)) else {
+            return plain;
+        };
+        let known = self.known.get(&a).or_else(|| self.known.get(&b));
+        match known {
+            Some(kind) => kind.clone(),
+            None if self.is_settled => plain,
+            None => Kind::Unsure,
         }
     }
 
@@ -406,13 +476,41 @@ impl<'a> Requirements<'a> {
             text: r.text(),
             items: r.items.clone(),
             is_testable: r.is_testable(),
+            comes_from: r.decl.refines.clone(),
+            stakeholders: r.decl.stakeholders.iter().map(|(_, t)| t.clone()).collect(),
             is_compared: !r.formulas.is_empty() && super::limits::statements(self, r).is_all,
         })
         .collect()
     }
 }
 
-impl Requirement<'_> {
+impl<'a> Requirement<'a> {
+    fn new(decl: &'a ReqDecl, package: &str, line: usize) -> Self {
+        Self {
+            decl,
+            path: format!("{package}::{}", decl.name),
+            line,
+            formulas: read(&decl.requires),
+            conditions: read(&decl.assumes),
+            items: Vec::new(),
+            quantities: BTreeMap::new(),
+            of_nothing: Vec::new(),
+            bound: BTreeMap::new(),
+        }
+    }
+
+    /// What the actor `name` is.
+    pub fn actor(&self, name: &str) -> Option<&'a str> {
+        let actor = self.decl.actors.iter().find(|(actor, _)| actor == name);
+        actor.map(|(_, of)| last(of))
+    }
+
+    /// The types of its actors and stakeholders.
+    pub fn people(&self) -> impl Iterator<Item = &'a String> {
+        let all = self.decl.stakeholders.iter().chain(&self.decl.actors);
+        all.map(|(_, of)| of)
+    }
+
     /// How people call it: by its ID.
     pub fn label(&self) -> &str {
         self.decl.id.as_deref().unwrap_or(&self.decl.name)

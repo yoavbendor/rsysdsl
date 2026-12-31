@@ -81,7 +81,9 @@ fn in_requirement(reqs: &Requirements, r: &Requirement, tokens: &[Token]) -> Vec
         let len = (path.len() * 2).max(2) - 1;
         let is_used = !path.is_empty() && !is_declared(&tokens[at - 1]);
         if let (true, Named::Of(q)) = (is_used, named(reqs, r, &path)) {
-            let kind = r.quantities.get(&q).filter(|_| !can_stay(reqs, r, &q));
+            let of_actor = r.actor(&path[0]).is_some() && is_there(reqs, &q);
+            let can_stay = of_actor || can_stay(reqs, r, &q);
+            let kind = r.quantities.get(&q).filter(|_| !can_stay);
             if let Some(kind) = kind {
                 let (first, end) = (&tokens[at], &tokens[at + len - 1]);
                 let name = local_name(r, &q);
@@ -119,9 +121,14 @@ fn in_requirement(reqs: &Requirements, r: &Requirement, tokens: &[Token]) -> Vec
     out
 }
 
+/// Whether the model has `q`, or gets it here.
+fn is_there(reqs: &Requirements, q: &Quantity) -> bool {
+    !reqs.is_modelled(&q.item) || reqs.declared_value(q).is_some()
+}
+
 /// Whether a condition can name `q` as it is: a value that the subject of `r` has.
 fn can_stay(reqs: &Requirements, r: &Requirement, q: &Quantity) -> bool {
-    let is_there = !reqs.is_modelled(&q.item) || reqs.declared_value(q).is_some();
+    let is_there = is_there(reqs, q);
     let is_plain = !q.name.contains('.') && !is_other_quantity(reqs, r, q);
     r.decl.subject.as_deref().map(last) == Some(&q.item) && is_there && is_plain
 }
@@ -195,14 +202,16 @@ fn attr(name: &str, kind: &Kind, reason: Option<&str>) -> String {
 fn new_items(reqs: &Requirements) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    for r in &reqs.all {
-        for item in r.items.iter().filter(|i| !reqs.is_modelled(i)) {
+    for r in reqs.all.iter().chain(&reqs.concerns) {
+        let named = r.items.iter().chain(r.people());
+        for item in named.filter(|i| !reqs.is_modelled(i)) {
             let is_free = is_name(item) && reqs.named_like(item).is_none();
             if !is_free || !seen.insert(item) {
                 continue;
             }
-            let by = |r: &&Requirement| r.items.contains(item);
-            let labels: Vec<_> = reqs.all.iter().filter(by).map(|r| r.label()).collect();
+            let by = |r: &&Requirement| r.items.contains(item) || r.people().any(|p| p == item);
+            let all = reqs.all.iter().chain(&reqs.concerns);
+            let labels: Vec<_> = all.filter(by).map(|r| r.label()).collect();
             let mut values: BTreeMap<String, (&Kind, Vec<&str>)> = BTreeMap::new();
             for r in &reqs.all {
                 for (q, kind) in r.quantities.iter().filter(|(q, _)| q.item == *item) {

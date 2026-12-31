@@ -9,9 +9,10 @@ use sysml_ir::scope::Scoped;
 use sysml_ir::{
     ActionDef, ActionNode, ActionUsage, AllocationUsage, AttributeUsage, BodyStep, CalcDef,
     CalcParam, ConnectionKind, ConnectionUsage, Formula, Import, InterfaceDef, InterfaceEnd,
-    ItemDef, Model, Package, PackageMember, PartDef, PartUsage, PerformAction, PortDef, PortUsage,
-    RequirementBinding, RequirementDef, SatisfyStmt, StateDef, StateUsage, TbdKind, TbdMark,
-    TimedTrigger, Transition, TriggerKind, ValueKind, VariantPart,
+    Involved, ItemDef, Model, Package, PackageMember, PartDef, PartUsage, PerformAction, PortDef,
+    PortUsage, RefinementDependency, RequirementBinding, RequirementDef, SatisfyStmt, StateDef,
+    StateUsage, SubjectDecl, TbdKind, TbdMark, TimedTrigger, Transition, TriggerKind, ValueKind,
+    VariantPart,
 };
 
 use crate::ast::{
@@ -23,6 +24,9 @@ use crate::diag::MicroDiagnostic;
 use crate::infer::{CalcSig, CalcSigs};
 use crate::parse_util::normalize_bool_ops;
 use crate::subject::{condition, subject};
+
+/// What a requirement has for those who plan with it: numbers without a unit that no `require` uses.
+pub(crate) const RANKS: [&str; 4] = ["priority", "risk", "effort", "stability"];
 
 /// A recorded Horn clause from `logic_rule`, `logic_fact`, or requirement `logic "..."`.
 #[derive(Debug, Clone)]
@@ -291,6 +295,10 @@ fn apply_behavior_or_patch(
             let def = lower_req(d, pkg_name, meta);
             upsert_member(pkg, PackageMember::RequirementDef(def));
         }
+        PkgItem::Concern(d) => {
+            let def = lower_req(d, pkg_name, meta);
+            upsert_member(pkg, PackageMember::ConcernDef(def));
+        }
         PkgItem::Calc(d) => {
             upsert_member(pkg, PackageMember::CalcDef(lower_calc(d, pkg_name, meta)));
         }
@@ -349,7 +357,7 @@ fn ensure_needed_imports(pkg: &mut Package, use_std: bool) {
         _ => false,
     });
     let has_rationale = pkg.members.iter().any(|m| match m {
-        PackageMember::RequirementDef(r) => r.rationale.is_some(),
+        PackageMember::RequirementDef(r) => r.rationale.is_some() || !r.refinements.is_empty(),
         _ => false,
     });
     if has_safety && pkg.imports.iter().all(|i| i.target != "ISO26262Metadata") {
@@ -374,7 +382,7 @@ fn member_name(m: &PackageMember) -> Option<&str> {
         PackageMember::InterfaceDef(x) => Some(&x.name),
         PackageMember::ConnectionDef(x) => Some(&x.name),
         PackageMember::FlowDef(x) => Some(&x.name),
-        PackageMember::RequirementDef(x) => Some(&x.name),
+        PackageMember::RequirementDef(x) | PackageMember::ConcernDef(x) => Some(&x.name),
         PackageMember::VerificationDef(x) => Some(&x.name),
         PackageMember::AnalysisDef(x) => Some(&x.name),
         PackageMember::CalcDef(x) => Some(&x.name),
@@ -739,6 +747,8 @@ fn populate_part_links_and_safety(
         .enumerate()
         .map(|(i, s)| lower_satisfy(s, pkg, &d.name, i, meta))
         .collect();
+    let denied = d.not_satisfied.iter();
+    part.not_satisfied = denied.map(satisfaction).collect();
     part.asil_decompositions = d
         .asil_decomps
         .iter()
@@ -852,6 +862,10 @@ fn lower_satisfy(
         meta.satisfy_ids
             .push((pkg.into(), owner.into(), index, id.clone()));
     }
+    satisfaction(s)
+}
+
+fn satisfaction(s: &SatisfyDecl) -> SatisfyStmt {
     SatisfyStmt {
         asserted: true,
         is_typed: true,
@@ -870,6 +884,30 @@ fn lower_satisfy(
     }
 }
 
+fn lower_involved(d: &ReqDecl) -> Involved {
+    let decl = |name: &str, ty: &String| SubjectDecl {
+        name: name.to_string(),
+        type_name: ty.clone(),
+    };
+    let named = |list: &[(String, String)]| list.iter().map(|(n, ty)| decl(n, ty)).collect();
+    Involved {
+        stakeholders: named(&d.stakeholders),
+        actors: named(&d.actors),
+        concerns: d.concerns.iter().map(|ty| decl("", ty)).collect(),
+    }
+}
+
+/// `attr priority = 1` needs no unit.
+fn lower_req_attr(a: &AttrDecl, pkg: &str, owner: &str, meta: &mut ProgramMeta) -> AttributeUsage {
+    let is_rank = RANKS.contains(&a.name.as_str()) && a.unit.is_none();
+    let unit = is_rank.then_some(UnitSpec::Dimensionless);
+    let ranked = unit.map(|unit| AttrDecl {
+        unit: Some(unit),
+        ..a.clone()
+    });
+    lower_attr(ranked.as_ref().unwrap_or(a), pkg, owner, meta)
+}
+
 fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
     for line in &d.logic_lines {
         meta.logic.push(LogicEntry {
@@ -884,7 +922,13 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
         let read = |e: &String| condition(&normalize_bool_ops(e), d.subject.as_ref());
         list.iter().map(read).collect()
     };
+    let refines = |parent: &String| RefinementDependency {
+        client: d.name.clone(),
+        supplier: parent.clone(),
+    };
     RequirementDef {
+        involved: lower_involved(d),
+        refinements: d.refines.iter().map(refines).collect(),
         short_name: d.id.clone(),
         name: d.name.clone(),
         specializes: d.specializes.clone(),
@@ -895,7 +939,7 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
         attributes: d
             .attrs
             .iter()
-            .map(|a| lower_attr(a, pkg, &d.name, meta))
+            .map(|a| lower_req_attr(a, pkg, &d.name, meta))
             .collect(),
         require_constraints: conditions(&d.requires),
         assume_constraints: conditions(&d.assumes),

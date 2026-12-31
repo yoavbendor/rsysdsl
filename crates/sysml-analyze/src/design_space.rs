@@ -1015,7 +1015,7 @@ impl<'m> DesignSpace<'m> {
             };
         };
         let part = PartScope::new(idx, inst);
-        let mut scope = RequirementScope::new(m, req).about(satisfier(sat, idx, inst));
+        let mut scope = scope_at(m, req, sat, idx, inst);
         for b in &sat.bindings {
             let v = match (&b.value, b.total) {
                 (_, Some(role)) => {
@@ -1217,6 +1217,18 @@ fn margin_of(
         return None;
     };
     slack.value_in(&comparison_meta(atom, scope, bound).0)
+}
+
+/// What the names of `req` mean for the part that `sat` in `inst` is about.
+fn scope_at<'s>(
+    m: &'s Model,
+    req: &'s RequirementDef,
+    sat: &'s sysml_ir::SatisfyStmt,
+    idx: &'s RoleIndex<'s>,
+    inst: &'s PartDef,
+) -> RequirementScope<'s> {
+    let scope = RequirementScope::new(m, req).about(satisfier(sat, idx, inst));
+    scope.with_actors(idx, req)
 }
 
 /// The part that `sat` is about: `inst`, or what `by battery.cell` names in it.

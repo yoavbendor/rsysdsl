@@ -747,6 +747,8 @@ pub struct RequirementScope<'m> {
     /// What its conditions call the part that it is about, and that part.
     subject: Option<&'m str>,
     part: Option<PartScope<'m, 'm>>,
+    /// What it calls each actor, and the part that this is.
+    actors: Vec<(&'m str, PartScope<'m, 'm>)>,
     overrides: BTreeMap<String, Value>,
     evaluating: RefCell<BTreeSet<String>>,
 }
@@ -779,6 +781,7 @@ impl<'m> RequirementScope<'m> {
             table: AttrTable::from_chain(chain),
             subject,
             part: None,
+            actors: Vec::new(),
             overrides: BTreeMap::new(),
             evaluating: RefCell::new(BTreeSet::new()),
         }
@@ -790,6 +793,25 @@ impl<'m> RequirementScope<'m> {
         'm: 's,
     {
         RequirementScope { part, ..self }
+    }
+
+    /// `weather.windSpeed` is that of the part that the actor `weather` of `req` is.
+    pub fn with_actors<'s>(
+        self,
+        parts: &'s RoleIndex<'s>,
+        req: &'s RequirementDef,
+    ) -> RequirementScope<'s>
+    where
+        'm: 's,
+    {
+        let actors = req.involved.actors.iter().filter_map(|a| {
+            let def = parts.get(&a.type_name)?;
+            Some((a.name.as_str(), PartScope::new(parts, def)))
+        });
+        RequirementScope {
+            actors: actors.collect(),
+            ..self
+        }
     }
 
     /// Whether `formula` is about a value of the subject.
@@ -927,6 +949,9 @@ impl Scope for RequirementScope<'_> {
     fn lookup(&self, path: &[String], ev: &Evaluator<'_>) -> Option<Result<Value, EvalError>> {
         let [name] = path else {
             let (subject, value) = path.split_first()?;
+            if let Some((_, actor)) = self.actors.iter().find(|(name, _)| name == subject) {
+                return actor.lookup(value, ev);
+            }
             let part = self.part.as_ref()?;
             return part
                 .lookup(value, ev)

@@ -8,9 +8,11 @@ mod amounts;
 mod applies;
 mod compare;
 mod complete;
+mod levels;
 mod limits;
 mod names;
 mod reqs;
+mod tests_of;
 mod words;
 
 use serde::Serialize;
@@ -60,6 +62,11 @@ pub struct ReviewedRequirement {
     pub line: usize,
     pub text: String,
     pub items: Vec<String>,
+    /// The requirements that it refines.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comes_from: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stakeholders: Vec<String>,
     /// It says something that is true or false of a design.
     pub is_testable: bool,
     /// Its limits were compared with those of the others.
@@ -107,6 +114,8 @@ pub fn review_requirements(source: &str) -> RequirementReview {
     found.extend(words::check(&reqs));
     found.extend(amounts::check(&reqs));
     found.extend(compare::check(&reqs));
+    found.extend(levels::check(&reqs));
+    found.extend(tests_of::check(&reqs));
     let complete = complete::complete(source, &script, &reqs);
     let mut session = MicroSession::new();
     let report = session.apply_patch(&complete.for_check, false);
@@ -146,11 +155,15 @@ fn located(mut findings: Vec<Finding>, source: &SourceMap) -> Vec<Finding> {
     findings
 }
 
-/// A warning about requirement `at` of `reqs`.
-fn warning(reqs: &Requirements, at: usize, code: &str, problem: String, fix: &str) -> Finding {
-    let diagnostic = MicroDiagnostic::warning(code, &reqs.all[at].path, problem, fix);
+/// A warning about what is declared at `path`.
+fn warning_on(path: &str, code: &str, problem: String, fix: &str) -> Finding {
     Finding {
-        diagnostic,
+        diagnostic: MicroDiagnostic::warning(code, path, problem, fix),
         with: Vec::new(),
     }
+}
+
+/// A warning about requirement `at` of `reqs`.
+fn warning(reqs: &Requirements, at: usize, code: &str, problem: String, fix: &str) -> Finding {
+    warning_on(&reqs.all[at].path, code, problem, fix)
 }

@@ -6,7 +6,7 @@ use sysml_core::units::{check_unit, DimVal, UnitCheck};
 use sysml_ir::names::last;
 use sysml_ir::{
     ActionDef, AttributeUsage, BudgetRole, CalcDef, InterfaceDef, ItemDef, Model, Package,
-    PackageMember, PartDef, PartUsage, PortDef, RequirementDef, StateDef,
+    PackageMember, PartDef, PartUsage, PortDef, RequirementDef, StateDef, VerificationDef,
 };
 
 use crate::check_exprs::number;
@@ -54,6 +54,7 @@ pub(crate) struct SymIndex<'a> {
     /// What the user wrote, with the path of its package.
     pub user_parts: Vec<(String, &'a PartDef)>,
     pub user_reqs: Vec<(String, &'a RequirementDef)>,
+    pub user_tests: Vec<(String, &'a VerificationDef)>,
     pub user_states: Vec<(String, &'a StateDef)>,
     pub user_ports: Vec<(String, &'a PortDef)>,
     pub user_items: Vec<(String, &'a ItemDef)>,
@@ -112,6 +113,7 @@ impl<'a> SymIndex<'a> {
         match m {
             PackageMember::PartDef(d) => self.user_parts.push((path, d)),
             PackageMember::RequirementDef(d) => self.user_reqs.push((path, d)),
+            PackageMember::VerificationDef(d) => self.user_tests.push((path, d)),
             PackageMember::StateDef(d) => self.user_states.push((path, d)),
             PackageMember::PortDef(d) => self.user_ports.push((path, d)),
             PackageMember::ItemDef(d) => self.user_items.push((path, d)),
