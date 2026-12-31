@@ -71,6 +71,17 @@ rsysdsl net-sim crates/sysml-net/sysml/NetSensorsRef.sysml \
 sends an interface's packets. A run that is paused or slower than its producer stops reading, and
 the pipe holds the producer; no packet is dropped.
 
+**The same feed gives the same run**, from a fast file or through a slow pipe, at any `--speed`. A
+capture can have its packets slightly out of order, so the run stays 1 ms of capture time behind the
+newest packet (`--feed-reorder-ms`). A packet that is later than that is moved to the first time
+that is still open, which depends on the capture alone; the end of the run says how many there were.
+
+**Do a session again.** Commands take effect whenever they arrive, so `--control-log FILE` writes
+each one that changes the run with its simulation time. `--replay FILE`, with the same model, options
+and feed, gives the same run without anybody at the controls. `{"op": "get_log"}` returns the same
+list, in the page too. One thing cannot be replayed: a `feed.configure` sent while a feed runs, since
+it drops the packets that were already read.
+
 ### In the page: `rsysdsl net-serve`
 
 ```sh

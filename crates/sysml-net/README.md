@@ -464,6 +464,11 @@ field in `lower.rs` and `import.rs`.
 `LiveSim` keeps the model during the run:
 
 - `run_until(t)` runs in pieces. Pieces give the same run as one call (`tests/live_sim.rs`).
+- The result does not depend on the computer: not on its speed or load, how fast a feed is read, the
+  processor, or native against WebAssembly. Time is in whole nanoseconds, events at the same time have
+  a fixed order (packets of a feed first), and the maths functions are `sysml_sim::math`, not those of
+  the operating system. How long a task takes is part of the model (`proc`, `management`), never how
+  long this computer took. Tests: `feed_and_control.rs`, `net_feed_control_cli.rs`, `net_wasm_pipe.rs`.
 - `edit(|net| { ... })` changes the model between pieces. The change applies at once, at the
   time the run has reached, and the call returns what changed. This covers link delay,
   asymmetry, bit error rate and speed; queue maps and capacities; NIC shapers; bridge buffers

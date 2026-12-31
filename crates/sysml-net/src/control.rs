@@ -168,12 +168,52 @@ pub enum ControlCommand {
         #[serde(default)]
         end_ns: Option<u64>,
     },
+    /// The commands that changed the run, each with its simulation time.
+    GetLog,
     Subscribe {
         topics: Vec<SubscriptionTopic>,
     },
     Unsubscribe {
         topics: Vec<SubscriptionTopic>,
     },
+}
+
+impl ControlCommand {
+    /// Whether the run, or what is captured of it, goes on differently after this. A pause, a
+    /// speed or a step only changes when the computer calculates it.
+    fn changes_the_run(&self) -> bool {
+        match self {
+            Self::Patch { dry_run, .. } | Self::SetSpec { dry_run, .. } => !dry_run,
+            Self::SelectBoard { .. }
+            | Self::SetMulticastLoad { .. }
+            | Self::Reset
+            | Self::Stop
+            | Self::Finish
+            | Self::FeedConfigure { .. }
+            | Self::CaptureStart { .. }
+            | Self::CaptureStop => true,
+            _ => false,
+        }
+    }
+}
+
+/// A command that changed the run, and when in simulation time: enough to do the same again.
+#[derive(Debug, Clone, Serialize)]
+pub struct LoggedCommand {
+    /// Everything up to and with this time was simulated before the command.
+    pub at_ns: u64,
+    pub request: ControlRequest,
+}
+
+impl LoggedCommand {
+    /// Read a line of a log.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let entry: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let at_ns = entry["at_ns"].as_u64().ok_or("`at_ns` is missing")?;
+        let request = ControlRequest::from_json(&entry["request"].to_string());
+        let request = request.map_err(|e| e.to_string())?;
+        Ok(Self { at_ns, request })
+    }
 }
 
 /// Structured error returned on failed [`ControlResponse`].
@@ -259,6 +299,7 @@ pub struct ControlSession {
     capture: Option<CaptureState>,
     subscriptions: BTreeSet<SubscriptionTopic>,
     events: Vec<ControlEvent>,
+    log: Vec<LoggedCommand>,
 }
 
 impl ControlSession {
@@ -278,6 +319,7 @@ impl ControlSession {
             capture: None,
             subscriptions: BTreeSet::new(),
             events: Vec::new(),
+            log: Vec::new(),
         }
     }
 
@@ -344,6 +386,11 @@ impl ControlSession {
 
     pub fn subscriptions(&self) -> &BTreeSet<SubscriptionTopic> {
         &self.subscriptions
+    }
+
+    /// The commands that changed the run until now.
+    pub fn log(&self) -> &[LoggedCommand] {
+        &self.log
     }
 
     pub fn drain_events(&mut self) -> Vec<ControlEvent> {
@@ -447,8 +494,13 @@ impl ControlSession {
                 None,
             );
         }
+        let logged = req.cmd.changes_the_run().then(|| LoggedCommand {
+            at_ns: self.live.sim().now_ns(),
+            request: req.clone(),
+        });
         let actor = req.actor.unwrap_or_else(|| "client".into());
         let outcome = self.dispatch(req.cmd, &actor);
+        self.log.extend(logged.filter(|_| outcome.is_ok()));
         match outcome {
             Ok(val) => ControlResponse {
                 v: CONTROL_PROTOCOL_VERSION,
@@ -537,16 +589,8 @@ impl ControlSession {
                 self.cmd_set_multicast_load(talker, multiplier, actor)
             }
             ControlCommand::Reset => self.cmd_reset(actor),
-            ControlCommand::Pause => {
-                self.paused = true;
-                self.emit_change(actor, "paused".into());
-                Ok(json!({ "paused": true }))
-            }
-            ControlCommand::Resume => {
-                self.paused = false;
-                self.emit_change(actor, "resumed".into());
-                Ok(json!({ "paused": false }))
-            }
+            ControlCommand::Pause => Ok(self.cmd_pause(true, actor)),
+            ControlCommand::Resume => Ok(self.cmd_pause(false, actor)),
             ControlCommand::SetSpeed { speed } => {
                 if !speed.is_finite() || speed < 0.0 {
                     return Err(err(
@@ -584,6 +628,7 @@ impl ControlSession {
                 Ok(val)
             }
             ControlCommand::FeedConfigure { config } => self.cmd_feed_configure(config, actor),
+            ControlCommand::GetLog => Ok(json!({ "log": self.log })),
             ControlCommand::FeedStatus => Ok(match &self.feeder {
                 Some(f) => json!({ "active": true, "stats": f.stats() }),
                 None => json!({ "active": false, "stats": Value::Null }),
@@ -652,6 +697,7 @@ impl ControlSession {
                 "capture.start",
                 "capture.stop",
                 "capture.snapshot",
+                "get_log",
                 "subscribe",
                 "unsubscribe",
             ],
@@ -924,6 +970,12 @@ impl ControlSession {
         self.initial_model = net;
         self.current_board = Some(board);
         Ok(json!({ "board": board, "system": self.live.sim().spec.system }))
+    }
+
+    fn cmd_pause(&mut self, paused: bool, actor: &str) -> Value {
+        self.paused = paused;
+        self.emit_change(actor, if paused { "paused" } else { "resumed" }.into());
+        json!({ "paused": paused })
     }
 
     fn cmd_reset(&mut self, actor: &str) -> Result<Value, ControlError> {

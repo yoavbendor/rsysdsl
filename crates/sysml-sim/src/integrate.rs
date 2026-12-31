@@ -7,7 +7,7 @@
 /// use sysml_sim::rk4_step;
 /// // dx/dt = -x, x(0) = 1
 /// let x1 = rk4_step(|_t, x: &[f64; 1]| [-x[0]], 0.0, &[1.0], 0.1);
-/// assert!((x1[0] - (-0.1f64).exp()).abs() < 1e-6);
+/// assert!((x1[0] - sysml_sim::math::exp(-0.1)).abs() < 1e-6);
 /// ```
 pub fn rk4_step<const N: usize, F>(f: F, t: f64, x: &[f64; N], dt: f64) -> [f64; N]
 where

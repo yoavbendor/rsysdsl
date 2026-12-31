@@ -1,6 +1,7 @@
 //! Laws: a calc that is the rate of change of a feature (`#[sysml::calc(rate_of = ..)]`), and
 //! the integration of one step.
 
+use crate::math;
 use crate::{AttributeUsage, Import, MetadataDef, Package, PackageMember};
 
 /// Library package of `@LawMetadata::RateOf { feature = "ThermalMass::temperature"; }`.
@@ -64,7 +65,7 @@ pub fn integrate(x: f64, dt_s: f64, mut rate: impl FnMut(f64) -> f64) -> f64 {
         let factor = if grown.abs() < 1e-12 {
             1.0
         } else {
-            grown.exp_m1() / grown
+            math::expm1(grown) / grown
         };
         return x + at_x * dt_s * factor;
     }
@@ -88,7 +89,7 @@ mod tests {
     #[test]
     fn a_line_is_exact_for_any_step() {
         let cool = |t: f64| (60.0 - t) / 4.0;
-        let exact = 60.0 - 35.0 * (-10.0f64 / 4.0).exp();
+        let exact = 60.0 - 35.0 * crate::math::exp(-10.0 / 4.0);
         let one = integrate(25.0, 10.0, cool);
         let many = (0..1000).fold(25.0, |x, _| integrate(x, 0.01, cool));
         assert!((one - exact).abs() < 1e-10, "{one} {exact}");
@@ -100,7 +101,7 @@ mod tests {
     #[test]
     fn a_curve_is_close() {
         // dx/dt = x (1 - x) from 0.1 for 5 s
-        let exact = 1.0 / (1.0 + 9.0 * (-5.0f64).exp());
+        let exact = 1.0 / (1.0 + 9.0 * crate::math::exp(-5.0));
         let x = integrate(0.1, 5.0, |x| x * (1.0 - x));
         assert!((x - exact).abs() < 1e-4, "{x} {exact}");
         // Torricelli: d sqrt(h)/dt is constant.

@@ -1429,9 +1429,10 @@ impl PcapNgHub {
             frames.extend_from_slice(&item.raw);
         }
         if !frames.is_empty() {
+            // The next packet may have the same time as the last one.
             frames.extend_from_slice(&encode_rsys_custom_block(
                 &RsysCustomBlock::CaptureWatermark {
-                    up_to_ns: g.sent_ts_ns,
+                    up_to_ns: g.sent_ts_ns.saturating_sub(1),
                 },
             ));
             self.cv.notify_all();

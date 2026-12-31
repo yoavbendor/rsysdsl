@@ -644,3 +644,164 @@ fn python_agent_example_drives_a_native_run() {
         assert!(child.wait().unwrap().success());
     }
 }
+
+type WriteFeed<'a> = &'a dyn Fn(&mut dyn Write);
+
+/// `net-sim` for 0.1 s with `extra`. Returns every state change, the summary and the messages.
+fn run_to_log(out: &Path, extra: &[&str], stdin: Option<WriteFeed>) -> [String; 3] {
+    let mut child = Command::new(bin_path())
+        .args(["net-sim", ref_sysml().to_str().unwrap()])
+        .args(["--set", "sim.duration=0.1", "--set", "sim.warmup=0"])
+        .args(["--out", out.to_str().unwrap()])
+        .args(extra)
+        .current_dir(workspace_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    if let Some(write) = stdin {
+        write(&mut pipe);
+    }
+    drop(pipe);
+    let done = child.wait_with_output().unwrap();
+    let messages = String::from_utf8(done.stderr).unwrap();
+    assert!(done.status.success(), "{messages}");
+    let summary = String::from_utf8(done.stdout).unwrap();
+    [without_header(out), summary, messages]
+}
+
+/// The lines of a run's file, without the first: it repeats the options of the command.
+fn without_header(run: &Path) -> String {
+    let text = fs::read_to_string(run).unwrap();
+    text.split_once('\n').unwrap().1.to_string()
+}
+
+/// The result does not depend on how fast the feed comes, nor on the pace of the run.
+#[test]
+fn a_slow_feed_and_a_paced_run_give_the_same_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("in.pcapng");
+    // Every third packet is 0.4 ms late in the capture, one is 5 ms late.
+    let late = |i: u64| match i {
+        40 => 5_000_000,
+        i if i % 3 == 2 => 400_000,
+        _ => 0,
+    };
+    let stamps: Vec<u64> = (0..300).map(|i| 1_000 + i * 300_000 - late(i)).collect();
+    let bytes = build_test_pcapng("a1.eth", [0x01, 0x00, 0x5e, 0x01, 0x02, 0x03], &stamps);
+    fs::write(&file, &bytes).unwrap();
+    let map = ["--feed-map", "a1.eth=a1.eth", "--feed-mode", "overlay"];
+    let with = |more: &[&'static str]| [&map[..], more].concat();
+
+    let from_file = [&["--feed", file.to_str().unwrap()], &map[..]].concat();
+    let whole = run_to_log(&dir.path().join("whole.jsonl"), &from_file, None);
+    assert!(whole[1].contains("\"external_delivered\":"), "{}", whole[1]);
+    let late = "warning: 1 packets of the feed were more than 1 ms out of order";
+    assert!(whole[2].contains(late), "{}", whole[2]);
+
+    let slowly = |pipe: &mut dyn Write| {
+        for part in bytes.chunks(997) {
+            pipe.write_all(part).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let slow = run_to_log(
+        &dir.path().join("slow.jsonl"),
+        &with(&["--feed", "-"]),
+        Some(&slowly),
+    );
+    assert!(whole[..2] == slow[..2], "a slow feed gave another run");
+    let paced = with(&["--feed", "-", "--speed", "0.7"]);
+    let paced = run_to_log(&dir.path().join("paced.jsonl"), &paced, Some(&slowly));
+    assert!(whole[..2] == paced[..2], "a paced run is another run");
+}
+
+/// Commands that came at any moment are logged with their simulation time, and give the same run
+/// again from the log.
+#[test]
+fn a_logged_run_can_be_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let (log, first, again) = (path("log.jsonl"), path("first.jsonl"), path("again.jsonl"));
+    let duration = ["--set", "sim.duration=0.3"];
+    let options = [
+        &duration[..],
+        &["--out", &first, "--control-log", &log, "--speed", "1"],
+    ]
+    .concat();
+    let (child, addr) = spawn_with_tcp_control(&options, Stdio::null());
+    let mut agent = Agent::connect(&addr, "agent");
+    let set = |path: &str, value: &str| {
+        format!(r#""op":"patch","ops":[{{"op":"set","path":"{path}","value":{value}}}]"#)
+    };
+    agent.ask(&set("links.trunk.propagation_delay_s", "1e-6"));
+    agent.ask(r#""op":"resume""#);
+    std::thread::sleep(Duration::from_millis(37));
+    agent.ask(&set("links.trunk.bit_error_rate", "2e-5"));
+    std::thread::sleep(Duration::from_millis(23));
+    agent.ask(r#""op":"set_multicast_load","multiplier":2.0"#);
+    // Only a look at the change: not in the log.
+    let dry = set("links.trunk.bit_error_rate", "0") + r#","dry_run":true"#;
+    agent.ask(&dry);
+    let logged = agent.ask(r#""op":"get_log""#)["result"]["log"].clone();
+    let done = child.wait_with_output().unwrap();
+    assert!(done.status.success());
+
+    let text = fs::read_to_string(&log).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(Value::from(lines.clone()), logged);
+    assert_eq!(lines.len(), 3, "{text}");
+    let times: Vec<u64> = lines.iter().map(|l| l["at_ns"].as_u64().unwrap()).collect();
+    assert!(
+        times[0] == 0 && 0 < times[1] && times[1] < times[2],
+        "{times:?}"
+    );
+
+    let replayed = run_to_log(
+        Path::new(&again),
+        &[&duration[..], &["--replay", &log]].concat(),
+        None,
+    );
+    assert!(
+        without_header(Path::new(&first)) == replayed[0],
+        "another run"
+    );
+    assert_eq!(String::from_utf8(done.stdout).unwrap(), replayed[1]);
+    // Without the commands it is another run, so the comparison means something.
+    let plain = run_to_log(&dir.path().join("plain.jsonl"), &duration, None);
+    assert!(plain[0] != replayed[0]);
+
+    // A log of another run: an error, not a wrong result.
+    for (line, says) in [
+        (
+            r#"{"at_ns":900000000,"request":{"v":1,"id":"1","op":"reset"}}"#,
+            "ended before 1 commands",
+        ),
+        (
+            r#"{"at_ns":5,"request":{"v":1,"id":"1","op":"select_board","board":9}}"#,
+            "cannot be replayed",
+        ),
+        (
+            r#"{"request":{"v":1,"id":"1","op":"reset"}}"#,
+            "line 1: `at_ns` is missing",
+        ),
+    ] {
+        fs::write(&log, line).unwrap();
+        let run = Command::new(bin_path())
+            .args(["net-sim", ref_sysml().to_str().unwrap(), "--replay", &log])
+            .args(["--set", "sim.duration=0.01"])
+            .current_dir(workspace_root())
+            .output()
+            .unwrap();
+        let messages = String::from_utf8(run.stderr).unwrap();
+        assert!(
+            !run.status.success() && messages.contains(says),
+            "{messages}"
+        );
+    }
+}

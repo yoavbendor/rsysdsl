@@ -868,6 +868,7 @@ dependencies = [
 name = "sysml-ir"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "serde",
  "serde_json",
  "sysml-core",

@@ -84,7 +84,7 @@ impl NetSim {
         let id = self.external.next_id();
         let frame = Frame::new(bytes, pcp.min(7), Some(packet), Payload::External { id });
         let port = global as u32;
-        self.time.add(at_ns, Ev::Enqueue { port, frame });
+        self.time.add_outside(at_ns, Ev::Enqueue { port, frame });
         Ok(id)
     }
 
@@ -230,7 +230,7 @@ impl NetSim {
             ..Frame::new(bytes, pcp, Some(pkt), payload)
         };
         let port = global as u32;
-        self.time.add(at_ns, Ev::Enqueue { port, frame });
+        self.time.add_outside(at_ns, Ev::Enqueue { port, frame });
         Ok(id)
     }
 

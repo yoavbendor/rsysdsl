@@ -92,6 +92,8 @@ sysmlv2-model = { path = "third_party/open-mbee/crates/sysmlv2-model" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The same version for all: its last digit is part of every simulation's result.
+libm = "=0.2.16"
 syn = { version = "2", features = ["full", "extra-traits"] }
 quote = "1"
 proc-macro2 = "1"

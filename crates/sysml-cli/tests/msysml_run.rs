@@ -1,4 +1,6 @@
 //! `rsysdsl run m.msysml`: events, values, and limits over the time of the run.
+// The expected numbers come from other functions than the ones under test.
+#![allow(clippy::disallowed_methods)]
 
 use std::fs;
 use std::process::Command;

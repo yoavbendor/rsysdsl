@@ -69,7 +69,7 @@ fn rk4_matches_exponential_decay_within_1e_6() {
         .time_s
         .iter()
         .zip(xs)
-        .map(|(t, x)| (x - (-t).exp()).abs())
+        .map(|(t, x)| (x - crate::math::exp(-t)).abs())
         .fold(0.0, f64::max);
     assert!(max_err < 1e-6, "max error {max_err}");
 
@@ -77,7 +77,7 @@ fn rk4_matches_exponential_decay_within_1e_6() {
     let err_at_end = |dt: f64| {
         let mut s = Decay::new(dt);
         run(&mut s);
-        (s.x[0] - (-5.0f64).exp()).abs()
+        (s.x[0] - crate::math::exp(-5.0)).abs()
     };
     let ratio = err_at_end(0.2) / err_at_end(0.1);
     assert!((12.0..20.0).contains(&ratio), "convergence ratio {ratio}");

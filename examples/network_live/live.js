@@ -93,8 +93,10 @@ function pumpFile() {
     const { bytes, name, at } = feedFile;
     if (at >= bytes.length) {
       feedFile = null;
+      const { late } = JSON.parse(call(api.live_feed_push(writeInput(new Uint8Array(0)))));
       call(api.live_feed_mark_eof());
-      postMessage({ feedStatus: "loaded " + name + " (" + bytes.length + " B)" });
+      const note = late > 0 ? ", " + late + " packets were too far out of order and moved to a later time" : "";
+      postMessage({ feedStatus: "loaded " + name + " (" + bytes.length + " B)" + note });
       return;
     }
     const room = JSON.parse(call(api.live_feed_push(writeInput(new Uint8Array(0)))));

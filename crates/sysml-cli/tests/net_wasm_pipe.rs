@@ -249,3 +249,86 @@ net Drop {
         serde_json::from_slice(&fail_out.stdout).expect("valid fail JSON");
     assert_eq!(fail_json["verdicts"][0]["status"].as_str(), Some("fail"));
 }
+
+/// Each packet of a capture until `until_ns`: when, at which port, its bytes.
+fn packets_until(path: &std::path::Path, until_ns: u64) -> Vec<(u64, String, Vec<u8>)> {
+    let bytes = std::fs::read(path).expect("read the capture");
+    let (mut at, mut section) = (0, None);
+    let (mut ports, mut packets) = (Vec::new(), Vec::new());
+    while let Ok(Some((block, len))) = pcapng::next_block(&bytes[at..], &mut section) {
+        at += len;
+        if block.kind == pcapng::INTERFACE {
+            let port = pcapng::Interface::read(&block).expect("an interface");
+            ports.push(port.name.unwrap_or_default());
+        } else if block.kind == pcapng::PACKET {
+            let packet = CapturedPacket::read(&block).expect("a packet");
+            if packet.raw_time <= until_ns {
+                let port = ports[packet.interface as usize].clone();
+                packets.push((packet.raw_time, port, packet.bytes.to_vec()));
+            }
+        }
+    }
+    packets.sort();
+    packets
+}
+
+/// The browser's module and the native program calculate the same run: every packet at every port
+/// has the same bytes at the same nanosecond. The clocks drift at random and the switch's
+/// processor is late at random, so the maths functions take part.
+#[test]
+#[ignore = "needs msysml_playground.wasm: the `pages` job builds it and runs this"]
+fn webassembly_and_native_give_the_same_packets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = |name: &str| dir.path().join(name).to_str().expect("a path").to_string();
+    let (model, sysml) = (path("m.msysml"), path("m.sysml"));
+    let (native, browser) = (path("native.pcapng"), path("browser.pcapng"));
+    let text = "pkg Same {}
+net Mini {
+  duration 600 ms
+  warmup 0 ms
+  gptp grandmaster host
+  sensor camera [eth: 1 Gbps vlan 100]
+  sensor radar [eth: 100 Mbps vlan 100]
+  switch sw [a b c: 1 Gbps vlan 100] { kind time_aware; management }
+  ecu host [eth: 1 Gbps vlan 100]
+  link l1 camera.eth <-> sw.a
+  link l2 sw.b <-> host.eth
+  link l3 radar.eth <-> sw.c
+  stream cam camera.eth -> host.eth vlan 100 { bytes 20000; period 5 ms; deadline 20 ms }
+  stream rad radar.eth -> host.eth vlan 100 { bytes 900; period 1 ms; deadline 20 ms }
+}
+";
+    std::fs::write(&model, text).expect("write the model");
+    let wasm = playground_wasm();
+    let wasm = wasm.to_str().expect("a path");
+    let runs: [&[&str]; 3] = [
+        &["emit", &model, "-o", &sysml],
+        &["net-sim", &sysml, "--pcapng", &native],
+        &[
+            "net-wasm",
+            "--wasm",
+            wasm,
+            "--model",
+            &model,
+            "--duration",
+            "0.6",
+            "--pcapng",
+            &browser,
+        ],
+    ];
+    for args in runs {
+        let run = Command::new(bin())
+            .args(args)
+            .output()
+            .expect("run rsysdsl");
+        let messages = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{args:?}: {messages}");
+    }
+    let until_ns = 590_000_000;
+    let native = packets_until(native.as_ref(), until_ns);
+    let browser = packets_until(browser.as_ref(), until_ns);
+    assert!(native.len() > 5_000, "{} packets", native.len());
+    assert_eq!(native.len(), browser.len());
+    let other = native.iter().zip(&browser).find(|(a, b)| a != b);
+    assert!(other.is_none(), "the first packet that differs: {other:?}");
+}

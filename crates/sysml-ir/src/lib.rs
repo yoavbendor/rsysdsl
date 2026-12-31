@@ -14,6 +14,7 @@ mod formula;
 pub mod index;
 pub mod ir;
 pub mod laws;
+pub mod math;
 pub mod metadata;
 pub mod names;
 pub mod probe;

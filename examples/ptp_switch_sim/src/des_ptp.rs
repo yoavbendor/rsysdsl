@@ -65,7 +65,7 @@ impl SplitMix64 {
 
     /// Exponential inter-arrival delay [ns] with mean `mean_ns`.
     fn next_exp_ns(&mut self, mean_ns: f64) -> u64 {
-        let v = -mean_ns * self.next_open01().ln();
+        let v = -mean_ns * sysml_sim::math::ln(self.next_open01());
         (v.round() as u64).max(1)
     }
 }

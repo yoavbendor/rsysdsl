@@ -314,6 +314,7 @@ pub fn feed_push(chunk: &[u8]) -> Result<String, String> {
             "free_frames": feeder.free_frames(),
             "queued_frames": stats.queued_frames,
             "dropped_backpressure": stats.packets_dropped_backpressure,
+            "late": stats.out_of_order_clamped,
         })
         .to_string())
     })
@@ -573,19 +574,22 @@ thread_local! {
 pub extern "C" fn live_set_multicast_load(target: u32, multiplier: f64) -> u32 {
     let outcome = RUN.with(|cell| {
         let mut run = cell.borrow_mut();
-        let live = run
-            .as_mut()
-            .ok_or("live_init was not called")?
-            .session
-            .live_mut();
-        live.set_multicast_source_load(
-            (target != u32::MAX).then_some(target as usize),
-            multiplier,
-        )?;
-        Ok(
-            serde_json::json!({ "at": live.now_s(), "target": target, "multiplier": multiplier })
-                .to_string(),
-        )
+        let run = run.as_mut().ok_or("live_init was not called")?;
+        // A command, so that it is in the session's log.
+        let response = run.session.handle(ControlRequest {
+            v: CONTROL_PROTOCOL_VERSION,
+            id: "page".into(),
+            actor: Some("page".into()),
+            cmd: ControlCommand::SetMulticastLoad {
+                talker: (target != u32::MAX).then(|| target.to_string()),
+                multiplier,
+            },
+        });
+        if let Some(e) = response.error {
+            return Err(e.message);
+        }
+        let at = response.now_s;
+        Ok(serde_json::json!({ "at": at, "target": target, "multiplier": multiplier }).to_string())
     });
     put(outcome, 0)
 }

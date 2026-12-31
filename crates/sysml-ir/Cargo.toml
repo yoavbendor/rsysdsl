@@ -11,3 +11,4 @@ description = "Strongly typed SysML v2 Intermediate Representation, compile-time
 sysml-core = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+libm = { workspace = true }

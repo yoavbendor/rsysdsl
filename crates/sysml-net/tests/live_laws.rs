@@ -1,5 +1,7 @@
 //! Dynamic values and laws in a live run (DESIGN 2026-12-18, step 3): a camera whose NIC heats
 //! with the bandwidth it serves, and whose crystal drifts with that temperature.
+// The expected numbers come from other functions than the ones under test.
+#![allow(clippy::disallowed_methods)]
 
 use sysml_net::net::dynamics::{Tempco, ThermalMass};
 use sysml_net::net::reference::{baseline8, SensorD128M30};

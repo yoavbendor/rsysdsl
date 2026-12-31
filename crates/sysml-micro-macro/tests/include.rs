@@ -1,4 +1,6 @@
 //! What `include_msysml!` makes of a file is Rust that compiles, and the same model.
+// The expected numbers come from other functions than the ones under test.
+#![allow(clippy::disallowed_methods)]
 
 use std::collections::BTreeMap;
 

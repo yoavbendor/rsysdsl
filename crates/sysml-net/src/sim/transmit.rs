@@ -570,7 +570,7 @@ impl NetSim {
         (frame, queue): (&Frame, usize),
         ber: f64,
     ) -> bool {
-        let p_err = 1.0 - (1.0 - ber).powf(frame.bytes as f64 * 8.0);
+        let p_err = 1.0 - math::pow(1.0 - ber, frame.bytes as f64 * 8.0);
         let node = self.ports[port].node;
         if self.nodes[node].rng.unit() >= p_err {
             return false;
