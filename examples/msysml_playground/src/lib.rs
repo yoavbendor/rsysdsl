@@ -902,4 +902,72 @@ net T {
             "expected replayed CAM1 frames to traverse swCore ports, saw {saw_marker}"
         );
     }
+
+    #[test]
+    fn reconfiguring_feed_restores_previous_sensor_port_synthetic_tx() {
+        let src = r#"pkg P {}
+net T {
+  gptp grandmaster host
+  sensor camA [eth: 1 Gbps vlan 100]
+  sensor camB [eth: 1 Gbps vlan 100]
+  switch sw [a b c: 1 Gbps vlan 100]
+  ecu host [eth: 1 Gbps vlan 100]
+  link l1 camA.eth <-> sw.a
+  link l2 camB.eth <-> sw.b
+  link l3 sw.c <-> host.eth
+  stream sA camA.eth -> host.eth vlan 100 { bytes 1000; period 20 ms; deadline 10 ms }
+  stream sB camB.eth -> host.eth vlan 100 { bytes 1000; period 20 ms; deadline 10 ms }
+}
+"#;
+        let (out, Some(mut ns)) = compile_with_net(src) else {
+            panic!("should compile");
+        };
+        assert!(out.ok, "{:#?}", out.diagnostics);
+
+        // 1. Replace camA with an empty EOF feed: camA synthetic TX is muted.
+        let cfg_a = serde_json::json!({
+            "ports": [{ "if_name": "camA", "node": "camA", "port": "eth", "mode": "replace" }],
+            "feed_scale": 1.0
+        })
+        .to_string();
+        ns.feed_configure(&cfg_a).expect("feed_configure camA");
+        ns.feed_eof().expect("feed_eof");
+        let cap1 = ns.capture_start(r#"["*.camA.eth"]"#).expect("cap");
+        assert!(
+            !cap1["ports"].as_array().unwrap().is_empty(),
+            "cap1 ports: {cap1}"
+        );
+        let mut cap_muted = ns.capture_drain();
+        ns.step(2).expect("step while camA muted");
+        cap_muted.extend_from_slice(&ns.capture_finish().expect("finish muted"));
+        let count_packets = |bytes: &[u8]| -> usize {
+            let (mut off, mut le, mut n) = (0usize, None, 0usize);
+            while let Ok(Some((blk, len))) = sysml_net::pcapng::next_block(&bytes[off..], &mut le) {
+                off += len;
+                if blk.kind == sysml_net::pcapng::PACKET {
+                    n += 1;
+                }
+            }
+            n
+        };
+        let muted_pkts = count_packets(&cap_muted);
+
+        // 2. Reconfigure feed onto camB: camA's Replace mode must be cleared so sA resumes.
+        let cfg_b = serde_json::json!({
+            "ports": [{ "if_name": "camB", "node": "camB", "port": "eth", "mode": "replace" }],
+            "feed_scale": 1.0
+        })
+        .to_string();
+        ns.feed_configure(&cfg_b).expect("feed_configure camB");
+        ns.feed_eof().expect("feed_eof b");
+        ns.capture_start(r#"["*.camA.eth"]"#).expect("cap2");
+        let mut cap_restored = ns.capture_drain();
+        ns.step(2).expect("step after camA restored");
+        cap_restored.extend_from_slice(&ns.capture_finish().expect("finish restored"));
+        let restored_pkts = count_packets(&cap_restored);
+        assert!(
+            restored_pkts > muted_pkts + 3,
+            "expected camA synthetic stream to resume after re-feeding camB (muted={muted_pkts}, restored={restored_pkts})"
+        );
+    }
 }

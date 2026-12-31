@@ -9,6 +9,7 @@ For people and coding agents that write models. You need the program `rsysdsl` a
 | `rsysdsl run m.msysml --steps 600 --dt 0.1` | compiles the model to WebAssembly and runs it here: values, modes and requirements |
 | `rsysdsl run m.msysml --steps 0 --emit-wasm m.wasm` | writes the compiled WebAssembly binary |
 | `rsysdsl net-sim m.msysml` | simulates the network of the model (see "A network"): lost and late frames, clocks, requirements |
+| `rsysdsl net-wasm --wasm msysml_playground.wasm --model m.msysml --feed - --feed-map cam=cam.eth --pcapng out.pcapng` | runs the network in WebAssembly (`wasmi`) with streaming PCAPNG input/output |
 | `rsysdsl view m.msysml -o m.html` | diagrams; `paint` instead of `view`: parts that move, with the model running in the page |
 
 `check` prints JSON. Each of the `diagnostics` has the `line`, the `problem` and a `fix`. The model is finished when it

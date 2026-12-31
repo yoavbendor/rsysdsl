@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use clap::{Args, ValueEnum};
 use serde_json::{json, Value};
 use sysml_micro::WasmRunner;
-use sysml_net::feed::{FeedConfig, FeedMode, PortFeedConfig};
+use sysml_net::feed::{FeedConfig, FeedMode};
 
 const FEED_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_STEPS: usize = 200_000;
@@ -88,7 +88,11 @@ pub fn cmd_net_wasm(args: NetWasmArgs, pretty: bool) -> ExitCode {
             } else {
                 println!("{text}");
             }
-            ExitCode::SUCCESS
+            if has_failed_verdict(&summary["verdicts"]) {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -97,12 +101,30 @@ pub fn cmd_net_wasm(args: NetWasmArgs, pretty: bool) -> ExitCode {
     }
 }
 
+pub(crate) fn has_failed_verdict(verdicts: &Value) -> bool {
+    verdicts
+        .as_array()
+        .map(|arr| {
+            arr.iter().any(|v| {
+                matches!(
+                    v.get("status").and_then(Value::as_str),
+                    Some("fail" | "error")
+                )
+            })
+        })
+        .unwrap_or(false)
+}
+
 struct CaptureHandle {
     writer: Box<dyn Write>,
     ports: Vec<String>,
+    initial_bytes: usize,
 }
 
 fn run_net_wasm(args: &NetWasmArgs) -> Result<Value, String> {
+    if args.feed.is_some() && args.feed_map.is_empty() {
+        return Err("`--feed` requires at least one `--feed-map <IF=NODE.PORT>`".into());
+    }
     let wasm_bytes = std::fs::read(&args.wasm)
         .map_err(|e| format!("failed to read wasm `{}`: {e}", args.wasm.display()))?;
     let model_src = std::fs::read_to_string(&args.model)
@@ -159,8 +181,12 @@ fn setup_capture(
         let f = File::create(path).map_err(|e| format!("failed to create `{path}`: {e}"))?;
         Box::new(BufWriter::new(f))
     };
-    let _ = drain_capture(runner, &mut writer, "net_capture_drain")?;
-    Ok(Some(CaptureHandle { writer, ports }))
+    let initial_bytes = drain_capture(runner, &mut writer, "net_capture_drain")?;
+    Ok(Some(CaptureHandle {
+        writer,
+        ports,
+        initial_bytes,
+    }))
 }
 
 fn setup_feed(
@@ -185,28 +211,41 @@ fn setup_feed(
     Ok(Some(reader))
 }
 
+fn should_pump_feed(last_stats: Option<&Value>, waiting: bool) -> bool {
+    if waiting {
+        return true;
+    }
+    let Some(stats) = last_stats else {
+        return true;
+    };
+    let free_bytes = stats["free_bytes"].as_u64().unwrap_or(u64::MAX);
+    let queued = stats["queued_frames"].as_u64().unwrap_or(0);
+    queued == 0 || (free_bytes >= FEED_CHUNK_BYTES as u64 && queued < 2048)
+}
+
 fn pump_feed_chunk(
     runner: &mut WasmRunner,
     reader: &mut dyn Read,
     chunk: &mut [u8],
     eof_sent: &mut bool,
-) -> Result<(), String> {
+) -> Result<Option<Value>, String> {
     if *eof_sent {
-        return Ok(());
+        return Ok(None);
     }
     let n = reader
         .read(chunk)
         .map_err(|e| format!("feed read error: {e}"))?;
     if n == 0 {
-        let _ = wasm_call_noarg_json(runner, "net_feed_eof")?;
+        let res = wasm_call_noarg_json(runner, "net_feed_eof")?;
         *eof_sent = true;
+        Ok(res.get("stats").cloned())
     } else {
         let res = wasm_call_json(runner, "net_feed_push", &chunk[..n])?;
         if let Some(err) = res.get("error").and_then(Value::as_str) {
             return Err(format!("net_feed_push failed: {err}"));
         }
+        Ok(res.get("stats").cloned())
     }
-    Ok(())
 }
 
 fn drive_loop(
@@ -217,19 +256,31 @@ fn drive_loop(
 ) -> Result<Value, String> {
     let mut now_s = 0.0f64;
     let mut feed_injected = 0u64;
-    let mut captured_bytes = 0usize;
+    let mut captured_bytes = capture.as_ref().map_or(0, |c| c.initial_bytes);
     let mut verdicts = Value::Array(Vec::new());
+    let mut feed_stats: Option<Value> = None;
+    let mut feed_waiting = false;
     let mut feed_eof_sent = false;
     let mut chunk = vec![0u8; FEED_CHUNK_BYTES];
 
     for _ in 0..MAX_STEPS {
         runner.refuel()?;
         if let Some(reader) = feed_reader.as_mut() {
-            pump_feed_chunk(runner, reader.as_mut(), &mut chunk, &mut feed_eof_sent)?;
+            if should_pump_feed(feed_stats.as_ref(), feed_waiting) {
+                if let Some(st) =
+                    pump_feed_chunk(runner, reader.as_mut(), &mut chunk, &mut feed_eof_sent)?
+                {
+                    feed_stats = Some(st);
+                }
+            }
         }
         let step = wasm_call_step(runner, 1)?;
         now_s = step["now_s"].as_f64().unwrap_or(now_s);
         feed_injected += step["feed_injected"].as_u64().unwrap_or(0);
+        feed_waiting = step["feed_waiting"].as_bool().unwrap_or(false);
+        if let Some(st) = step.get("feed_stats").filter(|v| !v.is_null()) {
+            feed_stats = Some(st.clone());
+        }
         if let Some(v) = step.get("verdicts") {
             verdicts = v.clone();
         }
@@ -240,24 +291,44 @@ fn drive_loop(
             break;
         }
     }
-    let cap_ports = if let Some(cap) = capture.as_mut() {
-        runner.refuel()?;
-        captured_bytes += drain_capture(runner, &mut cap.writer, "net_capture_finish")?;
-        cap.writer
-            .flush()
-            .map_err(|e| format!("capture flush error: {e}"))?;
-        cap.ports.clone()
-    } else {
-        Vec::new()
-    };
+    let cap_ports = finish_capture(runner, capture, &mut captured_bytes)?;
+    let (dropped_bp, dropped_unmapped) = feed_drop_counts(feed_stats.as_ref());
     Ok(json!({
         "now_s": now_s,
         "feed_injected": feed_injected,
+        "feed_dropped_backpressure": dropped_bp,
+        "feed_dropped_unmapped": dropped_unmapped,
         "captured_bytes": captured_bytes,
         "capture_ports": cap_ports,
         "verdicts": verdicts,
         "fuel_consumed": runner.fuel_consumed(),
     }))
+}
+
+fn feed_drop_counts(stats: Option<&Value>) -> (u64, u64) {
+    let bp = stats
+        .and_then(|s| s["packets_dropped_backpressure"].as_u64())
+        .unwrap_or(0);
+    let unmapped = stats
+        .and_then(|s| s["packets_dropped_unmapped"].as_u64())
+        .unwrap_or(0);
+    (bp, unmapped)
+}
+
+fn finish_capture(
+    runner: &mut WasmRunner,
+    capture: &mut Option<CaptureHandle>,
+    captured_bytes: &mut usize,
+) -> Result<Vec<String>, String> {
+    let Some(cap) = capture.as_mut() else {
+        return Ok(Vec::new());
+    };
+    runner.refuel()?;
+    *captured_bytes += drain_capture(runner, &mut cap.writer, "net_capture_finish")?;
+    cap.writer
+        .flush()
+        .map_err(|e| format!("capture flush error: {e}"))?;
+    Ok(cap.ports.clone())
 }
 
 fn wasm_call_json(runner: &mut WasmRunner, name: &str, payload: &[u8]) -> Result<Value, String> {
@@ -320,26 +391,11 @@ pub(crate) fn build_feed_config(
 ) -> Result<FeedConfig, String> {
     let mut ports = Vec::with_capacity(maps.len());
     for spec in maps {
-        let (if_name, target) = spec
-            .split_once('=')
-            .ok_or_else(|| format!("invalid --feed-map `{spec}`: expected IF_NAME=NODE.PORT"))?;
-        let (node, port) = target
-            .split_once('.')
-            .ok_or_else(|| format!("invalid --feed-map `{spec}`: expected NODE.PORT after `=`"))?;
-        if if_name.is_empty() || node.is_empty() || port.is_empty() {
-            return Err(format!(
-                "invalid --feed-map `{spec}`: interface, node, and port must be non-empty"
-            ));
-        }
-        ports.push(PortFeedConfig {
-            if_name: if_name.to_string(),
-            node: node.to_string(),
-            port: port.to_string(),
+        ports.push(crate::net_control::parse_feed_map(
+            spec,
             mode,
-            ptp: Default::default(),
-            rewrite: None,
-            default_pcp: 0,
-        });
+            Default::default(),
+        )?);
     }
     Ok(FeedConfig {
         ports,
@@ -377,5 +433,31 @@ mod tests {
         assert!(build_feed_config(&["cam=nodot".into()], FeedMode::Replace, 1.0).is_err());
         assert!(build_feed_config(&["=node.eth".into()], FeedMode::Replace, 1.0).is_err());
         assert!(build_feed_config(&["cam=.eth".into()], FeedMode::Replace, 1.0).is_err());
+    }
+
+    #[test]
+    fn detects_failed_verdicts_and_backpressure_throttling() {
+        assert!(!has_failed_verdict(&json!([])));
+        assert!(!has_failed_verdict(
+            &json!([{ "id": "R1", "status": "pass" }, { "id": "R2", "status": "unknown" }])
+        ));
+        assert!(has_failed_verdict(
+            &json!([{ "id": "R1", "status": "pass" }, { "id": "R2", "status": "fail" }])
+        ));
+        assert!(has_failed_verdict(
+            &json!([{ "id": "R1", "status": "error" }])
+        ));
+        assert!(!should_pump_feed(
+            Some(&json!({ "free_bytes": 1024, "queued_frames": 50 })),
+            false
+        ));
+        assert!(should_pump_feed(
+            Some(&json!({ "free_bytes": 1024, "queued_frames": 50 })),
+            true
+        ));
+        assert!(should_pump_feed(
+            Some(&json!({ "free_bytes": 1_000_000, "queued_frames": 10 })),
+            false
+        ));
     }
 }
