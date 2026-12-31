@@ -174,6 +174,13 @@ impl NetSession {
         let now_ns = (self.live.now_s() * 1e9).round() as u64;
         config.t_anchor_ns = config.t_anchor_ns.max(now_ns);
         let feeder = PcapNgFeeder::new(config)?;
+        if let Some(prev) = self.feeder.take() {
+            for p in &prev.config().ports {
+                let _ = self
+                    .live
+                    .set_port_external_mode(&p.node, &p.port, false, false);
+            }
+        }
         feeder.apply_port_modes(&mut self.live)?;
         feeder.attach_ptp_egress(&mut self.live);
         let stats = feeder.stats();

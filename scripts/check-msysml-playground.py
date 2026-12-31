@@ -173,6 +173,17 @@ def check_browser_pcapng(page) -> None:
     finally:
         os.unlink(feed_path)
 
+    # Verify active recording is auto-saved (not silently dropped) when Reset is clicked.
+    page.evaluate("() => { window.__rsysdslLastCapture = null; }")
+    page.click("#net-cap-btn")
+    page.wait_for_timeout(300)
+    page.click("#net-reset-btn")
+    auto_cap = page.evaluate(
+        "() => window.__rsysdslLastCapture ? { total: window.__rsysdslLastCapture.totalBytes, magic: Array.from(window.__rsysdslLastCapture.bytes.slice(0, 4)) } : null"
+    )
+    assert auto_cap and auto_cap["total"] > 64, f"expected auto-saved capture on reset, got {auto_cap}"
+    assert auto_cap["magic"] == [0x0A, 0x0D, 0x0D, 0x0A], f"bad auto-saved SHB magic: {auto_cap['magic']}"
+
 
 def check_cli_net_wasm(cli_bin: Path, wasm_path: Path) -> None:
     """Verify localhost `rsysdsl net-wasm` streams PCAPNG from stdin into wasmi and captures to disk."""
@@ -207,8 +218,10 @@ def check_cli_net_wasm(cli_bin: Path, wasm_path: Path) -> None:
         assert proc.returncode == 0, f"rsysdsl net-wasm failed ({proc.returncode}): {proc.stderr.decode()}"
         summary = json.loads(proc.stdout.decode())
         assert summary["feed_injected"] >= 4, f"expected >= 4 fed frames, got {summary}"
-        assert summary["captured_bytes"] > 64, f"expected captured bytes > 64, got {summary}"
+        assert summary["feed_dropped_backpressure"] == 0, f"unexpected backpressure drops: {summary}"
+        assert summary["feed_dropped_unmapped"] == 0, f"unexpected unmapped drops: {summary}"
         raw = out_pcap.read_bytes()
+        assert summary["captured_bytes"] == len(raw), f"captured_bytes mismatch: {summary['captured_bytes']} vs {len(raw)}"
         assert raw[:4] == b"\x0a\x0d\x0d\x0a", "captured PCAPNG missing SHB magic"
         assert raw.count(b"PIPE") >= 4, f"expected >= 4 PIPE frames in captured PCAPNG, found {raw.count(b'PIPE')}"
 

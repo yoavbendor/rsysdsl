@@ -71,6 +71,26 @@ fn net_wasm_help_and_missing_wasm_report_clean_errors() {
         stderr.contains("failed to read wasm"),
         "unexpected stderr: {stderr}"
     );
+
+    let no_map = Command::new(bin())
+        .args([
+            "net-wasm",
+            "--wasm",
+            "/nonexistent/msysml_playground.wasm",
+            "--model",
+            "examples/sdv/sdv.msysml",
+            "--feed",
+            "-",
+        ])
+        .current_dir(repo_root())
+        .output()
+        .expect("run rsysdsl net-wasm with --feed and no --feed-map");
+    assert_eq!(no_map.status.code(), Some(2));
+    let no_map_err = String::from_utf8_lossy(&no_map.stderr);
+    assert!(
+        no_map_err.contains("--feed-map"),
+        "expected --feed-map hint, got: {no_map_err}"
+    );
 }
 
 #[test]
@@ -151,12 +171,23 @@ net Mini {
         summary["feed_injected"].as_u64().unwrap_or(0) >= 4,
         "expected >= 4 fed frames, got {summary}"
     );
-    assert!(
-        summary["captured_bytes"].as_u64().unwrap_or(0) > 64,
-        "expected captured PCAPNG bytes, got {summary}"
+    assert_eq!(
+        summary["feed_dropped_backpressure"].as_u64(),
+        Some(0),
+        "unexpected backpressure drops: {summary}"
+    );
+    assert_eq!(
+        summary["feed_dropped_unmapped"].as_u64(),
+        Some(0),
+        "unexpected unmapped drops: {summary}"
     );
 
     let captured = std::fs::read(&out_pcap).expect("read captured pcapng");
+    assert_eq!(
+        summary["captured_bytes"].as_u64(),
+        Some(captured.len() as u64),
+        "captured_bytes must match exact on-disk file length (including SHB)"
+    );
     let mut off = 0usize;
     let mut le = None;
     let mut found_pipe = 0usize;
@@ -174,4 +205,45 @@ net Mini {
         found_pipe >= 4,
         "expected replayed PIPE frames in captured PCAPNG, found {found_pipe}"
     );
+
+    // Verify failing requirement verdict exits with code 1 (verification failure, not crash).
+    let fail_model = tmp.path().join("drop_net.msysml");
+    std::fs::write(
+        &fail_model,
+        r#"pkg DropNet {}
+net Drop {
+  gptp grandmaster host
+  sensor cam [eth: 1 Gbps vlan 100]
+  switch sw [a b: 1 Gbps vlan 100] { rule noCam [a] -> drop }
+  ecu host [eth: 1 Gbps vlan 100]
+  link l1 cam.eth <-> sw.a
+  link l2 sw.b <-> host.eth
+  stream video cam.eth -> host.eth vlan 100 { bytes 512; period 50 ms; deadline 20 ms }
+  req R_VID: stream_deadline video max_loss 0.0
+}
+"#,
+    )
+    .expect("write drop_net.msysml");
+    let fail_out = Command::new(bin())
+        .args([
+            "net-wasm",
+            "--wasm",
+            wasm.to_str().expect("wasm path"),
+            "--model",
+            fail_model.to_str().expect("fail model"),
+            "--duration",
+            "0.2",
+        ])
+        .current_dir(repo_root())
+        .output()
+        .expect("run failing net-wasm");
+    assert_eq!(
+        fail_out.status.code(),
+        Some(1),
+        "expected exit code 1 on failing verdict, stderr={}",
+        String::from_utf8_lossy(&fail_out.stderr)
+    );
+    let fail_json: serde_json::Value =
+        serde_json::from_slice(&fail_out.stdout).expect("valid fail JSON");
+    assert_eq!(fail_json["verdicts"][0]["status"].as_str(), Some("fail"));
 }

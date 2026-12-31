@@ -67,7 +67,6 @@ rnanoarrow = { git = "https://github.com/yoavbendor/rnanoarrow", rev = "f7331f3d
 sysml-cli = { path = "crates/sysml-cli" }
 sysml-net = { path = "crates/sysml-net" }
 networked-sensors = { path = "examples/networked_sensors" }
-showcase = { path = "examples/showcase" }
 apollo11-model = { path = "examples/apollo11_model" }
 apollo11-sim = { path = "examples/apollo11_sim" }
 embedded-flight-controller = { path = "examples/embedded_flight_controller" }

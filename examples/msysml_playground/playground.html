@@ -1456,6 +1456,7 @@ netPlayBtn.addEventListener("click", () => {
 });
 netResetBtn.addEventListener("click", () => {
   if (!wasmExports || !netState || !netRuns) return;
+  if (netCapActive) finishCaptureDownload("before reset");
   const fresh = callWasm((wasm) => wasm.net_reset());
   if (fresh) initNetState(fresh);
 });
@@ -1598,6 +1599,31 @@ netFeedFile.addEventListener("change", async () => {
   showToast(`Fed ${file.name} (${bytes.length} B) into ${mapped || "sensor"}`);
 });
 
+function finishCaptureDownload(reason) {
+  drainWasmCapture("net_capture_finish");
+  netCapActive = false;
+  netCapBtn.classList.remove("active-rec");
+  netCapBtn.textContent = "Rec .pcapng";
+  if (!netCapBytes) return;
+  const merged = new Uint8Array(netCapBytes);
+  let offset = 0;
+  for (const c of netCapChunks) { merged.set(c, offset); offset += c.length; }
+  netCapChunks = [];
+  window.__rsysdslLastCapture = { bytes: merged, totalBytes: netCapBytes };
+  const blob = new Blob([merged], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "sdv-capture.pcapng";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const suffix = reason ? ` (${reason})` : "";
+  showToast(`Saved sdv-capture.pcapng (${netCapBytes} B)${suffix}`);
+  netCapBytes = 0;
+}
+
 netCapBtn.addEventListener("click", () => {
   if (!wasmExports || !netState || !netRuns) return;
   if (!netCapActive) {
@@ -1615,24 +1641,7 @@ netCapBtn.addEventListener("click", () => {
     drainWasmCapture("net_capture_drain");
     showToast(`Recording ${(res.ports || []).length} port(s) to .pcapng...`);
   } else {
-    drainWasmCapture("net_capture_finish");
-    netCapActive = false;
-    netCapBtn.classList.remove("active-rec");
-    netCapBtn.textContent = "Rec .pcapng";
-    const merged = new Uint8Array(netCapBytes);
-    let offset = 0;
-    for (const c of netCapChunks) { merged.set(c, offset); offset += c.length; }
-    window.__rsysdslLastCapture = { bytes: merged, totalBytes: netCapBytes };
-    const blob = new Blob([merged], { type: "application/octet-stream" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "sdv-capture.pcapng";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`Saved sdv-capture.pcapng (${netCapBytes} B)`);
+    finishCaptureDownload("");
   }
 });
 function loadSdvLesson() {
@@ -1760,6 +1769,7 @@ reqMarginsEl.addEventListener("click", (ev) => {
 // ---------- Compile & Wire Editor ----------
 function runCompile(autoJump) {
   if (!wasmExports) return;
+  if (netCapActive) finishCaptureDownload("before recompile");
   const bytes = new TextEncoder().encode(editor.value);
   const t0 = performance.now();
   // 1: the text has errors, which are in the result.
