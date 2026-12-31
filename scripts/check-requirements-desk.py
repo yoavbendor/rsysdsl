@@ -75,6 +75,13 @@ def check_typing(page) -> None:
     page.click("#tab-findings")
 
 
+def check_a_long_text(page) -> None:
+    """300 requirements are pasted: the browser tells of each line, and the page draws once."""
+    lines = [f'  req R{i} "R-{i}" on Item{i // 5} {{ require v{i % 5} >= {i}.0 [m] }}' for i in range(300)]
+    page.fill("#text", "\n".join(["pkg P {", *lines, "}"]), timeout=8000)
+    page.wait_for_function("() => document.getElementById('tab-table').textContent.includes('(300)')", timeout=8000)
+
+
 def check_a_file(page, corrected: Path) -> None:
     page.set_input_files("#file", str(corrected))
     page.wait_for_function("() => document.querySelector('#findings .good')", timeout=5000)
@@ -98,6 +105,7 @@ def main() -> None:
         check_the_robot(page)
         check_the_tabs(page)
         check_typing(page)
+        check_a_long_text(page)
         check_a_file(page, corrected)
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth") <= 390, "wider than a phone"

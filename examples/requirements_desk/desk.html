@@ -425,9 +425,10 @@ function tab(id) {
   }
 }
 
-let waiting = 0;
+let waiting = 0, frame = 0;
 text.addEventListener("input", () => {
-  drawText();
+  // The browser tells of each line of an inserted text on its own: they are drawn at once.
+  frame ||= requestAnimationFrame(() => { frame = 0; drawText(); });
   clearTimeout(waiting);
   waiting = setTimeout(() => { check(); keep(); }, 60);
 });
