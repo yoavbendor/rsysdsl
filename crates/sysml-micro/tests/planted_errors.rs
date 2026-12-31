@@ -324,3 +324,160 @@ fn what_stands_in_the_wrong_place_is_told_the_right_one() {
     let place = told("pkg P { part A {} satisfy R id: \"R-1\" }");
     assert!(place.contains("inside a part"), "{place}");
 }
+
+#[test]
+fn a_port_is_of_a_kind_of_port() {
+    accepted("port Q {} port R :> Q {} part S { port r : R }");
+    refused("port R :> H {}", "bad_specialization_kind");
+    let d = refused("part S { port r : Nowhere }", "unknown_type");
+    assert!(d.problem.contains("`Nowhere`"), "{}", d.problem);
+}
+
+/// Both ends of an interface have to be the two ports, in either order.
+#[test]
+fn an_interface_fits_the_ports_it_connects() {
+    let codes = |ends: &str, tbd: &str| -> Vec<String> {
+        let src = format!(
+            "pkg P {{ port P1 {{}} port P2 {{}} interface I {{ {ends} }}
+               part A {{ port p : P1 }} part B {{ port q : ~P2 }}
+               part S {{ part a : A; part b : B; connect a.p -> b.q via I {tbd} }} }}"
+        );
+        let all = check(&src).diagnostics.into_iter();
+        all.map(|d| d.code.to_string()).collect()
+    };
+    let mismatch = "interface_end_mismatch".to_string();
+    for right in ["end x : P1; end y : ~P2", "end x : ~P2; end y : P1"] {
+        assert!(!codes(right, "").contains(&mismatch), "{right}");
+    }
+    for wrong in [
+        "end x : P2; end y : ~P2",
+        "end x : ~P1; end y : ~P2",
+        "end x : P1; end y : ~P1",
+        "end x : P1; end y : P2",
+        "end x : ~P1; end y : P1",
+        "end x : P2; end y : P1",
+        "end x : ~P2; end y : P2",
+        "end x : ~P2; end y : ~P1",
+    ] {
+        assert!(codes(wrong, "").contains(&mismatch), "{wrong}");
+        // What is not decided yet is not wrong yet.
+        assert!(!codes(wrong, "@tbd(\"later\")").contains(&mismatch));
+    }
+}
+
+/// `core.` and the way to a port of a part of the core, however deep.
+#[test]
+fn a_feature_connects_to_the_parts_of_its_core() {
+    let connected = |to: &str| {
+        check(&format!(
+            "pkg M (layer: modules) {{ port Pt {{}} module A {{ port p : ~Pt }}
+               module D {{ port o : Pt }} module W {{ part a : A }} }}
+             pkg C (layer: core) {{ import M::* core Base {{ part w : W; part a : A; port own : ~Pt }} }}
+             pkg F (layer: features) {{ import M::* import C::*
+               feature X (core: Base) {{ part d : D; connect d.o -> {to} }} }}"
+        ))
+    };
+    for there in ["core.a.p", "core.w.a.p"] {
+        let report = connected(there);
+        assert!(report.ok, "{there}: {:#?}", report.diagnostics);
+    }
+    for nowhere in ["core.own", "core.w.p", "core"] {
+        assert!(!connected(nowhere).ok, "{nowhere}");
+    }
+}
+
+#[test]
+fn a_calc_that_calls_itself_deep_in_a_formula_is_found() {
+    for formula in [
+        "if x > 1.0 then f(x) else 1.0",
+        "if x > 1.0 then 1.0 else f(x)",
+        "if f(x) > 1.0 then 1.0 else x",
+        "-f(x)",
+        "1.0 + f(x)",
+        "f(x) * 2.0",
+        "abs(f(x))",
+    ] {
+        refused(&format!("calc f(x: 1) -> 1 {{ {formula} }}"), "calc_cycle");
+    }
+}
+
+#[test]
+fn a_state_waits_for_a_time() {
+    let state = |after: &str| {
+        format!(
+            "state S on W {{ initial A; mode A; mode B; after {after} from A -> B }}
+            part W {{ attr d = 5.0 [s]; attr k = 5.0 [K]; exhibit S }}"
+        )
+    };
+    accepted(&state("target.d"));
+    let d = refused(&state("5.0"), "after_wrong_unit");
+    assert!(d.problem.contains("has no time unit"), "{}", d.problem);
+    refused(&state("target.k"), "after_wrong_unit");
+}
+
+/// Text, truth and a value of an enumeration have no unit, and a number below zero is a number.
+#[test]
+fn a_value_that_is_not_computed_has_no_unit_to_check() {
+    accepted(
+        "enum E { a; b } part S { attr e : E = E::a; attr s : String = \"x\"; attr t = \"x\"
+           attr b : Boolean = true; attr c = false; attr m = -5.0 [W] }",
+    );
+    for number in ["5.0", "-5.0"] {
+        let body = format!("req R \"R\" {{ attr a = 1.0 [W]; attr l = {number}; require a >= l }}");
+        refused(&body, "mixed_units_constraint");
+    }
+}
+
+/// `satisfy` of a requirement on `attributes`, by a part of 1 kg and 1 W.
+fn satisfied(attributes: &str, bind: &str) -> MicroReport {
+    check(&format!(
+        "pkg P {{ part M {{ attr m = 1.0 [kg] @role(mass); attr p = 1.0 [W] @role(power) }}
+           req R \"R\" on M {{ {attributes}; require a <= l }}
+           part N :> M {{ satisfy R id: \"R\" {bind} }} }}"
+    ))
+}
+
+#[test]
+fn a_requirement_that_no_value_reaches_is_told() {
+    let is_told = |attributes: &str, bind: &str| {
+        let report = satisfied(attributes, bind);
+        assert!(report.ok, "{:#?}", report.diagnostics);
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "not_linked" && d.fix.contains("(bind a = <value of the part>)"))
+    };
+    let plain = "attr a = 0.0 [kg]; attr l = 9.0 [kg]";
+    assert!(is_told(plain, ""));
+    assert!(!is_told(plain, "(bind a = m)"));
+    assert!(!is_told("attr a [kg] @evidence; attr l = 9.0 [kg]", ""));
+    // Measured, but not what is limited.
+    assert!(is_told(&format!("{plain}; attr o [kg] @evidence"), ""));
+    // One mistake is told once.
+    let wrong = check(
+        "pkg P { part M { attr m = 1.0 [kg] } req R \"R\" on M { attr l = 9.0 [kg]; require subject.m <= l }
+           part N :> M { satisfy R id: \"R\" } }",
+    );
+    assert_eq!(wrong.diagnostics.len(), 1, "{:#?}", wrong.diagnostics);
+}
+
+#[test]
+fn a_budget_is_in_the_unit_of_what_it_sums() {
+    for (budget, right, wrong) in [
+        ("mass", "g", "W"),
+        ("power", "W", "kg"),
+        ("waste_heat", "W", "kg"),
+        ("latency", "s", "kg"),
+    ] {
+        let of = |unit: &str| {
+            let attributes = format!("attr a = 0.0 [{unit}]; attr l = 9.0 [{unit}]");
+            satisfied(&attributes, &format!("(bind a = budget({budget}))"))
+        };
+        assert!(of(right).ok, "{budget}: {:#?}", of(right).diagnostics);
+        let report = of(wrong);
+        let [d] = &report.diagnostics[..] else {
+            panic!("{budget}: {:#?}", report.diagnostics);
+        };
+        assert_eq!(d.code, "bad_bind_dimension", "{budget}");
+    }
+}
