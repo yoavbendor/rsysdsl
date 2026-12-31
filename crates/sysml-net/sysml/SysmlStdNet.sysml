@@ -669,7 +669,10 @@ library package SysmlStdNet {
     }
 
     item def RestoreRules {
-        doc /* Write the TCAM rules as the saved settings have them. */
+        doc /*
+            Write the TCAM rules as the saved settings have them, and the multicast entries that a
+            reset of the switch core has cleared.
+        */
     }
 
     item def StartForwarding {
@@ -780,6 +783,42 @@ library package SysmlStdNet {
         ref enableRules[0..*] : TcamRule;
     }
 
+    part def MulticastControl {
+        doc /*
+            How a switch's controller directs multicast (IGMP or MLD snooping). Listeners tell the
+            switch which groups they want; its CPU keeps that list in its RAM and writes the switch's
+            multicast table, by which the hardware copies the frames. Before that a group is unknown:
+            `unknownMulticast` says what happens to it. A reboot forgets the list; the switch then asks
+            the listeners again. The default times and sizes are plausible, not from a data sheet.
+        */
+        attribute messageWork : DurationDistribution {
+            doc /* CPU time to take in, or to build and send, one message about a group. */
+            attribute :>> mean default 3E-5 [s];
+        }
+        attribute memory : StorageCapacityValue default 65536.0 [B] {
+            doc /* RAM for the list of listeners and for the packets that wait to be forwarded in software. */
+        }
+        attribute membershipSize : StorageCapacityValue default 64.0 [B] {
+            doc /* RAM that one listener of one group takes. A listener that finds no room is refused. */
+        }
+        attribute queryInterval : DurationValue default 125.0 [s] {
+            doc /* The switch asks again who listens. Who misses two rounds is taken off the list. */
+        }
+        attribute maxResponseTime : DurationValue default 10.0 [s] {
+            doc /* Listeners answer within this time, each at a random point of it. */
+        }
+        attribute softwareForwarding : Boolean default false {
+            doc /*
+                Packets of a group that the switch's table does not have go to the CPU, which forwards
+                them to the listeners on its list.
+            */
+        }
+        attribute forwardWork : DurationDistribution {
+            doc /* CPU time to forward one packet in software. */
+            attribute :>> mean default 5E-5 [s];
+        }
+    }
+
     part def SwitchManagement {
         doc /*
             A switch's management controller: one CPU on an internal port of the switch core. It
@@ -857,6 +896,9 @@ library package SysmlStdNet {
                 The bridge's TCAM rules (by name) that the saved settings do not have: off until an event
                 enables them.
             */
+        }
+        part multicast[0..1] : MulticastControl {
+            doc /* The CPU directs multicast; absent: the multicast table is there from the start. */
         }
         part events[0..*] : ManagementEvent;
         exhibit state operation : ControllerState;
@@ -1119,6 +1161,15 @@ library package SysmlStdNet {
         }
         attribute broadcast : Boolean default false {
             doc /* Sent to ff:ff:ff:ff:ff:ff and flooded by every bridge. */
+        }
+        attribute joinAt : DurationValue[0..1] {
+            doc /*
+                The listener joins the group at this time, not at the start. A switch in the network
+                must have `MulticastControl`.
+            */
+        }
+        attribute leaveAt : DurationValue[0..1] {
+            doc /* The listener leaves the group at this time. */
         }
     }
 

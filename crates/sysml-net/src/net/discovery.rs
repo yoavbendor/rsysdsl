@@ -178,6 +178,8 @@ fn stream(
         group_mac: None,
         udp_multicast_v4: multicast.then(|| s.discovery_socket()),
         broadcast: false,
+        join_at_s: None,
+        leave_at_s: None,
         discovery: Some(of),
     }
 }

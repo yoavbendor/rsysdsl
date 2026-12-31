@@ -424,6 +424,15 @@ fn management() -> SwitchManagement {
             save: false,
             image_b: Bytes(1e4),
         }],
+        multicast: Some(MulticastControl {
+            message_work: d(1.6e-5),
+            memory_b: kib(8.0),
+            membership_b: Bytes(48.0),
+            query_interval_s: Seconds(20.0),
+            max_response_s: Seconds(3.0),
+            software_forwarding: true,
+            forward_work: d(1.7e-5),
+        }),
         ..SwitchManagement::default()
     }
 }
@@ -514,6 +523,8 @@ fn everything() -> Network {
     s.group_mac = Some([1, 0, 0x5e, 1, 2, 3]);
     s.udp_multicast_v4 = Some(([239, 1, 2, 3], 5004));
     s.broadcast = true;
+    s.join_at_s = Some(Seconds(0.25));
+    s.leave_at_s = Some(Seconds(0.75));
     net.allocate("video", &["la", "lb"]);
     net.stream("plain", "cam", "ecu.eth0");
     let s = net.stream("cmd", "ecu.eth1", "act");

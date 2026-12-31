@@ -120,7 +120,8 @@ The `--set` path is relative to the system part. Its first segment may be a glob
     (`unknownMulticast = flood`, the default, as a switch without IGMP/MLD snooping) or dropped
     (`drop`). Delivery, latency,
     deadlines and loss stay per listener: a copy lost on one branch is lost only for the listeners
-    below it (`tests/multicast.rs`).
+    below it (`tests/multicast.rs`). The tables are there from the start, unless the switch's
+    CPU writes them: see [Multicast directed by the CPU](#multicast-directed-by-the-cpu).
   - **Broadcast.** A stream with `broadcast = true` goes to `ff:ff:ff:ff:ff:ff` (IPv4
     255.255.255.255; IPv6, which has no broadcast, all-nodes `ff02::1`) and every bridge floods
     it. Its `to` end station is the tracked listener. Every other end station receives each copy
@@ -675,13 +676,14 @@ A task that has started runs to its end. The others wait in the order they came,
 - `firmwareUpdate`: writes the image sector by sector, then reboots.
 - `reboot`: for `bootTime` the CPU does nothing. It forgets its link delays and grandmaster; the
   neighbours lose asCapable or go to holdover, by their profile. Forwarding goes on, unless
-  `bootResetsSwitch`. Then the saved rules are written again. `coldStart` begins the run this way.
+  `bootResetsSwitch`. Then the saved rules, and after a reset the multicast entries, are written
+  again, one `tableWrite` each. `coldStart` begins the run this way.
 
 **Results.** The summary's `management` has the load and the load expected from the model, the
 longest queue, lost messages, waits per kind of task, and the longest Sync residence time and
 Pdelay turnaround, with a warning above the 10 ms of 802.1AS Annex B. `net-view` and the live page
 show the CPU's load and state. In a live run, everything but the port, `cold_start`,
-`inactive_rules` and whether there is a controller can be changed, also with a control `patch` on
+`inactive_rules` and whether there is a controller or multicast control can be changed, also with a control `patch` on
 `nodes.<switch>.bridge.management`.
 
 **What to expect.** A wait alone costs little accuracy, because timestamps are the ports' own. The
@@ -691,11 +693,52 @@ every domain through that switch, together.
 - The default times are assumptions, not from a data sheet. Measure yours.
 - TCAM rules, and so `enable_rules`, `disable_rules` and `inactive_rules`, are set in Rust or JSON;
   SysML has no TCAM.
-- Not simulated: data or broadcast frames sent to the CPU, the traffic that brings the firmware, and
+- Not simulated: data or broadcast frames sent to the CPU (but see the next section), the traffic that brings the firmware, and
   a packet capture of the internal port.
 
 `examples/network_live/models/managed_switch.rs` is a model of all this.
 (`tests/switch_management.rs`)
+
+### Multicast directed by the CPU
+
+Without more, a bridge's multicast table is right from the start. In a real switch the CPU writes
+it: listeners tell the switch which groups they want (IGMP, or MLD for IPv6), the CPU keeps that
+list in its RAM and enters the ports in the table, and the hardware copies the frames by it.
+`MulticastControl` in the management controller models this. It is off unless it is there.
+
+```sysml
+part management : SwitchManagement {
+    part multicast : MulticastControl {
+        :>> memory = 65536.0 [B]; :>> queryInterval = 125.0 [s]; :>> softwareForwarding = false;
+    }
+}
+```
+
+- **Joining.** A listener sends a join when it is up, or at the stream's `joinAt`, and once more
+  within a second; at `leaveAt` it leaves. The message crosses the internal port, waits for the CPU
+  (`messageWork`), and the table entry is one `tableWrite`. Until then the group is unknown:
+  `unknownMulticast` floods or drops its frames, and what a listener misses counts as lost.
+- **Several switches.** A switch joins towards the talkers for the listeners behind it, after its
+  own CPU has handled their messages. A bridge without control passes the messages on in hardware.
+- **Limits.** Each listener takes `membershipSize` of `memory`; one that finds no room is refused.
+  A group that finds no room in `multicastEntries` has no entry until another one goes.
+- **Silence.** The switch asks every `queryInterval`, and at once at a port that comes up; listeners
+  answer at a random time within `maxResponseTime`. Who misses two rounds is taken off the list.
+- **Reboot.** The CPU forgets the list and asks again. The table goes on meanwhile, unless
+  `bootResetsSwitch`: then multicast is unknown until the listeners have answered.
+- **`softwareForwarding`** (off by default). Frames of a group without an entry go to the CPU,
+  which sends them to the listeners on its list. They cross the internal port twice, take RAM while
+  they wait and `forwardWork` each, and hold up gPTP, unless `ptpFirst`.
+
+The summary's `management[].multicast` has joins, leaves, refusals, the highest use of RAM and the
+longest time from a wish to the entry; `<bridge>.management.multicast.*` and
+`<bridge>.multicastTable.entries` have them over time. A capture shows the real IGMPv3 or MLDv2
+packets.
+
+Simplified: the messages are untagged, in the queue of priority 6, and need no VLAN admission; every
+switch asks on its own (no election of one querier); no source filters. Not together with `l2` or
+`tcamOnly`, which forward by other tables. Multicast that is fed from outside does not use the
+table. (`tests/multicast_control.rs`)
 
 ## Late power-up, power failure and cables
 

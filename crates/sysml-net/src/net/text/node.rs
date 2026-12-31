@@ -221,11 +221,9 @@ fn bridge(word: &str, line: &mut Line, b: &mut Bridge) -> Result<(), String> {
             b.loop_protection = line.choice("loop_protection", &kinds)?;
         }
         "shared_buffer" => b.shared_buffer_b = Some(Bytes(line.positive("shared_buffer")?)),
-        "management" => {
-            let port = b.management.take().map(|m| m.port);
-            let new = management(line)?;
-            let port = port.unwrap_or_else(|| new.port.clone());
-            b.management = Some(SwitchManagement { port, ..new });
+        "management" => management(line, b.management.get_or_insert_default())?,
+        "multicast_control" | "multicast_entries" | "unknown_multicast" => {
+            multicast(word, line, b)?;
         }
         "management_port" => {
             let port = line.name("the name of the internal port")?;
@@ -242,7 +240,7 @@ fn bridge(word: &str, line: &mut Line, b: &mut Bridge) -> Result<(), String> {
         }
         _ => {
             let known = "kind, forwarding, loop_protection, shared_buffer, management, \
-                         management_port, l2_tables, tcam_entry, rule, \
+                         management_port, multicast_control, multicast_entries, unknown_multicast, l2_tables, tcam_entry, rule, \
                          drift_ppm, start_offset, port, queue_capacity, allow";
             return Err(line.unknown("node directive", word, known));
         }
@@ -260,8 +258,7 @@ fn add_rule(line: &Line, b: &mut Bridge, rule: TcamRule) -> Result<(), String> {
 
 /// `management 2000`: a controller that handles 2000 gPTP messages per second, in or out.
 /// Without a number it has the times of the library.
-fn management(line: &mut Line) -> Result<SwitchManagement, String> {
-    let mut management = SwitchManagement::default();
+fn management(line: &mut Line, management: &mut SwitchManagement) -> Result<(), String> {
     if line.end().is_err() {
         let message = Dist {
             mean: Seconds(1.0 / line.positive("the messages per second of `management`")?),
@@ -270,7 +267,47 @@ fn management(line: &mut Line) -> Result<SwitchManagement, String> {
         management.ptp_receive = message;
         management.ptp_transmit = message;
     }
-    Ok(management)
+    Ok(())
+}
+
+/// What a switch does with the frames of groups.
+fn multicast(word: &str, line: &mut Line, b: &mut Bridge) -> Result<(), String> {
+    match word {
+        "multicast_entries" => {
+            b.multicast_entries = Some(line.whole("multicast_entries", 0, u32::MAX)?);
+        }
+        "unknown_multicast" => {
+            let kinds = [
+                ("flood", UnknownMulticast::Flood),
+                ("drop", UnknownMulticast::Drop),
+            ];
+            b.unknown_multicast = line.choice("unknown_multicast", &kinds)?;
+        }
+        _ => {
+            b.management.get_or_insert_default().multicast = Some(multicast_control(line)?);
+        }
+    }
+    Ok(())
+}
+
+/// `multicast_control memory 4096 query_interval 10 s max_response 1 s software`: the controller
+/// directs multicast. What is not given has the value of the library.
+fn multicast_control(line: &mut Line) -> Result<MulticastControl, String> {
+    let mut control = MulticastControl::default();
+    while line.end().is_err() {
+        let word = line.word().unwrap_or_default().to_string();
+        match word.as_str() {
+            "memory" => control.memory_b = Bytes(line.positive("memory")?),
+            "query_interval" => control.query_interval_s = line.span("query_interval")?,
+            "max_response" => control.max_response_s = line.span("max_response")?,
+            "software" => control.software_forwarding = true,
+            _ => {
+                let known = "memory, query_interval, max_response, software";
+                return Err(line.unknown("word of multicast_control", &word, known));
+            }
+        }
+    }
+    Ok(control)
 }
 
 /// `rule name [ports] vlan 100 pcp 5 -> drop`: what does not name a port, VLAN or priority takes

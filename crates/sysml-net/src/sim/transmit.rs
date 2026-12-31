@@ -83,7 +83,7 @@ impl NetSim {
     /// The talker sends nothing: an external feed does, it does not run, or nobody has subscribed.
     fn stream_muted(&self, si: usize) -> bool {
         let s = &self.streams[si];
-        if !self.runs(s.talker) || (self.discovery.is_some() && self.receivers(si).is_empty()) {
+        if !self.runs(s.talker) || self.nobody_subscribed(si) {
             return true;
         }
         match s.mcast {
@@ -129,7 +129,7 @@ impl NetSim {
         }
         let k = self.streams[si].next_k;
         self.streams[si].next_k += 1;
-        for m in self.receivers(si) {
+        for m in self.receivers(si, now) {
             self.track_frame_with_origin(now, m, k, Some(origin_ns));
         }
         let s = &self.streams[si];
@@ -157,7 +157,7 @@ impl NetSim {
     pub(super) fn on_frame_release(&mut self, now: u64, si: u32, k: u32, q: &mut EventQueue<Ev>) {
         let muted = self.stream_muted(si as usize);
         if !muted {
-            for m in self.receivers(si as usize) {
+            for m in self.receivers(si as usize, now) {
                 self.track_frame_with_origin(now, m, k, None);
             }
         }
@@ -453,6 +453,19 @@ impl NetSim {
         None
     }
 
+    fn leaves_the_model(&mut self, now: u64, frame: &Frame) {
+        match frame.payload {
+            Payload::Data { .. } => {
+                if self.copies.is_some() {
+                    self.settle_copy(now, frame, None);
+                }
+            }
+            Payload::Ptp { msg, .. } => self.gptp.in_flight.release(msg),
+            Payload::External { .. } => self.external.dropped += 1,
+            Payload::Group(_) => {}
+        }
+    }
+
     pub(super) fn start_tx(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) {
         let Some(qi) = self.pick_queue(now, port, q) else {
             return;
@@ -531,16 +544,7 @@ impl NetSim {
         }
 
         let Some(peer) = peer else {
-            match frame.payload {
-                Payload::Data { .. } => {
-                    if self.copies.is_some() {
-                        self.settle_copy(now, &frame, None);
-                    }
-                }
-                Payload::Ptp { msg, .. } => self.gptp.in_flight.release(msg),
-                Payload::External { .. } => self.external.dropped += 1,
-            }
-            return; // unconnected port: the frame leaves the model
+            return self.leaves_the_model(now, &frame); // unconnected port
         };
         if ber > 0.0 && self.hit_by_bit_error(now, port, (&frame, qi), ber) {
             return;

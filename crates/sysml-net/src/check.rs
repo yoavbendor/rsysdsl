@@ -169,10 +169,14 @@ fn management_overload(spec: &NetSpec) -> Vec<Finding> {
             _ => "little is left for table writes, flash writes and coinciding messages",
         };
         let bridge = n.bridge.as_ref();
+        let work = match n.multicast_control().is_some_and(|c| c.software_forwarding) {
+            true => ", the background work and multicast forwarded in software",
+            false => " and the background work",
+        };
         out.push(Finding {
             check: "management_overload".into(),
             message: format!(
-                "{path}.management: gPTP of all ports and domains and the background work take \
+                "{path}.management: gPTP of all ports and domains{work} take \
                  {:.0} % of its CPU: {effect}",
                 load * 100.0
             ),

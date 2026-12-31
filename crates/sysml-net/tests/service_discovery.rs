@@ -261,6 +261,27 @@ fn a_multicast_event_is_sent_once_for_all_subscribers() {
 }
 
 /// Two switches in a ring with a third: every message still arrives once.
+/// The offers go to a group too: with a controller that directs multicast the clients and the
+/// server join it first, and all goes on as without one.
+#[test]
+fn discovery_works_when_the_cpu_directs_multicast() {
+    let mut net = lab();
+    let sw: &mut Bridge = net.part_mut("sw").unwrap();
+    sw.unknown_multicast = UnknownMulticast::Drop;
+    sw.management = Some(SwitchManagement {
+        multicast: Some(MulticastControl::default()),
+        ..SwitchManagement::default()
+    });
+    let (s, _) = run(&net);
+    for name in ["ecu", "log"] {
+        near(client(&s, name).found_s, 0.010);
+    }
+    let control = s.management[0].multicast.as_ref().unwrap();
+    assert!(control.joins >= 2, "{control:?}");
+    let delivered = |s: &RunSummary| s.streams[0].frames_delivered;
+    assert!(delivered(&s) > 400 && delivered(&s) == delivered(&run(&lab()).0));
+}
+
 #[test]
 fn messages_go_round_a_ring_only_once() {
     let mut net = lab();

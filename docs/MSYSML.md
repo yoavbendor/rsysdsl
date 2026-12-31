@@ -199,6 +199,8 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | `management 2000` | switch: its small processor, which handles the clock messages, takes 2000 of them per second, and is slower to sync when it has more to do. Without a number: the times of the library |
 | `rule name [a] vlan 100 pcp 5 -> drop` | switch: what happens to such frames from port `a`: `drop`, `redirect b` or `requeue 3`. What is left out matches all; the first rule that matches decides |
 | `management_port cpu0` | switch: the name of the port of its small processor |
+| `multicast_control memory 65536 query_interval 125 s max_response 10 s software` | switch: its small processor directs multicast. Listeners join a `group` by a message; the processor keeps the list in `memory` bytes of its RAM and writes the switch's table. With `software` it also forwards itself what the table has no room for. All words may be left out |
+| `multicast_entries 16`, `unknown_multicast flood\|drop` | switch: how many groups its table holds, and what happens to a group that is not in it |
 | `l2_tables '{ ... }'`, `tcam_entry '{ ... }'` | switch: its VLANs and addresses, and one more `rule`, in full. JSON on one line in single quotes, with the fields of `L2Forwarding` and `TcamRule` in `sysml-net`; a field that they do not have is an error |
 
 | In the `{ }` of a stream | Meaning |
@@ -208,6 +210,7 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | `pattern paced\|single_burst\|per_line_burst`, `active_fraction 0.8`, `lines 32` | how a frame is spread over its period; `paced`, evenly, if not given |
 | `udp_payload 1400`, `ip v4\|v6` | how it is cut into packets; these are IPv4 with 1400 bytes each if not given |
 | `group "video"`, `broadcast` | sent once to all with the same group, or to all |
+| `join_at 2 s`, `leave_at 5 s` | the receiver listens to the `group` only from then, or until then. Some switch needs `multicast_control` |
 | `group_mac "01:00:5e:00:00:07"`, `udp_multicast "239.0.0.7" 5000` | the address of a `group`; if not given, it is chosen |
 
 ## Requirements before there is a design

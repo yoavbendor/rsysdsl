@@ -85,7 +85,6 @@ sysml-net/src/check.rs loops 70
 sysml-net/src/columnar.rs RunOut::finish 64
 sysml-net/src/columnar.rs query_run_dir 71
 sysml-net/src/control.rs ControlSession::cmd_apply_spec 118
-sysml-net/src/control.rs ControlSession::cmd_get_schema 63
 sysml-net/src/control.rs ControlSession::dispatch 121
 sysml-net/src/control.rs apply_json_op 74
 sysml-net/src/control.rs apply_live_spec_to_network 79
@@ -94,7 +93,7 @@ sysml-net/src/control.rs resolve_patch_path 63
 sysml-net/src/feed.rs PcapNgFeeder::enqueue_packet 62
 sysml-net/src/feed.rs PcapNgFeeder::poll_tx_bytes 69
 sysml-net/src/net/import.rs import_requirements 61
-sysml-net/src/net/lower.rs lower_streams 76
+sysml-net/src/net/lower.rs lower_streams 74
 sysml-net/src/net/packet.rs Window::splice_at_12 79
 sysml-net/src/net/vocabulary.rs to_sysml 67
 sysml-net/src/sim/bound.rs NetSim::burst_report 104
@@ -111,12 +110,11 @@ sysml-net/src/sim/l2.rs NetSim::l2_copy 97
 sysml-net/src/sim/l2.rs NetSim::l2_forward 146
 sysml-net/src/sim/live.rs NetSim::apply_spec 143
 sysml-net/src/sim/mcast.rs NetSim::build_multicast 139
-sysml-net/src/sim/mcast.rs NetSim::on_mcast_rx 138
 sysml-net/src/sim/pipeline.rs validate 185
 sysml-net/src/sim/ptp.rs NetSim::on_ptp_rx 110
 sysml-net/src/sim/timing_tree.rs TimingTree::from_model 103
 sysml-net/src/sim/transmit.rs NetSim::on_group_release 76
-sysml-net/src/sim/transmit.rs NetSim::start_tx 102
+sysml-net/src/sim/transmit.rs NetSim::start_tx 93
 sysml-net/src/view.rs fold_bundle 109
 sysml-net/src/view.rs frame 64
 sysml-net/src/view.rs layout 91

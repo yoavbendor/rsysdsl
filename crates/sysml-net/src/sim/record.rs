@@ -262,7 +262,7 @@ impl NetSim {
                 Payload::Ptp { msg, from, to } => {
                     self.build_ptp_bytes(frame.route, to.dom(), msg, from as usize, to.node())
                 }
-                Payload::External { .. } => Vec::new(),
+                Payload::External { .. } | Payload::Group(_) => Vec::new(),
             }
         };
         wire::pad_to(b, (frame.bytes as usize).saturating_sub(4))

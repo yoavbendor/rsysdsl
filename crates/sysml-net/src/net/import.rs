@@ -426,6 +426,8 @@ fn import_stream(s: &StreamSpec, spec: &NetSpec) -> Result<Stream, String> {
         group_mac: s.group_mac,
         udp_multicast_v4: s.udp_multicast_v4,
         broadcast: s.broadcast,
+        join_at_s: s.join_at_s,
+        leave_at_s: s.leave_at_s,
         allocated,
         live: Default::default(),
     })

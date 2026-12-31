@@ -52,6 +52,7 @@ mod copies;
 mod discovery;
 pub(crate) mod domains;
 mod external;
+mod igmp;
 mod l2;
 pub(crate) mod live;
 pub use live::LiveSim;
@@ -77,6 +78,7 @@ use clock::*;
 pub use discovery::{ServiceClientSummary, ServiceSummary};
 use external::External;
 pub use external::{ExternalDelivery, ExternalPtpFrame};
+pub use igmp::MulticastControlSummary;
 use mcast::Multicast;
 pub use mcu::{
     management_loads, ManagementSummary, ManagementTaskSummary, STATES as MANAGEMENT_STATES,
@@ -114,6 +116,16 @@ enum Payload {
     External {
         id: u64,
     },
+    /// IGMP or MLD: who listens to which multicast group.
+    Group(igmp::GroupMsg),
+}
+
+impl Payload {
+    /// Control traffic between neighbours: no VLAN admission and no forwarding by address, but
+    /// explicit TCAM rules see it.
+    fn is_link_local(&self) -> bool {
+        matches!(self, Self::Ptp { .. } | Self::Group(_))
+    }
 }
 
 /// Charge `bytes` in units of `cell_size_b` when configured, or byte-exact otherwise.
@@ -267,6 +279,8 @@ enum Ev {
     /// Power, a cable, or the end of a start-up.
     Startup(startup::StartupEv),
     Discovery(discovery::DiscoveryEv),
+    /// Something at the listeners of multicast groups.
+    Group(igmp::GroupEv),
     /// `ix`: which of the node's link ends (`NodeRt::pdelay`) measures.
     PdelayTimer {
         node: u32,
@@ -598,6 +612,7 @@ impl NetSim {
         self.initial_gptp_events(&mut q);
         self.begin_startup(&mut q);
         self.start_mcus(&mut q);
+        self.begin_group_control(&mut q);
         self.begin_discovery(&mut q);
         q.schedule(SimTimeNs(0), Ev::Sample);
         q
@@ -634,8 +649,10 @@ impl NetSim {
             Ev::Startup(what) => {
                 self.on_startup(now, what, q);
                 self.look_who_is_there(now, q);
+                self.look_at_listeners(now, q);
             }
             Ev::Discovery(what) => self.on_discovery(now, what, q),
+            Ev::Group(what) => self.on_group_event(now, what, q),
             Ev::SyncTimer { dom } => self.on_sync_timer(now, dom as usize, q),
             Ev::TimeStep { dom, ix } => self.on_time_step(now, dom as usize, ix as usize),
             Ev::PdelayTimer { node, ix } => {
@@ -677,6 +694,7 @@ impl NetSim {
                 (self.gptp.domains[to.dom()].what[msg.idx()], msg.seq(), 0, 0)
             }
             Payload::External { id } => (self.external.what, id as u32, 0, 0),
+            Payload::Group(msg) => self.multicast.group_label(msg),
         }
     }
 
@@ -741,6 +759,7 @@ impl NetSim {
             Payload::External { .. } => {
                 self.external.dropped += 1;
             }
+            Payload::Group(_) => {}
             Payload::Data { stream, frame, .. } => {
                 if self.copies.is_some() {
                     self.settle_copy(now, f, None);

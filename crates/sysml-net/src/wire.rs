@@ -243,6 +243,137 @@ pub fn ip_fragment(d: &Datagram, udp: &[u8], mtu: u32, frag: usize) -> Vec<u8> {
     }
 }
 
+/// Record types of a group report: filter mode is exclude (listens), change to include nothing
+/// (leaves), change to exclude nothing (joins).
+pub(crate) const RECORD_LISTENS: u8 = 2;
+pub(crate) const RECORD_LEAVE: u8 = 3;
+pub(crate) const RECORD_JOIN: u8 = 4;
+
+/// Who sends a message about multicast groups, and with which protocol.
+pub(crate) struct GroupSender {
+    pub mac: [u8; 6],
+    pub ip4: [u8; 4],
+    pub ip6: [u8; 16],
+    /// MLDv2 (RFC 3810) instead of IGMPv3 (RFC 3376).
+    pub ipv6: bool,
+}
+
+pub(crate) enum GroupContent {
+    /// Who listens to what?
+    Query {
+        max_response_ms: u32,
+        interval_s: u32,
+    },
+    /// One group, any source.
+    Report {
+        ip4: [u8; 4],
+        ip6: [u8; 16],
+        record: u8,
+    },
+}
+
+/// `v` as the protocols write times: as it is below `2^(E+M)`, else as a small floating-point
+/// number with `M` bits of mantissa and 3 of exponent.
+fn time_code(v: u32, mantissa_bits: u32) -> u32 {
+    let first = 1 << (mantissa_bits + 3);
+    if v < first {
+        return v;
+    }
+    let mut exponent = 0;
+    while exponent < 7 && v >> (exponent + 4 + mantissa_bits) != 0 {
+        exponent += 1;
+    }
+    let mantissa = (v >> (exponent + 3)).min((2 << mantissa_bits) - 1);
+    first | exponent << mantissa_bits | (mantissa & ((1 << mantissa_bits) - 1))
+}
+
+/// A message about multicast groups as an Ethernet frame without FCS and padding.
+pub(crate) fn group_message(from: &GroupSender, content: &GroupContent) -> Vec<u8> {
+    let last = match content {
+        GroupContent::Query { .. } => 1,
+        GroupContent::Report { .. } => 0x16,
+    };
+    if from.ipv6 {
+        mld_message(from, content, last)
+    } else {
+        igmp_message(from, content, last)
+    }
+}
+
+/// How often a query may get lost, for those who answer.
+const ROBUSTNESS: u8 = 2;
+
+fn igmp_message(from: &GroupSender, content: &GroupContent, last: u8) -> Vec<u8> {
+    let mut m = match *content {
+        GroupContent::Query {
+            max_response_ms,
+            interval_s,
+        } => {
+            let within = time_code(max_response_ms / 100, 4) as u8;
+            let every = time_code(interval_s, 4) as u8;
+            vec![0x11, within, 0, 0, 0, 0, 0, 0, ROBUSTNESS, every, 0, 0]
+        }
+        GroupContent::Report { ip4, record, .. } => {
+            let mut m = vec![0x22, 0, 0, 0, 0, 0, 0, 1, record, 0, 0, 0];
+            m.extend(ip4);
+            m
+        }
+    };
+    let c = checksum(&m, 0);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    // Precedence: internetwork control. One hop. With the router alert option.
+    let mut h = vec![0x46, 0xc0];
+    h.extend((24 + m.len() as u16).to_be_bytes());
+    h.extend([0, 0, 0, 0, 1, 2, 0, 0]);
+    h.extend(from.ip4);
+    h.extend([224, 0, 0, last]);
+    h.extend([0x94, 4, 0, 0]);
+    let c = checksum(&h, 0);
+    h[10..12].copy_from_slice(&c.to_be_bytes());
+    let mut b = eth_header([1, 0, 0x5e, 0, 0, last], from.mac, None, 0x0800);
+    b.extend(h);
+    b.extend(m);
+    b
+}
+
+fn mld_message(from: &GroupSender, content: &GroupContent, last: u8) -> Vec<u8> {
+    let mut m = match *content {
+        GroupContent::Query {
+            max_response_ms,
+            interval_s,
+        } => {
+            let within = (time_code(max_response_ms, 12) as u16).to_be_bytes();
+            let mut m = vec![130, 0, 0, 0, within[0], within[1], 0, 0];
+            m.extend([0; 16]);
+            m.extend([ROBUSTNESS, time_code(interval_s, 4) as u8, 0, 0]);
+            m
+        }
+        GroupContent::Report { ip6, record, .. } => {
+            let mut m = vec![143, 0, 0, 0, 0, 0, 0, 1, record, 0, 0, 0];
+            m.extend(ip6);
+            m
+        }
+    };
+    let mut src = from.ip6;
+    src[..8].copy_from_slice(&[0xfe, 0x80, 0, 0, 0, 0, 0, 0]);
+    let mut dst = [0; 16];
+    (dst[0], dst[1], dst[15]) = (0xff, 0x02, last);
+    const ICMPV6: u8 = 58;
+    let addresses = sum_words(&src) + sum_words(&dst);
+    let c = checksum(&m, addresses + m.len() as u32 + u32::from(ICMPV6));
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    let mut b = eth_header([0x33, 0x33, 0, 0, 0, last], from.mac, None, 0x86dd);
+    b.extend(ipv6_first_word(48));
+    // The router alert option (value 0: MLD) in a hop-by-hop header. One hop.
+    b.extend((8 + m.len() as u16).to_be_bytes());
+    b.extend([0, 1]);
+    b.extend(src);
+    b.extend(dst);
+    b.extend([ICMPV6, 0, 5, 2, 0, 0, 1, 0]);
+    b.extend(m);
+    b
+}
+
 /// Pad an Ethernet frame (without FCS) to `len` bytes; the simulator's size is authoritative.
 pub fn pad_to(mut b: Vec<u8>, len: usize) -> Vec<u8> {
     if b.len() < len {

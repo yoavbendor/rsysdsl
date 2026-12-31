@@ -30,8 +30,9 @@ impl NetSim {
         }
         // IEEE 802.1AS frames are link-local: they skip mirror decoding, VLAN/PVID admission and
         // L2 forwarding, but explicit TCAM rules still inspect, count and drop EtherType 0x88f7.
-        let is_ptp = matches!(frame.payload, Payload::Ptp { .. });
-        let (l2, hit) = if is_ptp {
+        // The same for the messages about multicast groups.
+        let link_local = frame.payload.is_link_local();
+        let (l2, hit) = if link_local {
             (None, self.classifier_hit(port, &frame, None))
         } else {
             match self.admit(port, &mut frame) {
@@ -42,7 +43,7 @@ impl NetSim {
                 }
             }
         };
-        if !is_ptp && frame.mirrored && self.nodes[node].bridge.is_none() {
+        if !link_local && frame.mirrored && self.nodes[node].bridge.is_none() {
             let (kind, at) = (EventKind::MirrorReceive, self.ports[port].loc);
             return self.log(now, kind, at, &frame, 0, 0.0, Note::None);
         }
@@ -59,7 +60,7 @@ impl NetSim {
             }
             // A rule with a port vector may take a timing frame too. It is link-local, so it
             // still reaches the clock here and not the ports of the vector.
-            (None, classify::Ingress::Vector { .. }) if is_ptp => {
+            (None, classify::Ingress::Vector { .. }) if link_local => {
                 self.follow_route(now, port, frame, (rx_start, wire_t), q)
             }
             (None, classify::Ingress::Vector { .. }) => unreachable!("validated L2 vector"),
@@ -136,6 +137,9 @@ impl NetSim {
         if frame.mcast != 0 {
             return self.on_mcast_rx(now, port, frame, q);
         }
+        if let Payload::Group(msg) = frame.payload {
+            return self.on_group_rx(now, port, frame, msg, q);
+        }
         let node = self.ports[port].node;
         if matches!(frame.payload, Payload::External { .. }) {
             if self.nodes[node].bridge.is_some() {
@@ -163,6 +167,7 @@ impl NetSim {
             }
             Payload::Data { .. } => self.receive_data(now, port, &frame, q),
             Payload::External { id } => self.receive_external(now, port, id, frame),
+            Payload::Group(_) => unreachable!("handled above"),
         }
     }
 
@@ -300,10 +305,10 @@ impl NetSim {
             .is_none_or(|vid| vlans.is_empty() || vlans.contains(&vid))
     }
 
-    /// The node forwards this frame once its header is in. A gPTP message always arrives whole.
+    /// The node forwards this frame once its header is in. Link-local ones always arrive whole.
     pub(super) fn cuts_through(&self, node: usize, frame: &Frame) -> bool {
         let mode = self.nodes[node].bridge.as_ref().map(|b| b.forwarding);
-        mode == Some(ForwardingMode::CutThrough) && !matches!(frame.payload, Payload::Ptp { .. })
+        mode == Some(ForwardingMode::CutThrough) && !frame.payload.is_link_local()
     }
 
     /// A port faster than the one a frame comes in by would run out of bits, so a cut-through

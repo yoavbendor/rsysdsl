@@ -1192,7 +1192,8 @@ pub mod net_vocabulary {
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct SettingsSaved {}
 
-    /// Write the TCAM rules as the saved settings have them.
+    /// Write the TCAM rules as the saved settings have them, and the multicast entries that a
+    /// reset of the switch core has cleared.
     #[sysml::item]
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct RestoreRules {}
@@ -1315,6 +1316,39 @@ pub mod net_vocabulary {
         pub image_b: Bytes,
     }
 
+    /// How a switch's controller directs multicast (IGMP or MLD snooping). Listeners tell the
+    /// switch which groups they want; its CPU keeps that list in its RAM and writes the switch's
+    /// multicast table, by which the hardware copies the frames. Before that a group is unknown:
+    /// `unknownMulticast` says what happens to it. A reboot forgets the list; the switch then asks
+    /// the listeners again. The default times and sizes are plausible, not from a data sheet.
+    #[sysml::part(values)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    pub struct MulticastControl {
+        /// CPU time to take in, or to build and send, one message about a group.
+        #[sysml::attr(default = fixed(us(30.0)))]
+        pub message_work: Dist,
+        /// RAM for the list of listeners and for the packets that wait to be forwarded in software.
+        #[sysml::attr(name = "memory", default = kib(64.0))]
+        pub memory_b: Bytes,
+        /// RAM that one listener of one group takes. A listener that finds no room is refused.
+        #[sysml::attr(name = "membershipSize", default = Bytes(64.0))]
+        pub membership_b: Bytes,
+        /// The switch asks again who listens. Who misses two rounds is taken off the list.
+        #[sysml::attr(name = "queryInterval", default = Seconds(125.0))]
+        pub query_interval_s: Seconds,
+        /// Listeners answer within this time, each at a random point of it.
+        #[sysml::attr(name = "maxResponseTime", default = Seconds(10.0))]
+        pub max_response_s: Seconds,
+        /// Packets of a group that the switch's table does not have go to the CPU, which forwards
+        /// them to the listeners on its list.
+        #[sysml::attr]
+        pub software_forwarding: bool,
+        /// CPU time to forward one packet in software.
+        #[sysml::attr(default = fixed(us(50.0)))]
+        pub forward_work: Dist,
+    }
+
     /// A switch's management controller: one CPU on an internal port of the switch core. It
     /// runs the gPTP of every port and every domain, writes the switch tables, keeps the
     /// settings in flash and updates itself. Timestamps are still taken at the ports; the
@@ -1390,6 +1424,10 @@ pub mod net_vocabulary {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         #[sysml::reference(ty = TcamRule)]
         pub inactive_rules: Vec<String>,
+        /// The CPU directs multicast; absent: the multicast table is there from the start.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[sysml::part]
+        pub multicast: Option<MulticastControl>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         #[sysml::part]
         pub events: Vec<ManagementEvent>,
@@ -1792,6 +1830,13 @@ pub mod net_vocabulary {
         /// Sent to ff:ff:ff:ff:ff:ff and flooded by every bridge.
         #[sysml::attr]
         pub broadcast: bool,
+        /// The listener joins the group at this time, not at the start. A switch in the network
+        /// must have `MulticastControl`.
+        #[sysml::attr(name = "joinAt")]
+        pub join_at_s: Option<Seconds>,
+        /// The listener leaves the group at this time.
+        #[sysml::attr(name = "leaveAt")]
+        pub leave_at_s: Option<Seconds>,
         /// Links allocated to the stream (`allocate s to l;`), in order; empty: shortest path.
         #[sysml::skip = "written as `allocate stream to link;`"]
         pub allocated: Vec<String>,
