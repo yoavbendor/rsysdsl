@@ -362,6 +362,15 @@ fn a_frame_and_its_result_take_ram_until_they_are_used_and_sent() {
     assert_eq!(cpu(&r).memory_b, 64 << 20);
 }
 
+/// The packets of a frame stay in the RAM until the last one is there.
+#[test]
+fn a_frame_in_parts_takes_ram_until_it_is_whole() {
+    let rest = "stream video cam.eth -> ecu.eth { bytes 14000; period 100 ms; phase 1 ms; pattern single_burst }";
+    let (r, obs) = run(&lab("processor receive 1 us", rest));
+    assert_eq!(cpu(&r).max_memory_b, 10 * 1450);
+    assert_eq!(last(&obs, "memoryUsed"), 0.0);
+}
+
 #[test]
 fn a_received_frame_without_room_is_lost() {
     // The CPU takes 100 us per Ethernet frame; they come every 12 us, 1450 B each.
