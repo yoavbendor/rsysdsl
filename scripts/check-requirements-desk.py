@@ -53,6 +53,13 @@ def check_the_tabs(page) -> None:
     assert page.evaluate(CURSOR) == 32, "a requirement of an item leads to its line"
     page.click("#tab-table")
     assert page.locator("#table tbody tr").count() == 14
+    page.click("#tab-view")
+    assert page.locator("#view button.node").count() == 14 and page.locator("#view .thing").count() == 6
+    assert page.locator("#view path.clash").count() >= 2, "a line for each contradiction"
+    page.locator("#view button.node", has_text="SYS-010").first.hover()
+    assert page.locator("#view .node.lit").count() >= 2, "what is linked to it stays bright"
+    page.locator("#view button.node", has_text="SYS-010").first.click()
+    assert page.evaluate(CURSOR) == 32, "a requirement of the view leads to its line"
     page.click("#tab-model")
     assert "abstract part Battery @tbd(" in page.locator("#model pre").inner_text()
     with page.expect_download() as download:

@@ -96,6 +96,20 @@
   tbody tr { cursor: pointer; } tbody tr:hover { background: #f8fafc; }
   td:first-child { white-space: nowrap; }
   .yes { color: var(--ok); } .no { color: var(--bad); font-weight: 600; }
+  #view .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 10px; }
+  #view .legend i { display: inline-block; width: 20px; margin-right: 5px; vertical-align: middle; border-top: 2px solid #94a3b8; }
+  #view .legend i.parent { border-color: var(--accent); } #view .legend i.clash { border-color: #ef4444; border-top-style: dashed; } #view .legend i.copy { border-color: #f59e0b; border-top-style: dashed; }
+  .graph { position: relative; } .graph svg { position: absolute; inset: 0; pointer-events: none; }
+  .graph path { fill: none; stroke: #94a3b8; stroke-width: 1.3; }
+  .graph path.parent { stroke: var(--accent); stroke-width: 1.8; }
+  .graph path.clash { stroke: #ef4444; stroke-width: 2; stroke-dasharray: 5 3; } .graph path.copy { stroke: #f59e0b; stroke-width: 2; stroke-dasharray: 5 3; }
+  .node { position: absolute; overflow: hidden; padding: 5px 9px; text-align: left; border: 1px solid var(--edge); border-left: 4px solid #4ade80; border-radius: 7px; background: var(--panel); font: 12px/16px var(--sans); }
+  .node.warn { border-left-color: #f59e0b; } .node.bad { border-left-color: #ef4444; background: var(--bad-bg); }
+  .node b { font: 650 12px/16px var(--mono); } .node .top { display: flex; gap: 6px; white-space: nowrap; } .node .top b { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .node p { margin: 1px 0; height: 32px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .node .end { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--muted); }
+  .node.thing { border-left-width: 1px; border-color: #64748b; background: #f8fafc; } .node.thing.tbd { border-style: dashed; }
+  .graph.near .node:not(.lit), .graph.near path:not(.lit) { opacity: .18; }
   #model pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre; }
 
   @media (max-width: 860px) {
@@ -145,6 +159,7 @@
       <button role="tab" id="tab-items" aria-controls="items" aria-selected="false">Items</button>
       <button role="tab" id="tab-table" aria-controls="table" aria-selected="false">Requirements</button>
       <button role="tab" id="tab-model" aria-controls="model" aria-selected="false">Model</button>
+      <button role="tab" id="tab-view" aria-controls="view" aria-selected="false">View</button>
     </div>
     <div class="body" id="findings" role="tabpanel" aria-labelledby="tab-findings"></div>
     <div class="body" id="items" role="tabpanel" aria-labelledby="tab-items" hidden></div>
@@ -154,6 +169,7 @@
         <button id="save-model">Save .msysml</button> <button id="save-sysml">Save SysML v2</button></p>
       <pre></pre>
     </div>
+    <div class="body" id="view" role="tabpanel" aria-labelledby="tab-view" hidden></div>
   </section>
 </main>
 <script>
@@ -315,6 +331,7 @@ function draw() {
   if (!seen.is_read) return;
   drawItems();
   drawTable();
+  drawView();
   $("model").querySelector("pre").innerHTML = colored(seen.model).replace(/\n/g, "\n");
   $("save-sysml").disabled = !seen.sysml;
   $("tab-items").textContent = `Items (${seen.items.length})`;
@@ -373,8 +390,10 @@ function drawValue(v) {
   return `<div class="value"><span>${esc(v.name)}${unit}<br><span class="${v.is_seen === false ? "no" : "quiet"}">${seen}</span></span>${bar}${none}</div>`;
 }
 
+const isOf = (f, r) => f.line >= r.line && f.element.endsWith("::" + r.name);
+
 function drawTable() {
-  const found = (r) => seen.findings.filter((f) => f.line >= r.line && f.element.endsWith("::" + r.name)).length;
+  const found = (r) => seen.findings.filter((f) => isOf(f, r)).length;
   $("table").innerHTML = `<table><thead><tr><th>ID</th><th>What it says</th><th>About</th><th>Testable</th><th>Findings</th></tr></thead><tbody>` +
     seen.requirements.map((r) => {
       const n = found(r), items = r.items.length ? r.items.map((i) => `<code>${esc(i)}</code>`).join(" ") : `<span class="no">nothing</span>`;
@@ -383,6 +402,115 @@ function drawTable() {
         .map(([word, names]) => `<br><span class="quiet">${word} ${esc(names.join(", "))}</span>`).join("");
       return `<tr data-line="${r.line}"><td><code>${esc(r.label)}</code></td><td>${esc(r.text || r.name)}${links}</td><td>${items}</td><td>${test}</td><td>${n ? `<span class="no">${n}</span>` : `<span class="yes">0</span>`}</td></tr>`;
     }).join("") + "</tbody></table>";
+}
+
+/* The view: requirements, from the parents to what comes from them, and the items that they are about */
+
+const SIZE = { wide: 250, high: 82, gap: 70, between: 12, item: 190 };
+
+/// The nodes, each with its column and those that it is linked to, and the lines between them.
+function graph() {
+  const reqs = seen.requirements.map((r) => ({ r, id: `r${r.line}`, high: SIZE.high, near: [] }));
+  const items = seen.items.map((item, i) => ({ item, id: `i${i}`, high: 32 + 17 * item.values.length, near: [] }));
+  const byLine = new Map(reqs.map((n) => [n.r.line, n]));
+  const byLabel = new Map(reqs.map((n) => [n.r.label, n]));
+  const parents = (n) => (n.r.comes_from || []).map((l) => byLabel.get(l)).filter(Boolean);
+  const level = (n, open = []) => open.includes(n) ? 0 : (n.column ??= Math.max(0, ...parents(n).map((p) => level(p, [...open, n]) + 1)));
+  const lines = [];
+  const link = (a, b, look, about) => { lines.push({ a, b, look, about }); a.near.push(b); b.near.push(a); };
+  for (const n of reqs) {
+    level(n);
+    parents(n).forEach((p) => link(p, n, "parent", `${n.r.label} comes from ${p.r.label}`));
+  }
+  const last = Math.max(0, ...reqs.map((n) => n.column));
+  for (const n of items) {
+    n.column = last + 1;
+    n.item.requirements.map((p) => byLine.get(p.line)).filter(Boolean).forEach((r) => link(r, n, "about", `${r.r.label} is about ${n.item.name}`));
+  }
+  for (const f of seen.findings) {
+    const look = kind(f)[1], from = reqs.find((n) => isOf(f, n.r));
+    if (!from || look !== "clash" && look !== "copy") continue;
+    (f.with || []).map((w) => byLine.get(w.line)).filter((n) => n && n !== from).forEach((n) => link(from, n, look, f.problem));
+  }
+  return { reqs, items, lines, columns: last + 2 };
+}
+
+/// Puts each column in order: what is about the same item stands together, and each node beside its links.
+function place({ reqs, items, columns }) {
+  const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+  const itemOf = (n) => items.findIndex((i) => n.near.includes(i));
+  const column = (c) => (c === columns - 1 ? items : reqs.filter((n) => n.column === c));
+  let high = 0;
+  for (let c = columns - 2; c >= 0; c--) stack(column(c), (n) => n.near.filter((m) => m.r && m.column > c).map((m) => m.mid));
+  stack(items, (n) => n.near.map((m) => m.mid));
+  function stack(nodes, links) {
+    const wish = new Map(nodes.map((n) => [n, mean(links(n).filter((y) => y !== undefined))]));
+    const by = (n) => Number.isNaN(wish.get(n)) ? Infinity : wish.get(n);
+    // Nothing about an item: at the end. `sort` keeps the order of the text among equals.
+    const group = (n) => n.item ? 0 : itemOf(n) < 0 ? items.length : itemOf(n);
+    const order = [...nodes].sort((a, b) => (by(a) === by(b) ? 0 : by(a) - by(b)) || group(a) - group(b));
+    let y = 0;
+    for (const n of order) {
+      n.y = Math.max(y, Number.isFinite(by(n)) ? by(n) - n.high / 2 : 0);
+      n.mid = n.y + n.high / 2;
+      y = n.y + n.high + SIZE.between;
+    }
+    high = Math.max(high, y);
+  }
+  for (const n of [...reqs, ...items]) n.x = 34 + n.column * (SIZE.wide + SIZE.gap);
+  return high;
+}
+
+function drawLine({ a, b, look, about }) {
+  let path;
+  if (a.column === b.column) {
+    // At the left of the column, as nothing else is there; the farther, the wider.
+    const out = a.x - Math.min(30, 12 + Math.abs(a.mid - b.mid) / 25);
+    path = `M${a.x} ${a.mid}C${out} ${a.mid} ${out} ${b.mid} ${b.x} ${b.mid}`;
+  } else {
+    const [l, r] = a.column < b.column ? [a, b] : [b, a];
+    const from = l.x + SIZE.wide, half = (r.x - from) / 2;
+    path = `M${from} ${l.mid}C${from + half} ${l.mid} ${r.x - half} ${r.mid} ${r.x} ${r.mid}`;
+  }
+  return `<path class="${look}" data-ends="${a.id} ${b.id}" d="${path}"><title>${esc(about)}</title></path>`;
+}
+
+function drawNode(n) {
+  const at = (wide) => `data-node="${n.id}" style="left:${n.x}px;top:${n.y}px;width:${wide}px;height:${n.high}px"`;
+  if (n.item) {
+    const range = (v) => v.is_empty ? `<span class="no">nothing is left</span>` : [v.low && `≥ ${number(v.low.at)}`, v.high && `≤ ${number(v.high.at)}`].filter(Boolean).join(", ") + (v.unit && v.unit !== "1" ? ` ${esc(v.unit)}` : "");
+    const values = n.item.values.map((v) => `<div class="end" style="height:17px" title="${esc(v.name)}">${esc(v.name)} ${range(v)}${v.is_seen === false ? ` <span class="no">hidden</span>` : ""}</div>`);
+    return `<div class="node thing${n.item.is_modelled ? "" : " tbd"}" ${at(SIZE.item)}><div class="top"><b>${esc(n.item.name)}</b><span class="quiet">${n.item.is_modelled ? "" : "TBD"}</span></div>${values.join("")}</div>`;
+  }
+  const { r } = n, found = seen.findings.filter((f) => isOf(f, r) || (f.with || []).some((w) => w.line === r.line));
+  const look = found.some(isBad) ? " bad" : found.length ? " warn" : "";
+  const first = found.length ? kind(found[0])[0] + (found.length > 1 ? ` +${found.length - 1}` : "") : "";
+  const end = [r.verified_by ? `✓ test ${r.verified_by.join(", ")}` : r.is_testable ? "no test yet" : "not testable", r.stakeholders && `for ${r.stakeholders.join(", ")}`, !r.items.length && "about no item"].filter(Boolean).join(" · ");
+  return `<button class="node${look}" data-line="${r.line}" title="${esc(r.text || r.name)}" ${at(SIZE.wide)}><div class="top"><b>${esc(r.label)}</b><span class="${look === " bad" ? "no" : "quiet"}">${esc(first)}</span></div>
+    <p>${esc(r.text || r.name)}</p><div class="end">${esc(end)}</div></button>`;
+}
+
+function drawView() {
+  const all = graph(), high = place(all), wide = 34 + (all.columns - 1) * (SIZE.wide + SIZE.gap) + SIZE.item;
+  const has = (look) => all.lines.some((l) => l.look === look);
+  const legend = [["about", "is about"], ["parent", "comes from the one at its left"], ["clash", "contradicts"], ["copy", "says the same"]].filter(([look]) => has(look));
+  $("view").innerHTML = !all.reqs.length ? `<div class="good">Write a requirement on the left, or open a file.</div>`
+    : `<div class="legend quiet">${legend.map(([look, says]) => `<span><i class="${look}"></i>${says}</span>`).join("")}<span>dashed box: still to be designed</span></div>
+    <div class="graph" style="width:${wide}px;height:${high}px"><svg width="${wide}" height="${high}" aria-hidden="true">${all.lines.map(drawLine).join("")}</svg>${[...all.reqs, ...all.items].map(drawNode).join("")}</div>`;
+}
+
+/// Only what is linked to the node stays bright; `null`: everything.
+function light(node) {
+  const box = document.querySelector(".graph");
+  if (!box) return;
+  const bright = new Set(node ? [node.dataset.node] : []);
+  for (const line of box.querySelectorAll("path")) {
+    const ends = line.dataset.ends.split(" "), is = node !== null && ends.includes(node.dataset.node);
+    line.classList.toggle("lit", is);
+    if (is) ends.forEach((id) => bright.add(id));
+  }
+  box.querySelectorAll(".node").forEach((n) => n.classList.toggle("lit", bright.has(n.dataset.node)));
+  box.classList.toggle("near", node !== null);
 }
 
 /* Files and buttons */
@@ -423,6 +551,10 @@ function tab(id) {
     t.tabIndex = is ? 0 : -1;
     $(t.getAttribute("aria-controls")).hidden = !is;
   }
+}
+
+for (const [event, to] of [["mouseover", "target"], ["focusin", "target"], ["mouseout", "relatedTarget"], ["focusout", "relatedTarget"]]) {
+  $("view").addEventListener(event, (e) => light(e[to] && e[to].closest ? e[to].closest(".node") : null));
 }
 
 let waiting = 0, frame = 0;

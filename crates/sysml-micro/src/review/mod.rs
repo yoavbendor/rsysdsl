@@ -70,6 +70,9 @@ pub struct ReviewedRequirement {
     pub comes_from: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stakeholders: Vec<String>,
+    /// The names of its tests.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub verified_by: Vec<String>,
     /// It says something that is true or false of a design.
     pub is_testable: bool,
     /// Its limits were compared with those of the others.

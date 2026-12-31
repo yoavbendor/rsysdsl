@@ -522,18 +522,24 @@ impl<'a> Requirements<'a> {
             known.unwrap_or(name).to_string()
         };
         let all = self.all.iter();
-        all.map(|r| ReviewedRequirement {
-            label: r.label().to_string(),
-            name: r.decl.name.clone(),
-            line: r.line,
-            text: r.text(),
-            items: r.items.clone(),
-            is_testable: r.is_testable(),
-            comes_from: r.decl.refines.iter().map(label_of).collect(),
-            stakeholders: r.decl.stakeholders.iter().map(|(_, t)| t.clone()).collect(),
-            is_compared: !r.formulas.is_empty() && super::limits::statements(self, r).is_all,
-        })
-        .collect()
+        let tests_of = |at: usize| {
+            let tests = self.tests.iter().filter(move |t| t.verifies.contains(&at));
+            tests.map(|t| t.passes.decl.name.clone()).collect()
+        };
+        all.enumerate()
+            .map(|(at, r)| ReviewedRequirement {
+                label: r.label().to_string(),
+                name: r.decl.name.clone(),
+                line: r.line,
+                text: r.text(),
+                items: r.items.clone(),
+                is_testable: r.is_testable(),
+                comes_from: r.decl.refines.iter().map(label_of).collect(),
+                stakeholders: r.decl.stakeholders.iter().map(|(_, t)| t.clone()).collect(),
+                verified_by: tests_of(at),
+                is_compared: !r.formulas.is_empty() && super::limits::statements(self, r).is_all,
+            })
+            .collect()
     }
 }
 

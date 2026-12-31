@@ -217,3 +217,12 @@ fn the_library_refuses_a_private_value() {
         "{found:?}"
     );
 }
+
+/// The view of the page shows which test verifies a requirement.
+#[test]
+fn a_requirement_names_its_tests() {
+    let text = "req E \"B-1\" on A { exposes D; require D <= 9.0 [V]; }
+      verify Measure on A { verifies E; pass if D <= 9.0 [V]; }";
+    let review = finds(text, &[]);
+    assert_eq!(review.requirements[0].verified_by, ["Measure"]);
+}

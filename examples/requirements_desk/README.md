@@ -25,7 +25,8 @@ pkg Robot {
 ```
 
 Nobody has to model `Battery` or `Drive` first. An item that is named and not modelled is added to the model as an
-abstract part, marked `@tbd`, with each value that a requirement limits. The tab "Model" shows that text, and saves it as
+abstract part, marked `@tbd`, with each value that a requirement limits. The tab "View" draws which requirement
+is about which item, comes from which other, and contradicts which. The tab "Model" shows that text, and saves it as
 `.msysml` or SysML v2 for the design to go on from.
 
 ## What it finds
