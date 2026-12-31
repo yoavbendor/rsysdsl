@@ -379,7 +379,8 @@ fn read_streams(ix: &Index, all: &Elements, net: &mut Network, r: &mut Reader) {
         }
         let mut s: Stream = r.object(&e.name, &values);
         (s.talker, s.listener) = (e.from.clone(), e.to.clone());
-        if let (None, false, Some(t)) = (s.bytes_per_frame, is_sensor, talker) {
+        let own_size = s.bytes_per_frame.or(s.max_bytes_per_frame);
+        if let (None, false, Some(t)) = (own_size, is_sensor, talker) {
             let rate = number(t, "avgDataRate", r);
             let fps = number(t, "frameRate", r).filter(|f| *f > 0.0);
             s.bytes_per_frame = rate.zip(fps).map(|(rate, fps)| rate / fps / 8.0).map(Bytes);

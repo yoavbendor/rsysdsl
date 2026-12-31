@@ -366,6 +366,7 @@ impl NetSim {
         } else {
             self.forget_gptp(now, node);
         }
+        self.cpu_stop(now, node);
         let n = &mut self.nodes[node];
         let mut parts: Vec<_> = n.reasm.drain().map(|(key, _)| key).collect();
         parts.sort_unstable();
@@ -474,6 +475,7 @@ impl NetSim {
         self.obs.add(now, drops, 1.0);
         let why = Note::LinkDown;
         self.log(now, EventKind::Drop, at, frame, qi as u8, 0.0, why);
+        self.cpu_dropped(now, port, frame);
         self.mark_lost(now, frame, port);
     }
 

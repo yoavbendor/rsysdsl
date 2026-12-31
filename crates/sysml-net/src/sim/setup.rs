@@ -199,12 +199,9 @@ impl Setup<'_> {
         let (tcam_ids, tcam_counters) = self.tcam_states(n, &path);
         let (domains, (id_reasm, id_reasm_drops)) = self.node_domains(n, &path, &oscs);
         let rx_sink = self.rx_sink(n, &path);
-        let mcu = bridge.and_then(|b| {
-            let m = b.management.as_ref()?;
-            let rt = mcu::McuRt::new(m, &b.tcam, &path, seed, &mut self.obs);
-            Some(Box::new(rt))
-        });
+        let (mcu, cpu) = self.processors(n, &path);
         let node = NodeRt {
+            cpu,
             name: n.name.clone(),
             mcu,
             oscs,
@@ -240,6 +237,25 @@ impl Setup<'_> {
         };
         self.nodes.push(node);
         Ok(())
+    }
+
+    /// A switch's management controller, or a station's CPU and RAM.
+    fn processors(
+        &mut self,
+        n: &NodeSpec,
+        path: &str,
+    ) -> (Option<Box<mcu::McuRt>>, Option<Box<cpu::CpuRt>>) {
+        let seed = self.spec.sim.seed;
+        let mcu = n.bridge.as_ref().and_then(|b| {
+            let m = b.management.as_ref()?;
+            let rt = mcu::McuRt::new(m, &b.tcam, path, seed, &mut self.obs);
+            Some(Box::new(rt))
+        });
+        let cpu = n.processor.as_ref().map(|_| {
+            let rt = cpu::CpuRt::new(n.cores, path, seed, &mut self.obs);
+            Box::new(rt)
+        });
+        (mcu, cpu)
     }
 
     fn port(&mut self, n: &NodeSpec, pi: usize, p: &PortSpec, path: &str) -> Result<(), String> {
@@ -503,13 +519,8 @@ impl Setup<'_> {
     }
 
     fn stream(&mut self, spec_ix: usize, s: &StreamSpec, path: &str, route: u32) -> StreamRt {
-        let groups = release_groups(&s.traffic);
-        let dgram_count = groups.iter().map(|(_, d)| d.len() as u32).sum();
-        let dgram_group = groups
-            .iter()
-            .enumerate()
-            .flat_map(|(g, (_, d))| std::iter::repeat_n(g as u32, d.len()))
-            .collect();
+        let seed = self.spec.sim.seed;
+        let sizes = FrameSizes::new(&s.traffic, path, seed, &mut self.obs);
         StreamRt {
             name: s.name.clone(),
             spec_ix,
@@ -524,9 +535,8 @@ impl Setup<'_> {
             period_local_ns: s.traffic.period_s.as_ns(),
             load_multiplier: None,
             phase_local_ns: s.traffic.phase_s.as_ns(),
-            groups,
-            dgram_count,
-            dgram_group,
+            plan: Arc::new(FramePlan::new(&s.traffic)),
+            sizes,
             ip: s.traffic.ip_version,
             mtu: s.traffic.mtu_b.0 as u32,
             vlan: s.traffic.vlan_tagged || s.traffic.vid.is_some(),
@@ -598,6 +608,7 @@ fn shaper(n: &NodeSpec) -> Option<ShaperRt> {
 fn validate(spec: &NetSpec) -> Result<(), String> {
     domains::validate(spec)?;
     pipeline::validate(spec)?;
+    cpu::validate(spec)?;
     startup::validate(spec)?;
     igmp::validate(spec)
 }

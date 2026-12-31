@@ -1158,6 +1158,10 @@ fn live_editable() -> Value {
             "query_interval_s", "max_response_s", "software_forwarding"
         ] },
         { "path": "nodes.<node>.bridge.management.events", "unit": "list; events later than now take effect" },
+        { "path": "nodes.<node>.processor.<value>", "unit": "s, B or bit/s", "value": [
+            "memory_b", "receive_work.mean", "send_work.mean", "copy_rate_bps"
+        ] },
+        { "path": "nodes.<node>.processor.workloads", "unit": "list" },
         { "path": "nodes.<node>.ports.<port>.pcp_to_queue", "unit": "queue[8]" },
         { "path": "nodes.<node>.ports.<port>.queue_capacity_b", "unit": "B[8]" },
         { "path": "nodes.<node>.ports.<port>.max_frames", "unit": "frames" },
@@ -1416,13 +1420,13 @@ fn apply_live_spec_to_network(
                     .station_mut()
                     .ok_or_else(|| format!("node `{}` has no end station", b.name))?;
                 if a.egress_shaper != b.egress_shaper {
-                    match b.egress_shaper {
-                        None => st.nic.shaping_rate_bps = None,
-                        Some(sh) => {
-                            st.nic.shaping_rate_bps = Some(sh.rate_bps);
-                            st.nic.shaping_burst_b = sh.burst_b;
-                        }
+                    st.nic.shaping_rate_bps = b.egress_shaper.map(|sh| sh.rate_bps);
+                    if let Some(sh) = b.egress_shaper {
+                        st.nic.shaping_burst_b = sh.burst_b;
                     }
+                }
+                if a.processor != b.processor {
+                    st.processor.clone_from(&b.processor);
                 }
                 if a.clock.drift_ppm != b.clock.drift_ppm {
                     st.clock.drift_ppm = b.clock.drift_ppm;

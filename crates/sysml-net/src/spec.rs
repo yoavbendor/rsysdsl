@@ -6,8 +6,9 @@
 pub use crate::net::vocabulary::net_vocabulary::{
     BridgeKind, Dist, DistKind, FrameSizeLimits, FrameSync, GptpSyncLink, IpVersion,
     LoopProtection, MacLearning, MeterTraffic, MipiChannelSpec, PipelineInput, PipelineSpec,
-    PipelineTrigger, PortVectorMode, PowerSupply, SomeIpService, StaticGroupEntry, StaticMacEntry,
-    TcamAction, TcamEgress, TcamRule, TimestampPoint, TraceLevel, TxPattern, VlanEdit, VlanTagMode,
+    PipelineTrigger, PortVectorMode, PowerSupply, Processor, SomeIpService, StaticGroupEntry,
+    StaticMacEntry, TcamAction, TcamEgress, TcamRule, TimestampPoint, TraceLevel, TxPattern,
+    VlanEdit, VlanTagMode,
 };
 use crate::net::{Bridge, EthPort, GptpDomain, HostStack, Nic, PortClock, PtpClock};
 use sysml_dsl::measures::*;
@@ -186,9 +187,12 @@ pub struct NodeSpec {
     /// values are not simulated yet (see [`nic_warnings`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nic: Option<Nic>,
-    /// ECUs and MCUs: processor cores (not simulated yet).
+    /// ECUs and MCUs: the cores of `processor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cores: Option<u32>,
+    /// End stations: the CPU and RAM that receiving, processing and sending share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processor: Option<Processor>,
     /// End stations: relay gPTP Sync/Follow_Up as a boundary clock without L2 data switching.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gptp_relay: bool,
@@ -260,7 +264,18 @@ pub struct TrafficSpec {
     /// DSCP written into the IPv4 TOS / IPv6 traffic class byte (upper six bits).
     #[serde(default)]
     pub dscp: u8,
+    /// The size of a frame; with `min_bytes_per_frame` the largest.
     pub bytes_per_frame: Bytes,
+    /// Every frame's size is drawn anew, from this to `bytes_per_frame`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_bytes_per_frame: Option<Bytes>,
+}
+
+impl TrafficSpec {
+    pub fn mean_bytes_per_frame(&self) -> Bytes {
+        let min = self.min_bytes_per_frame.unwrap_or(self.bytes_per_frame);
+        (min + self.bytes_per_frame) / 2.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

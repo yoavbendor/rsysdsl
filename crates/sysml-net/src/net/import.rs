@@ -176,9 +176,9 @@ fn import_bridge(n: &NodeSpec) -> Result<Bridge, String> {
     if n.gptp_relay {
         return Err(format!("{}: a bridge does not use gptp_relay", n.name));
     }
-    if n.host != HostStack::none() || n.egress_shaper.is_some() {
+    if n.host != HostStack::none() || n.egress_shaper.is_some() || n.processor.is_some() {
         return Err(format!(
-            "{}: a bridge has no host stack or NIC shaper",
+            "{}: a bridge has no host stack, processor or NIC shaper",
             n.name
         ));
     }
@@ -226,6 +226,7 @@ fn import_station(n: &NodeSpec) -> Result<EndStation, String> {
         power: n.power,
         nic: import_nic(n)?,
         stack: n.host.clone(),
+        processor: n.processor.clone(),
         eth,
         other_ports: ports,
         other_clocks: n.other_clocks.clone(),
@@ -413,6 +414,7 @@ fn import_stream(s: &StreamSpec, spec: &NetSpec) -> Result<Stream, String> {
             s.name
         ));
     }
+    let ranged = s.traffic.min_bytes_per_frame.is_some();
     Ok(Stream {
         name: s.name.clone(),
         talker: end_name(spec, s.talker, s.talker_port)?,
@@ -421,7 +423,9 @@ fn import_stream(s: &StreamSpec, spec: &NetSpec) -> Result<Stream, String> {
         deadline_s: s.deadline_s,
         release: Some(import_release(&s.traffic)),
         packetization: Some(import_packetization(&s.traffic)),
-        bytes_per_frame: Some(s.traffic.bytes_per_frame),
+        bytes_per_frame: (!ranged).then_some(s.traffic.bytes_per_frame),
+        min_bytes_per_frame: s.traffic.min_bytes_per_frame,
+        max_bytes_per_frame: ranged.then_some(s.traffic.bytes_per_frame),
         group: s.group.clone(),
         group_mac: s.group_mac,
         udp_multicast_v4: s.udp_multicast_v4,

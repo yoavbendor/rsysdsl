@@ -49,6 +49,7 @@ mod bound;
 mod classify;
 mod clock;
 mod copies;
+mod cpu;
 mod discovery;
 pub(crate) mod domains;
 mod external;
@@ -65,6 +66,7 @@ mod ptp;
 mod receive;
 mod record;
 mod setup;
+mod sizes;
 mod startup;
 mod summary;
 mod timeline;
@@ -75,6 +77,7 @@ mod transmit;
 pub use bound::{burst_bounds, BurstReport, QueueBound};
 pub use clock::Rng;
 use clock::*;
+pub use cpu::{processor_loads, ProcessorSummary, ProcessorTaskSummary};
 pub use discovery::{ServiceClientSummary, ServiceSummary};
 use external::External;
 pub use external::{ExternalDelivery, ExternalPtpFrame};
@@ -90,6 +93,7 @@ use ptp::*;
 use record::CaptureRt;
 pub use record::{simulate_with_capture, CaptureRequest, CaptureResult};
 pub use setup::fragment_sizes;
+use sizes::{FramePlan, FrameSizes};
 pub use startup::{FirstFrame, LinkStartSummary, NodeStartSummary, StartupSummary};
 pub use summary::{
     ClockSummary, CrossDomainSummary, PortPdelaySummary, PortSummary, QueueSummary,
@@ -276,6 +280,12 @@ enum Ev {
         epoch: u32,
         what: mcu::McuEv,
     },
+    /// A core of station `node` has done its task; void if that was interrupted.
+    Cpu {
+        node: u32,
+        core: u32,
+        token: u32,
+    },
     /// Power, a cable, or the end of a start-up.
     Startup(startup::StartupEv),
     Discovery(discovery::DiscoveryEv),
@@ -306,6 +316,8 @@ enum Ev {
     },
     PipelineTriggerEth {
         stream: u32,
+        frame: u32,
+        bytes: u32,
         origin_ns: u64,
     },
     PipelineTick {
@@ -428,6 +440,8 @@ struct NodeRt {
     l2: Option<l2::L2Runtime>,
     /// The switch's management controller, if modelled.
     mcu: Option<Box<mcu::McuRt>>,
+    /// The station's CPU and RAM, if modelled.
+    cpu: Option<Box<cpu::CpuRt>>,
     shared_cap: Option<u64>,
     shared_used: u64,
     shared_cell_size_b: Option<u32>,
@@ -446,6 +460,7 @@ struct NodeRt {
 }
 
 struct FrameTrack {
+    plan: Arc<FramePlan>,
     release_t: u64,
     origin_ns: Option<u64>,
     remaining: u32,
@@ -471,11 +486,10 @@ struct StreamRt {
     period_local_ns: f64,
     load_multiplier: Option<f64>,
     phase_local_ns: f64,
-    /// Datagram groups: (offset from frame release, local ns; payload bytes of each datagram).
-    groups: Vec<(f64, Vec<u32>)>,
-    dgram_count: u32,
-    /// Group index of each datagram of a frame.
-    dgram_group: Vec<u32>,
+    /// How a frame is cut up; of frames of different sizes the largest.
+    plan: Arc<FramePlan>,
+    /// If the frames have different sizes.
+    sizes: Option<FrameSizes>,
     ip: IpVersion,
     mtu: u32,
     vlan: bool,
@@ -618,6 +632,18 @@ impl NetSim {
         q
     }
 
+    fn on_shaper_ready(&mut self, now: u64, port: usize, q: &mut EventQueue<Ev>) {
+        let p = &mut self.ports[port];
+        if let Some(sh) = p.shaper.as_mut() {
+            if sh.wake == Some(now) {
+                sh.wake = None;
+            }
+        }
+        if !p.busy {
+            self.start_tx(now, port, q);
+        }
+    }
+
     fn handle(&mut self, now: u64, ev: Ev, q: &mut EventQueue<Ev>) {
         match ev {
             Ev::FrameRelease { stream, k } => self.on_frame_release(now, stream, k, q),
@@ -628,17 +654,7 @@ impl NetSim {
                 release_t,
             } => self.on_group_release(now, stream, k, group, release_t, q),
             Ev::TxDone { port } => self.on_tx_done(now, port as usize, q),
-            Ev::ShaperReady { port } => {
-                let p = &mut self.ports[port as usize];
-                if let Some(sh) = p.shaper.as_mut() {
-                    if sh.wake == Some(now) {
-                        sh.wake = None;
-                    }
-                }
-                if !p.busy {
-                    self.start_tx(now, port as usize, q);
-                }
-            }
+            Ev::ShaperReady { port } => self.on_shaper_ready(now, port as usize, q),
             Ev::Rx {
                 port,
                 frame,
@@ -667,8 +683,14 @@ impl NetSim {
                 origin_ns,
                 transfer_ns,
             } => self.on_mipi_frame_end(now, channel, origin_ns, transfer_ns, q),
-            Ev::PipelineTriggerEth { stream, origin_ns } => {
-                self.trigger_eth_pipelines(now, stream as usize, origin_ns, q)
+            Ev::PipelineTriggerEth {
+                stream,
+                frame,
+                bytes,
+                origin_ns,
+            } => self.trigger_eth_pipelines(now, (stream, frame), bytes, origin_ns, q),
+            Ev::Cpu { node, core, token } => {
+                self.on_cpu(now, node as usize, core as usize, token, q)
             }
             Ev::PipelineTick { pipeline, k } => self.on_pipeline_tick(now, pipeline, k, q),
             Ev::PipelineComplete {
@@ -785,6 +807,7 @@ impl NetSim {
             }
             let (id, v) = (s.id_lost, s.lost as f64);
             self.obs.set(now, id, v);
+            self.forget_parts(now, si, k);
         }
     }
 }

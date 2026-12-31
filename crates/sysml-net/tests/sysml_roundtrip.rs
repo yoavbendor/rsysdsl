@@ -234,6 +234,18 @@ fn station(n: u8) -> EndStation {
             rx_sink_rate_bps: Some(mbps(300.0)),
             rx_sink_buffer_b: Some(Bytes(2e5)),
         },
+        processor: Some(Processor {
+            memory_b: Bytes(3e6),
+            receive_work: dist(DistKind::Uniform, 3e-6),
+            send_work: dist(DistKind::Normal, 4e-6),
+            copy_rate_bps: Some(gbps(8.0)),
+            workloads: vec![Workload {
+                name: "pipe0".into(),
+                memory_b: Bytes(2e5),
+                priority: 3,
+                input_rate_bps: Some(gbps(4.0)),
+            }],
+        }),
         eth: port("eth0", n),
         egress: egress(),
         other_ports: vec![port("eth1", n + 1), port("eth2", n + 2)],
@@ -526,7 +538,9 @@ fn everything() -> Network {
     s.join_at_s = Some(Seconds(0.25));
     s.leave_at_s = Some(Seconds(0.75));
     net.allocate("video", &["la", "lb"]);
-    net.stream("plain", "cam", "ecu.eth0");
+    let s = net.stream("plain", "cam", "ecu.eth0");
+    s.min_bytes_per_frame = Some(Bytes(100.0));
+    s.max_bytes_per_frame = Some(Bytes(900.0));
     let s = net.stream("cmd", "ecu.eth1", "act");
     s.release = Some(release(0.05));
     s.bytes_per_frame = Some(Bytes(64.0));

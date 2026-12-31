@@ -158,6 +158,7 @@ fn stream(
         ip_version: IpVersion::Ipv4,
         udp_payload_b: Bytes(bytes),
         bytes_per_frame: Bytes(bytes),
+        min_bytes_per_frame: None,
         ..events.clone()
     };
     let allocated_links = match multicast {

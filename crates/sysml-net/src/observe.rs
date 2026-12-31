@@ -97,11 +97,13 @@ pub enum Note {
     LinkDown,
     /// The node has power but its software is not up yet.
     NodeNotRunning,
+    /// The station's RAM had no room for it.
+    MemoryFull,
 }
 
 impl Note {
     /// Dictionary values of the `note` column, in discriminant order.
-    pub const LITERALS: [&'static str; 21] = [
+    pub const LITERALS: [&'static str; 22] = [
         "",
         "queue full",
         "shared buffer full",
@@ -123,6 +125,7 @@ impl Note {
         "management controller drop",
         "link down",
         "node not running",
+        "memory full",
     ];
 }
 

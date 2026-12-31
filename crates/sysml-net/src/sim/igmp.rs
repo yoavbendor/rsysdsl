@@ -959,9 +959,8 @@ impl NetSim {
         let streams = groups.map(|g| &self.streams[self.multicast.groups[g].members[0]]);
         streams
             .map(|s| {
-                let datagrams = s.groups.iter().flat_map(|g| &g.1);
-                let frames = datagrams.map(|&d| fragment_sizes(d, s.ip, s.mtu, s.vlan).len());
-                frames.sum::<usize>() as f64 * 1e9 / s.period_local_ns
+                let frames = s.plan.wire_frames(s.ip, s.mtu, s.vlan);
+                frames as f64 * 1e9 / s.period_local_ns
             })
             .sum()
     }
