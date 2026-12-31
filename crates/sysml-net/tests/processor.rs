@@ -433,6 +433,33 @@ fn a_result_without_room_is_lost() {
     assert!(last(&obs, "memoryUsed") > 30_000.0);
 }
 
+/// A result for a group behind two ports leaves by both, each time from the RAM.
+#[test]
+fn a_copy_for_each_port_takes_ram() {
+    let text = "net lab {
+  duration 0.1 s
+  warmup 0 s
+  gptp grandmaster cam
+  sensor cam [eth: 1 Gbps]
+  ecu ecu [eth, left, right: 1 Gbps] { processor receive 1 us send 1 us }
+  actuator a [eth: 1 Gbps]
+  actuator b [eth: 1 Gbps]
+  link l1 cam.eth <-> ecu.eth
+  link l2 ecu.left <-> a.eth
+  link l3 ecu.right <-> b.eth
+  stream video cam.eth -> ecu.eth { bytes 100; period 10 ms; phase 1 ms }
+  stream one ecu.left -> a.eth { bytes 1000; group \"g\" }
+  stream two ecu.right -> b.eth { bytes 1000; group \"g\" }
+  pipeline detect on ecu in video emit one proc 1 ms
+}";
+    let (r, obs) = run(&parse(text).unwrap_or_else(|e| panic!("{e}")));
+    assert!(["one", "two"]
+        .iter()
+        .all(|s| stream(&r, s).frames_delivered == 10));
+    assert_eq!(cpu(&r).max_memory_b, 2 * 1050);
+    assert_eq!(last(&obs, "memoryUsed"), 0.0);
+}
+
 /// A result that is dropped at the full queue of its NIC gives its RAM back.
 #[test]
 fn what_the_nic_drops_leaves_the_ram() {
