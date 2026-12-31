@@ -40,3 +40,4 @@ crates/sysml-micro/src/wasm_math.rs: replace < with <= in body_whole_power  # di
 crates/sysml-micro/src/wasm_math.rs: replace > with >= in body_whole_power  # one more square that nothing reads
 crates/sysml-micro/src/wasm_objects.rs: delete match arm (Some(n), _) in start  # a number is a formula too, with the same value
 crates/sysml-micro/src/wasm_objects.rs: delete match arm (_, Ok(Expr::Bool(b))) in start  # `true` is a formula too, with the same value
+crates/sysml-micro/src/check_unconnected.rs: replace + with * in check_unconnected  # looks at the port itself too, which does not fit itself

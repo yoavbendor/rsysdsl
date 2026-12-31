@@ -62,6 +62,11 @@ fn a_member_name_is_used_once() {
         "req R { attr a = 1.0 [W]; attr a = 2.0 [W] }",
         "calc f(x: W, x: W) -> W { x }",
         "state S on H { initial A; mode A; mode A; on Ev from A -> A }",
+        "item I { attr a = 1.0 [W]; attr a = 2.0 [W] }",
+        "port T { out e : Ev; attr e = 1.0 [W] }",
+        "port T { out e : Ev } interface L { end a : T; end a : ~T }",
+        "enum M { low; low }",
+        "part A :> H {} part B :> H {} variation V : H { one: A; one: B }",
     ] {
         refused(body, "duplicate_member");
     }
