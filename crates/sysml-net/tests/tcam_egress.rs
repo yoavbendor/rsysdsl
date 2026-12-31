@@ -352,6 +352,26 @@ fn each_stage_has_its_own_first_match() {
     );
 }
 
+/// When a frame is spread over its period, each datagram has its own time: in its bytes, and as the start
+/// of its latency.
+#[test]
+fn datagrams_that_are_spread_out_have_their_own_time() {
+    let paced = VIDEO.replace("single_burst", "paced");
+    let net = lab("", &paced);
+    let stamps: Vec<u32> = data(&net, "a", Direction::Ingress)[..6]
+        .iter()
+        .map(|b| u32::from_be_bytes(b[50..54].try_into().unwrap()))
+        .collect();
+    let (s, _) = run(&net);
+    let gaps: Vec<u32> = stamps.windows(2).map(|w| w[1] - w[0]).collect();
+    let gap = gaps[0];
+    assert!((2000..=3400).contains(&gap), "{stamps:?}");
+    // Those of one frame are evenly apart, to the microsecond.
+    assert!(gaps[1].abs_diff(gap) <= 1, "{stamps:?}");
+    assert!(s.streams[0].latency_max_s.unwrap() < 1e-3);
+    assert!(s.streams[0].frame_span_max_s.unwrap() > 4e-3);
+}
+
 // ---- queues and gPTP ----
 
 /// The longest time (s) that a queue of `sw.b` was not empty.
