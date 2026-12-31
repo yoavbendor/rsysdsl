@@ -7,6 +7,7 @@ use sysml_core::units::{check_unit, unit_mismatch, Dim, DimKind, DimVal, Unit, U
 use sysml_ir::expr::{BinOp, Expr};
 use sysml_ir::Formula;
 
+use crate::check_exprs::number_in;
 use crate::check_types::SymIndex;
 use crate::diag::MicroDiagnostic;
 use crate::expr_text::text_of;
@@ -275,9 +276,6 @@ impl<'a> Infer<'_, 'a> {
         if let Some(sig) = self.calcs.get(name).or_else(|| self.calcs.get(short)) {
             return self.calc_call(name, sig, args, &units);
         }
-        if self.idx.calcs.contains(name) || self.idx.calcs.contains(short) {
-            return DimVal::UNKNOWN; // of the library: its units are not known
-        }
         if !crate::wasm_math::is_builtin_math(short, args.len()) {
             self.error(
                 "opaque_call_in_calc",
@@ -356,9 +354,9 @@ pub(crate) fn math_unit<'a>(name: &str, args: &[Expr], units: &[DimVal<'a>]) -> 
         "abs" | "floor" | "ceil" | "trunc" | "nearest" | "round" | "copysign" => first,
         "min" | "max" | "clamp" => units.iter().fold(first, |all, u| all.add(*u)),
         "sqrt" => root(first),
-        "pow" => match args.get(1) {
-            Some(Expr::Num { value, .. }) => power(first, *value),
-            _ => DimVal::UNKNOWN,
+        "pow" => match args.get(1).and_then(number_in) {
+            Some(exponent) => power(first, exponent),
+            None => DimVal::UNKNOWN,
         },
         // A plain number, which fits beside anything.
         _ => DimVal::WILDCARD,

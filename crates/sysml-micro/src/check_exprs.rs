@@ -133,7 +133,11 @@ pub(crate) fn is_formula(a: &AttributeUsage, value: &Formula) -> bool {
 
 /// The number that `value` is, if it is one: `5.0`, `-5.0`.
 pub(crate) fn number(value: &Formula) -> Option<f64> {
-    match value.tree().ok()? {
+    number_in(value.tree().ok()?)
+}
+
+pub(crate) fn number_in(value: &Expr) -> Option<f64> {
+    match value {
         Expr::Num { value, .. } => Some(*value),
         Expr::Neg(e) => match &**e {
             Expr::Num { value, .. } => Some(-value),
