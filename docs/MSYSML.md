@@ -6,6 +6,7 @@ For people and coding agents that write models. You need the program `rsysdsl` a
 | --- | --- |
 | `rsysdsl new m.msysml` | writes the model below to a file, for you to change |
 | `rsysdsl check m.msysml` | reads and checks the model, in well under a second: do it after every step |
+| `rsysdsl review --requirements m.msysml` | reviews requirements that have no design yet: contradictions, copies, what cannot be tested or traced |
 | `rsysdsl run m.msysml --steps 600 --dt 0.1` | compiles the model to WebAssembly and runs it here: values, modes and requirements |
 | `rsysdsl run m.msysml --steps 0 --emit-wasm m.wasm` | writes the compiled WebAssembly binary |
 | `rsysdsl net-sim m.msysml` | simulates the network of the model (see "A network"): lost and late frames, clocks, requirements |
@@ -211,6 +212,7 @@ A requirement may name an item that nobody has modelled: `req BatteryMass "SYS-0
 The [requirements desk](../examples/requirements_desk/README.md) is a page that reviews such a text while it is written:
 contradictions, copies, and what cannot be tested or traced. It adds the items that are named as abstract parts marked
 `@tbd`, and saves the model for the design to go on from.
+`rsysdsl review --requirements m.msysml` says the same in the terminal: do it after each change of the requirements.
 
 ## Try it
 

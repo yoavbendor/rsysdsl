@@ -285,6 +285,16 @@ fn a_text_that_cannot_be_read_says_where() {
     assert_eq!(review.findings[0].diagnostic.line, Some(3));
 }
 
+#[test]
+fn a_network_in_the_text_stays_in_the_model() {
+    let net = "net N {\n  ecu a\n}";
+    let text = format!("{net}\npkg P {{\n{}\n}}", sourced(MASS));
+    let review = review_requirements(&text);
+    assert!(review.findings.is_empty(), "{:#?}", review.findings);
+    assert_eq!(review.requirements[0].line, 5);
+    assert!(review.model.contains(net), "{}", review.model);
+}
+
 /// The page shows both.
 #[test]
 fn the_examples_of_the_page() {

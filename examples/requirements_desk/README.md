@@ -49,6 +49,12 @@ contradicts itself.
 Only limits on sums of values are compared: `2.0 * a + b <= 5.0 [kg]`. The table of requirements says which ones have a
 limit that is not compared, such as a product of two values or an `if`.
 
-A text with a `net` block (a network) cannot be read here; put its requirements in a file of their own.
+A `net` block (a network) in the text is kept, but not reviewed.
+
+The same review for a script or an agent, with exit code 1 when there is a finding:
+
+```sh
+rsysdsl review --requirements --strict requirements.msysml   # --format json: all of it, with the completed model
+```
 
 The review itself is `sysml_micro::review_requirements`; its tests are in `crates/sysml-micro/tests/review_requirements.rs`.

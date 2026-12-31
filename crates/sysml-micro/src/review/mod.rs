@@ -14,6 +14,7 @@ mod words;
 use serde::Serialize;
 
 use crate::diag::MicroDiagnostic;
+use crate::net_block::split_net;
 use crate::parser::parse_script;
 use crate::session::MicroSession;
 use crate::source_map::SourceMap;
@@ -91,8 +92,10 @@ pub struct Limit {
     pub by: String,
 }
 
-/// Reviews the requirements in `source`, a text in `.msysml`.
+/// Reviews the requirements in `source`, a text in `.msysml`. Its network is not looked at.
 pub fn review_requirements(source: &str) -> RequirementReview {
+    let (source, net) = split_net(source);
+    let source = source.as_str();
     let script = match parse_script(source) {
         Ok(script) => script,
         Err(diagnostics) => return unread(diagnostics),
@@ -117,7 +120,7 @@ pub fn review_requirements(source: &str) -> RequirementReview {
         findings,
         requirements: reqs.reviewed(),
         items: compare::items(&reqs),
-        model: complete.model,
+        model: complete.model + &net.map_or(String::new(), |net| format!("\n{}\n", net.trim())),
         sysml: report.ok.then(|| session.emit_sysml()),
     }
 }
