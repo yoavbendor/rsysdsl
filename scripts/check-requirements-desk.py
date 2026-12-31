@@ -32,8 +32,17 @@ def check_the_robot(page) -> None:
     assert page.evaluate("document.activeElement.id") == "text"
     page.keyboard.press("F8")
     assert page.evaluate(CURSOR) == 20, "F8 goes to the next finding"
-    page.keyboard.press("Shift+F8")
-    assert page.evaluate(CURSOR) == 14, "Shift+F8 goes back"
+    page.keyboard.press("Shift+F3")
+    assert page.evaluate(CURSOR) == 14, "Shift+F3 goes back"
+    # Line 20 is corrected: the next finding is the one after it, not the first of all.
+    page.keyboard.press("F3")
+    page.evaluate("() => document.execCommand('insertText', false, 'other')")
+    page.wait_for_function("() => document.querySelectorAll('#findings .finding').length === 7", timeout=5000)
+    assert page.evaluate(CURSOR) == 20, "an edit leaves the cursor where it is"
+    page.keyboard.press("F3")
+    assert page.evaluate(CURSOR) == 29, "F3 goes on from the cursor"
+    page.select_option("#sample", "robot")
+    wait_for_findings(page, 8)
     assert page.locator("#marks .row.bad u").count() == 2, "each contradiction is underlined"
 
 

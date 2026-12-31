@@ -8,7 +8,8 @@ browser, and no text leaves it.
 python3 scripts/build-requirements-desk.py -o requirements-desk.html
 ```
 
-The page is one file and works offline. `F8` goes to the next finding, `Shift+F8` to the one before. When a text is
+The page is one file and works offline. `F3` or `F8` goes to the next finding after the cursor,
+with `Shift` to the one before; two buttons above the text do the same. When a text is
 opened, the cursor stands at its first finding; while somebody types, it stays where it is.
 
 ## How a requirement names what it is about

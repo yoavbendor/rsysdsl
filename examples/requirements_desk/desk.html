@@ -126,7 +126,9 @@
       <b id="name">requirements.msysml</b>
       <span class="quiet" id="speed"></span>
       <span class="grow"></span>
-      <button id="next" disabled title="Go to the next finding (F8)">Next finding (F8)</button>
+      <span class="quiet" id="place"></span>
+      <button id="previous" disabled title="Go to the finding before (Shift+F3 or Shift+F8)" aria-label="Previous finding">&uarr;</button>
+      <button id="next" disabled title="Go to the next finding (F3 or F8)">Next finding (F3) &darr;</button>
     </div>
     <div class="editor" id="editor">
       <div id="gutter" aria-hidden="true"></div>
@@ -283,11 +285,18 @@ function select(i) {
   if (card) card.scrollIntoView({ block: "nearest" });
 }
 
+/// Goes to the finding after the cursor, or before it, and from the last to the first.
 function next(step = 1) {
-  const shown = seen ? seen.findings.map((f, i) => [f, i]).filter(([f]) => !only || kind(f)[1] === only).map(([, i]) => i) : [];
+  const shown = seen.findings.map((f, i) => i).filter((i) => !only || kind(seen.findings[i])[1] === only);
   if (!shown.length) return;
+  const before = text.value.slice(0, text.selectionStart).split("\n");
+  const [line, col] = [before.length, [...before.at(-1)].length + 1];
   const now = shown.indexOf(at);
-  select(shown[now < 0 ? 0 : (now + step + shown.length) % shown.length]);
+  // More than one finding can stand at one place.
+  if (now >= 0 && seen.findings[at].line === line) return select(shown[(now + step + shown.length) % shown.length]);
+  const away = (i) => (seen.findings[i].line - line || (seen.findings[i].col_start || 1) - col) * step;
+  const order = step > 0 ? shown : [...shown].reverse();
+  select(order.find((i) => away(i) > 0) ?? order[0]);
 }
 
 /* The right side */
@@ -296,7 +305,7 @@ function draw() {
   drawText();
   drawCounts();
   drawFindings();
-  $("next").disabled = !seen.findings.length;
+  $("next").disabled = $("previous").disabled = !seen.findings.length;
   if (!seen.is_read) return;
   drawItems();
   drawTable();
@@ -327,6 +336,7 @@ function drawFindings() {
       ${f.line ? `<span class="at">line ${f.line}</span>` : ""}<span class="what">${esc(kind(f)[0])}</span>
       <p>${code(f.problem)}</p><p class="fix">${code(f.fix)}</p></button>`);
   const good = seen.requirements && seen.requirements.length ? "Each requirement is about an item, can be tested, and fits the others." : "Write a requirement on the left, or open a file.";
+  $("place").textContent = at >= 0 ? `${at + 1} of ${seen.findings.length}` : "";
   $("findings").innerHTML = cards.join("") || `<div class="good">${good}</div>`;
 }
 
@@ -420,8 +430,9 @@ $("save").onclick = () => save(text.value, fileName);
 $("save-model").onclick = () => save(seen.model, `${stem()}_model.msysml`);
 $("save-sysml").onclick = () => save(seen.sysml, `${stem()}.sysml`);
 $("next").onclick = () => next();
+$("previous").onclick = () => next(-1);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "F8") { e.preventDefault(); next(e.shiftKey ? -1 : 1); }
+  if (seen && (e.key === "F3" || e.key === "F8")) { e.preventDefault(); next(e.shiftKey ? -1 : 1); }
 });
 $("tabs").addEventListener("keydown", (e) => {
   const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
