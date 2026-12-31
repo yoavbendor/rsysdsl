@@ -739,3 +739,41 @@ fn a_captured_packet_has_the_time_of_the_domain_of_its_port() {
         assert_eq!(domains_of_port_times(&net, "cam.eth"), [number]);
     }
 }
+
+/// Ten computers start to send at the same moments, one after the other as they were added.
+#[test]
+fn captured_packets_of_one_moment_are_in_the_order_they_happened() {
+    let names: Vec<String> = (0..10).map(|i| format!("cam{i}")).collect();
+    let mut net = Network::new("car");
+    let ports: Vec<String> = (0..10).map(|i| format!("p{i}")).collect();
+    let ports: Vec<&str> = ports.iter().map(String::as_str).chain(["out"]).collect();
+    net.add_node("sw", switch(&ports));
+    net.add_node("ecu", unit(0.0));
+    net.connect("l", ("ecu", "eth"), ("sw", "out"));
+    for (i, name) in names.iter().enumerate() {
+        let mut cam = unit(0.0);
+        cam.station.clock.start_offset_s = Some(Seconds(0.0));
+        net.add_node(name, cam);
+        net.connect(&format!("l{i}"), (name, "eth"), ("sw", ports[i]));
+        steady(&mut net, &format!("video{i}"), name, "ecu");
+    }
+    net.sim.duration_s = ms(50.0);
+    net.sim.warmup_s = Seconds(0.0);
+    let seen = Collect::default();
+    let request = CaptureRequest {
+        ports: vec!["*.cam*.eth".into()],
+        sink: Box::new(seen.clone()),
+    };
+    simulate_with_capture(net.to_spec().unwrap(), None, Some(request)).unwrap();
+    let records = seen.0.take();
+    let together: Vec<_> = records
+        .chunk_by(|a, b| a.time == b.time)
+        .filter(|c| c.len() == 10)
+        .collect();
+    assert!(together.len() > 5, "{} moments", together.len());
+    for moment in together {
+        let order: Vec<_> = moment.iter().map(|r| r.port.to_string()).collect();
+        let expected: Vec<_> = names.iter().map(|n| format!("car.{n}.eth")).collect();
+        assert_eq!(order, expected);
+    }
+}
