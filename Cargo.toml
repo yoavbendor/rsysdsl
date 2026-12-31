@@ -109,6 +109,13 @@ wasmi = { version = "2.0.6", default-features = false, features = ["std", "valid
 [profile.release]
 strip = "symbols"
 
+# These run once in a command; the time goes into the other crates. 0.7 MB.
+[profile.release.package.clap_builder]
+opt-level = "s"
+[profile.release.package.sysml-cli]
+opt-level = "s"
+strip = "symbols" # A package with settings of its own does not take over this one.
+
 # Keep file:line panic backtraces on workspace crates while stripping full DWARF
 # type/variable info from dependencies (notably vendored Open-MBEE `sysmlv2-model`,
 # which otherwise inflates every test binary to ~190 MB and target/debug to >20 GB).

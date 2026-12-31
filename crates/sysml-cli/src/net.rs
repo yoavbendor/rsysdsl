@@ -606,6 +606,8 @@ fn net_sim(a: &NetSimArgs, pretty: bool) -> Result<bool, String> {
     if !a.controls_by_stdio() && !is_stdio(&a.feed_out) {
         crate::output::print_json(&summary, pretty);
     }
+    // The program ends now: to free every event one by one takes longer than to print the summary.
+    std::mem::forget(std::mem::take(&mut obs.events));
     Ok(!a.strict || !summary.status.is_problem())
 }
 
