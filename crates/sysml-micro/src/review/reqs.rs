@@ -468,6 +468,10 @@ impl<'a> Requirements<'a> {
     }
 
     pub fn reviewed(&self) -> Vec<ReviewedRequirement> {
+        let label_of = |name: &String| {
+            let known = self.named_like(last(name)).map(|at| self.all[at].label());
+            known.unwrap_or(name).to_string()
+        };
         let all = self.all.iter();
         all.map(|r| ReviewedRequirement {
             label: r.label().to_string(),
@@ -476,7 +480,7 @@ impl<'a> Requirements<'a> {
             text: r.text(),
             items: r.items.clone(),
             is_testable: r.is_testable(),
-            comes_from: r.decl.refines.clone(),
+            comes_from: r.decl.refines.iter().map(label_of).collect(),
             stakeholders: r.decl.stakeholders.iter().map(|(_, t)| t.clone()).collect(),
             is_compared: !r.formulas.is_empty() && super::limits::statements(self, r).is_all,
         })

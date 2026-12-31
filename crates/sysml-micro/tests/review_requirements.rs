@@ -525,7 +525,7 @@ fn a_lower_requirement_is_as_strict_as_the_higher_one() {
         &[("req_looser_than_parent", 3)],
     );
     assert_eq!(review.findings[0].with[0].label, "R-1");
-    assert_eq!(review.requirements[1].comes_from, ["Whole"]);
+    assert_eq!(review.requirements[1].comes_from, ["R-1"]);
     // Through one between them that says no number.
     let between = r#"req Between "R-3" on Drone refines Whole { }"#;
     let low = low("6.0 [kg]").replace("refines Whole", "refines Between");

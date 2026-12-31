@@ -226,7 +226,7 @@ req RobotMass "SYS-001" on Robot {
   stakeholder customer : Customer;   // who wants it
   concern Safety;                    // what it is about, for more than one requirement
   actor floor : Floor;               // who or what else takes part: its values can be used
-  assume floor.slope <= 5.0 [deg];
+  assume floor.slope <= 0.09 [rad];
   require mass <= 60.0 [kg]
 }
 req BatteryMass "SYS-007" on Battery refines RobotMass { require mass <= 28.0 [kg] }
