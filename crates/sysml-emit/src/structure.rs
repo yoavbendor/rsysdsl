@@ -6,7 +6,7 @@ use sysml_ir::*;
 use crate::attributes::*;
 use crate::behavior::{perform_action, state_usage};
 use crate::metadata::{asil_decomposition, fmea, metadata, product_line_mark, tbd};
-use crate::requirements::{requirement_usage, satisfy, verify};
+use crate::requirements::{not_satisfy, requirement_usage, satisfy, verify};
 use crate::text::*;
 
 /// `:>> reading` of a feature `reading`: it takes the name of the one that it redefines.
@@ -250,6 +250,8 @@ fn part_usage_body(p: &PartUsage, t: &mut Text) {
     p.allocations.iter().for_each(|a| allocation(a, t));
     let owner = p.name.as_deref();
     p.satisfies.iter().for_each(|s| satisfy(s, owner, t));
+    let denied = p.not_satisfied.iter();
+    denied.for_each(|s| not_satisfy(s, owner, t));
 }
 
 pub(crate) fn part_def(p: &PartDef, t: &mut Text) {
@@ -291,6 +293,8 @@ fn part_def_body(p: &PartDef, t: &mut Text) {
     p.requirements.iter().for_each(|r| requirement_usage(r, t));
     let owner = Some(p.name.as_str());
     p.satisfies.iter().for_each(|s| satisfy(s, owner, t));
+    let denied = p.not_satisfied.iter();
+    denied.for_each(|s| not_satisfy(s, owner, t));
     p.verifies.iter().for_each(|v| verify(v, t));
     t.refinements(&p.refinements);
 }

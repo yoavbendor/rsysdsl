@@ -115,7 +115,9 @@ fn package_uses_scalar_direct(pkg: &Package) -> bool {
         PackageMember::AttributeDef(a) => attrs_use_scalar(&a.attributes),
         PackageMember::AttributeUsage(a) => attrs_use_scalar(std::slice::from_ref(a)),
         PackageMember::ActionDef(a) => attrs_use_scalar(&a.params),
-        PackageMember::RequirementDef(r) => attrs_use_scalar(&r.attributes),
+        PackageMember::RequirementDef(r) | PackageMember::ConcernDef(r) => {
+            attrs_use_scalar(&r.attributes)
+        }
         PackageMember::RequirementUsage(r) => req_usages_use_scalar(std::slice::from_ref(r)),
         PackageMember::CalcDef(c) | PackageMember::CalcUsage(c) => {
             is_scalar_value_type(&c.return_type)
@@ -174,7 +176,9 @@ fn package_uses_si_direct(pkg: &Package) -> bool {
         PackageMember::AttributeDef(a) => attrs_use_si(&a.attributes),
         PackageMember::ActionDef(a) => attrs_use_si(&a.params),
         PackageMember::AttributeUsage(a) => attrs_use_si(std::slice::from_ref(a)),
-        PackageMember::RequirementDef(r) => attrs_use_si(&r.attributes),
+        PackageMember::RequirementDef(r) | PackageMember::ConcernDef(r) => {
+            attrs_use_si(&r.attributes)
+        }
         PackageMember::MetadataDef(m) => attrs_use_si(&m.attributes),
         _ => false,
     })
@@ -464,6 +468,9 @@ fn rewrite_package(
         match m {
             PackageMember::Package(p) => rewrite_package(p, &path, &imports, pkg_reqs, by_name),
             PackageMember::PartDef(p) => rewrite_part_def(p, &fix),
+            PackageMember::RequirementDef(r) => {
+                r.refinements.iter_mut().for_each(|r| fix(&mut r.supplier));
+            }
             PackageMember::RequirementUsage(r) => rewrite_req_usage(r, &fix),
             PackageMember::VerificationDef(v) => {
                 for s in &mut v.verifies {
@@ -484,7 +491,7 @@ fn rewrite_verify(v: &mut VerifyStmt, fix: &impl Fn(&mut String)) {
 }
 
 fn rewrite_part_def(p: &mut PartDef, fix: &impl Fn(&mut String)) {
-    for s in &mut p.satisfies {
+    for s in p.satisfies.iter_mut().chain(&mut p.not_satisfied) {
         rewrite_satisfy(s, fix);
     }
     for v in &mut p.verifies {

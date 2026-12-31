@@ -56,6 +56,7 @@ pub(crate) enum PkgItem {
     PkgPartUsage(PartUsageDecl),
     Variation(VariationDecl),
     Req(ReqDecl),
+    Concern(ReqDecl),
     Verify(VerifyDecl),
     Analysis(AnalysisDecl),
     Calc(CalcDecl),
@@ -85,8 +86,8 @@ impl PkgItem {
             Self::Part(d) => &d.name,
             Self::PkgPartUsage(d) => &d.name,
             Self::Variation(d) => &d.name,
-            Self::Req(d) => &d.name,
-            Self::Verify(d) => &d.name,
+            Self::Req(d) | Self::Concern(d) => &d.name,
+            Self::Verify(d) => &d.passes.name,
             Self::Analysis(d) => &d.name,
             Self::Calc(d) => &d.name,
             Self::Action(d) => &d.name,
@@ -153,9 +154,8 @@ pub(crate) struct PortionDecl {
 
 #[derive(Debug, Clone)]
 pub(crate) struct VerifyDecl {
-    pub name: String,
-    pub subject: Option<String>,
-    pub doc: Option<String>,
+    /// Its name, its subject and `pass if`, as if that were a requirement.
+    pub passes: ReqDecl,
     pub verifies: Vec<(String, Option<String>)>,
 }
 
@@ -385,13 +385,14 @@ pub(crate) struct PartDecl {
     pub performs: Vec<String>,
     pub exhibits: Vec<String>,
     pub satisfies: Vec<SatisfyDecl>,
+    pub not_satisfied: Vec<SatisfyDecl>,
     pub independent: Vec<(String, String)>,
     pub fmea: Vec<FmeaEntry>,
     pub asil_decomps: Vec<AsilDecompDecl>,
     pub tbd: Option<TbdSpec>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ReqDecl {
     pub name: String,
     pub id: Option<String>,
@@ -407,6 +408,12 @@ pub(crate) struct ReqDecl {
     pub assumes: Vec<String>,
     pub logic_lines: Vec<String>,
     pub tbd: Option<TbdSpec>,
+    /// The requirements that this one comes from.
+    pub refines: Vec<String>,
+    /// Name and type of each.
+    pub stakeholders: Vec<(String, String)>,
+    pub actors: Vec<(String, String)>,
+    pub concerns: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

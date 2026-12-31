@@ -301,6 +301,9 @@ fn parse_pkg_item_tail(c: &mut Cursor, doc: Option<String>) -> Result<PkgItem, (
     if c.eat_kw("req") {
         return Ok(PkgItem::Req(parse_req_decl(c, doc)?));
     }
+    if c.eat_kw("concern") {
+        return Ok(PkgItem::Concern(parse_req_decl(c, doc)?));
+    }
     if c.eat_kw("calc") {
         return Ok(PkgItem::Calc(parse_calc_decl(c, doc)?));
     }

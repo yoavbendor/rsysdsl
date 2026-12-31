@@ -220,6 +220,7 @@ pub(crate) fn parse_part_decl(
         performs: Vec::new(),
         exhibits: Vec::new(),
         satisfies: Vec::new(),
+        not_satisfied: Vec::new(),
         independent: Vec::new(),
         fmea: Vec::new(),
         asil_decomps: Vec::new(),
@@ -416,6 +417,11 @@ fn parse_part_body(c: &mut Cursor, decl: &mut PartDecl) -> Result<(), (usize, St
             c.eat_semi();
         } else if c.eat_kw("satisfy") {
             decl.satisfies.push(parse_satisfy(c)?);
+        } else if c.eat_kw("not") {
+            if !c.eat_kw("satisfy") {
+                return c.err("expected `satisfy` after `not`");
+            }
+            decl.not_satisfied.push(parse_satisfy(c)?);
         } else {
             return c.err(format!(
                 "unexpected token in part `{}`: {:?}",

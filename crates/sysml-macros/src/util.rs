@@ -339,6 +339,12 @@ pub fn quote_vec_str(v: &[impl ToTokens]) -> TokenStream {
     quote!(::std::vec![#(::std::string::String::from(#v)),*])
 }
 
+/// The same for the names of `paths`.
+pub fn quote_vec_names(paths: &[Path]) -> TokenStream {
+    let names: Vec<_> = paths.iter().map(RefName::of).collect();
+    quote_vec_str(&names)
+}
+
 /// The code for a formula of the model with the text `text`, itself code.
 pub fn quote_formula(text: impl ToTokens) -> TokenStream {
     quote!(::sysml_dsl::ir::Formula::from(#text))
@@ -695,6 +701,12 @@ const HELPER_NAMES: &[&str] = &[
     "specializes",
     "perform",
     "satisfy",
+    "not_satisfy",
+    "derivation",
+    "stakeholder",
+    "actor",
+    "concern",
+    "pass_if",
     "verify",
     "connect",
     "allocate",

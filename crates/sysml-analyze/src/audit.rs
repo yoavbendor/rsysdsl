@@ -128,7 +128,9 @@ pub fn evaluate_requirements(model: &Model) -> Vec<RequirementEvaluation> {
 }
 
 fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
-    use crate::expr_eval::{combine, evaluate_constraint, Evaluator, PartScope, RequirementScope};
+    use crate::expr_eval::{
+        combine, evaluate_constraint, ConstraintOutcome, Evaluator, PartScope, RequirementScope,
+    };
     let index = index_requirements(model);
     let parts = crate::roles::RoleIndex::new(model);
     let ev = Evaluator::new(model);
@@ -143,10 +145,23 @@ fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
             let about = subject.filter(|def| !def.is_abstract && !r.reads_of_subject().is_empty());
             let subject = subject.map(|def| PartScope::new(&parts, def));
             let scope = RequirementScope::new(model, r).about(subject);
+            let scope = scope.with_actors(&parts, r);
+            let is_false = |a: &&sysml_ir::Formula| {
+                ev.value_of(a, &scope)
+                    .is_ok_and(|v| v.truth() == Some(false))
+            };
+            let unmet = r.assume_constraints.iter().find(is_false);
             let constraints: Vec<_> = r
                 .require_constraints
                 .iter()
-                .map(|c| evaluate_constraint(&ev, c, &scope))
+                .map(|c| match unmet {
+                    Some(a) => ConstraintOutcome {
+                        constraint: c.to_string(),
+                        verdict: Verdict::Pass,
+                        reasons: vec![format!("not applicable: assume `{a}` is false")],
+                    },
+                    None => evaluate_constraint(&ev, c, &scope),
+                })
                 .collect();
             let id = requirement_id(r);
             RequirementEvaluation {
@@ -486,11 +501,17 @@ fn orphans(index: &ReqIndex<'_>, findings: &mut Vec<AuditFinding>) -> Vec<String
     let defs = index.defs.iter();
     let orphans = defs.filter(|e| !index.coupling(e).is_satisfied);
     let report = |e: &ReqDefEntry<'_>| {
-        let message = format!(
-            "requirement `{}` has no `satisfy` link in any part or specification",
-            e.def.name
-        );
-        let rule = "orphan-requirement";
+        let name = &e.def.name;
+        let (rule, message) = match index.coupling(e).is_denied {
+            true => (
+                "requirement-not-satisfied",
+                format!("nothing satisfies `{name}`, and the design says so: `not satisfy`"),
+            ),
+            false => (
+                "orphan-requirement",
+                format!("requirement `{name}` has no `satisfy` link in any part or specification"),
+            ),
+        };
         findings.push(finding(rule, Severity::Error, label(e), message));
         label(e)
     };

@@ -123,6 +123,11 @@ pub enum PackageMember {
     ViewDef(ViewDef),
     MetadataDef(MetadataDef),
     Satisfy(SatisfyStmt),
+    /// `not satisfy X by y;`: apart from [`Self::Satisfy`], so that nothing takes it for one.
+    NotSatisfy(SatisfyStmt),
+    /// `concern def`: what somebody cares about. It asks nothing of a design by itself.
+    ConcernDef(RequirementDef),
+    Derivation(Derivation),
     FlowDef(FlowDef),
     /// Package-level flow usage (e.g. a library's `abstract flow streams : Stream[0..*] nonunique;`).
     FlowUsage(FlowUsage),
@@ -525,6 +530,9 @@ pub struct PartDef {
     pub exhibit_states: Vec<StateUsage>,
     pub requirements: Vec<RequirementUsage>,
     pub satisfies: Vec<SatisfyStmt>,
+    /// `not satisfy X;`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_satisfied: Vec<SatisfyStmt>,
     pub verifies: Vec<VerifyStmt>,
     #[serde(default)]
     pub refinements: Vec<RefinementDependency>,
@@ -637,6 +645,9 @@ pub struct PartUsage {
     /// `satisfy R by X;` members of this usage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub satisfies: Vec<SatisfyStmt>,
+    /// `not satisfy X;`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_satisfied: Vec<SatisfyStmt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub metadata: Vec<MetadataUsage>,
     /// Bare `ref` feature (`ref :>> grandmaster = ecu1.clock;`, `ref inputs : Sensor[1..*];`),
@@ -881,6 +892,16 @@ pub struct RefinementDependency {
     pub supplier: String,
 }
 
+/// `#derivation connection { end #original ::> a; end #derive ::> b; }`: requirements that come
+/// from another one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Derivation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub original: String,
+    pub derived: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActionUsage {
     pub name: String,
@@ -1029,6 +1050,36 @@ pub struct RequirementDef {
     /// TBD markers on this element (see [`TbdMark`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tbd: Vec<TbdMark>,
+    #[serde(default, skip_serializing_if = "Involved::is_empty")]
+    pub involved: Involved,
+}
+
+/// Who and what a requirement has to do with, besides its subject.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Involved {
+    /// `stakeholder pilot : Pilot;`: who wants it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stakeholders: Vec<SubjectDecl>,
+    /// `actor env : Environment;`: what is around the subject when it holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actors: Vec<SubjectDecl>,
+    /// `frame concern : Safety;`: why it is there. A concern may be without a name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concerns: Vec<SubjectDecl>,
+}
+
+impl Involved {
+    pub fn is_empty(&self) -> bool {
+        self.all().next().is_none()
+    }
+
+    /// Each with the word that declares it.
+    pub fn all(&self) -> impl Iterator<Item = (&'static str, &SubjectDecl)> {
+        let stakeholders = self.stakeholders.iter().map(|s| ("stakeholder", s));
+        let actors = self.actors.iter().map(|a| ("actor", a));
+        let concerns = self.concerns.iter().map(|c| ("concern", c));
+        stakeholders.chain(actors).chain(concerns)
+    }
 }
 
 impl RequirementDef {
@@ -1109,6 +1160,9 @@ pub struct VerificationDef {
     pub doc: Option<String>,
     pub subject: Option<SubjectDecl>,
     pub verifies: Vec<VerifyStmt>,
+    /// `return verdict = VerificationCases::PassIf(x);`: when the test passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_if: Option<Formula>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

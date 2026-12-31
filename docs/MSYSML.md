@@ -217,6 +217,24 @@ contradictions, copies, and what cannot be tested or traced. It adds the items t
 `rsysdsl review --requirements m.msysml` says the same in the terminal: do it after each change of the requirements.
 Once the item is modelled, the review compares its values with the limits too.
 
+A requirement can also say where it comes from, who wants it and how it is tested. All of it goes into the SysML:
+
+```msysml
+concern Safety { stakeholder operator : Operator; }
+req RobotMass "SYS-001" on Robot {
+  attr priority = 1;                 // 1 is first; risk, effort and stability work the same way
+  stakeholder customer : Customer;   // who wants it
+  concern Safety;                    // what it is about, for more than one requirement
+  actor floor : Floor;               // who or what else takes part: its values can be used
+  assume floor.slope <= 0.09 [rad];
+  require mass <= 60.0 [kg]
+}
+req BatteryMass "SYS-007" on Battery refines RobotMass { require mass <= 28.0 [kg] }
+
+verify WeighIt on Robot { verifies RobotMass; pass if mass <= 60.0 [kg] }
+part Prototype :> Robot { not satisfy RobotMass; }   // known, and said: `check` still reports it
+```
+
 ## Try it
 
 ```sh

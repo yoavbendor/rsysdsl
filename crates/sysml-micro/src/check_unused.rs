@@ -7,6 +7,7 @@ use sysml_ir::{CalcDef, Formula, RequirementDef, StateDef};
 
 use crate::check_types::SymIndex;
 use crate::diag::MicroDiagnostic;
+use crate::lower::RANKS;
 use crate::wasm_expr::names_in;
 
 pub(crate) fn check_unused(idx: &SymIndex<'_>, diags: &mut Vec<MicroDiagnostic>) {
@@ -56,7 +57,8 @@ fn check_requirement(element: &str, r: &RequirementDef, diags: &mut Vec<MicroDia
     let values = r.attributes.iter().filter_map(|a| a.value.as_ref());
     let used = used(conditions.clone().chain(values));
     let names = r.attributes.iter().filter_map(|a| a.name.as_ref());
-    let unused: Vec<_> = names.filter(|n| !used.contains(n.as_str())).collect();
+    let is_unused = |n: &&String| !used.contains(n.as_str()) && !RANKS.contains(&n.as_str());
+    let unused: Vec<_> = names.filter(is_unused).collect();
     if conditions.count() == 0 && !unused.is_empty() {
         diags.push(MicroDiagnostic::warning(
             "nothing_required",

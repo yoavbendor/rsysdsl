@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::ast::{
     ActionLine, AttrDecl, CalcDecl, ConnectDecl, InterfaceDecl, MicroScript, PartDecl, PkgItem,
-    PkgMode, PkgStmt, PortDecl, ReqDecl, ScriptItem, StateDecl,
+    PkgMode, PkgStmt, PortDecl, ScriptItem, StateDecl,
 };
 use crate::check_types::is_users;
 use crate::diag::MicroDiagnostic;
@@ -101,6 +101,11 @@ fn repeated(item: &PkgItem) -> Vec<String> {
             twice(&d.performs, |a| format!("perform {a}"), &mut out);
             twice(&d.satisfies, |s| format!("satisfy {}", s.req), &mut out);
             twice(
+                &d.not_satisfied,
+                |s| format!("not satisfy {}", s.req),
+                &mut out,
+            );
+            twice(
                 &d.allocates,
                 |(f, t)| format!("allocate {f} -> {t}"),
                 &mut out,
@@ -119,6 +124,8 @@ fn repeated(item: &PkgItem) -> Vec<String> {
         PkgItem::Req(d) => {
             twice(&d.requires, |r| format!("require {r}"), &mut out);
             twice(&d.logic_lines, |l| format!("logic {l}"), &mut out);
+            twice(&d.refines, |r| format!("refines {r}"), &mut out);
+            twice(&d.concerns, |c| format!("concern {c}"), &mut out);
         }
         PkgItem::State(d) => {
             twice(
@@ -175,7 +182,14 @@ fn check_members(
 fn members(item: &PkgItem) -> Vec<(&'static str, Vec<&str>)> {
     match item {
         PkgItem::Part(d) => vec![("member", part_members(d))],
-        PkgItem::Req(ReqDecl { attrs, .. }) => vec![("attribute", names_of(attrs))],
+        PkgItem::Req(d) | PkgItem::Concern(d) => {
+            let people = d.stakeholders.iter().chain(&d.actors);
+            let people = people.map(|(name, _)| name.as_str());
+            vec![(
+                "name",
+                names_of(&d.attrs).into_iter().chain(people).collect(),
+            )]
+        }
         PkgItem::Item(d) => vec![("attribute", names_of(&d.attrs))],
         PkgItem::Port(PortDecl { items, attrs, .. }) => {
             let items = items.iter().map(|i| i.name.as_str());

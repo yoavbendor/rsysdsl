@@ -161,6 +161,10 @@ impl Writer<'_, '_> {
             let args = satisfy_args(s, Some(self.part), &nested, self.features, self.global_defs);
             self.attribute("satisfy", &args);
         }
+        for s in &self.part.not_satisfied {
+            let args = satisfy_args(s, Some(self.part), &nested, self.features, self.global_defs);
+            self.attribute("not_satisfy", &args);
+        }
         for v in &self.part.verifies {
             let args = verify_args(v, &nested, self.features, self.global_defs);
             self.attribute("verify", &args);

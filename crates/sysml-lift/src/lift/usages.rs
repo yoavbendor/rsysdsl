@@ -22,6 +22,7 @@ struct PartMembers<'a> {
     connections: &'a mut Vec<ConnectionUsage>,
     requirements: &'a mut Vec<RequirementUsage>,
     satisfies: &'a mut Vec<SatisfyStmt>,
+    not_satisfied: &'a mut Vec<SatisfyStmt>,
     flows: &'a mut Vec<FlowUsage>,
     bindings: &'a mut Vec<BindingUsage>,
 }
@@ -38,6 +39,7 @@ macro_rules! part_members {
             connections: &mut $part.connections,
             requirements: &mut $part.requirements,
             satisfies: &mut $part.satisfies,
+            not_satisfied: &mut $part.not_satisfied,
             flows: &mut $part.flows,
             bindings: &mut $part.bindings,
         }
@@ -45,6 +47,14 @@ macro_rules! part_members {
 }
 
 impl PartMembers<'_> {
+    /// The list for `u`: `satisfy` or `not satisfy`.
+    fn satisfied(&mut self, u: &ast::Usage) -> &mut Vec<SatisfyStmt> {
+        match is_negated(u) {
+            true => self.not_satisfied,
+            false => self.satisfies,
+        }
+    }
+
     /// A bare `:> name;` after a member says one more thing about it. Is `u` that?
     fn add_subsets(&mut self, m: &ast::Member, u: &ast::Usage, last: LastMember) -> bool {
         let bare = ast::FeatureDeclaration {
@@ -118,7 +128,13 @@ impl LifterCtx {
                     doc: body_doc(u),
                 })
             }
-            ast::UsageKind::Satisfy => PackageMember::Satisfy(self.satisfy(at, m, u)?),
+            ast::UsageKind::Satisfy if is_negated(u) => {
+                PackageMember::NotSatisfy(self.satisfy(at, u))
+            }
+            ast::UsageKind::Satisfy => PackageMember::Satisfy(self.satisfy(at, u)),
+            ast::UsageKind::Connection if derivation(u).is_some() => {
+                PackageMember::Derivation(derivation(u)?)
+            }
             ast::UsageKind::Flow => PackageMember::FlowUsage(self.flow(at, u)),
             ast::UsageKind::Allocation => PackageMember::Allocation(self.allocation(at, m, u)?),
             other => {
@@ -181,7 +197,7 @@ impl LifterCtx {
                 to.requirements.push(self.requirement_usage(at, u));
                 *last = LastMember::Requirement;
             }
-            ast::UsageKind::Satisfy => to.satisfies.extend(self.satisfy(at, m, u)),
+            ast::UsageKind::Satisfy => to.satisfied(u).push(self.satisfy(at, u)),
             ast::UsageKind::Flow => to.flows.push(self.flow(at, u)),
             ast::UsageKind::Binding => to.bindings.extend(self.binding(at, m, u)),
             _ => return false,
@@ -466,8 +482,10 @@ impl LifterCtx {
                 ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Requirement => {
                     out.nested_requirements.push(self.requirement_usage(at, u));
                 }
-                ast::MemberKind::Usage(u) if u.kind == ast::UsageKind::Satisfy => {
-                    out.satisfies.extend(self.satisfy(at, m, u));
+                ast::MemberKind::Usage(u)
+                    if u.kind == ast::UsageKind::Satisfy && !is_negated(u) =>
+                {
+                    out.satisfies.push(self.satisfy(at, u));
                 }
                 ast::MemberKind::Usage(u) if is_attribute(u) => {
                     out.attributes.push(self.attribute(at, m, u));

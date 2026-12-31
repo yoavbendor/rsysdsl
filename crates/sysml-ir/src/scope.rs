@@ -547,7 +547,9 @@ fn definition_name(m: &PackageMember) -> Option<(&str, Option<&str>)> {
         PackageMember::AttributeDef(d) => (&d.name, None),
         PackageMember::ActionDef(d) => (&d.name, None),
         PackageMember::StateDef(d) => (&d.name, None),
-        PackageMember::RequirementDef(d) => (&d.name, d.short_name.as_deref()),
+        PackageMember::RequirementDef(d) | PackageMember::ConcernDef(d) => {
+            (&d.name, d.short_name.as_deref())
+        }
         PackageMember::RequirementUsage(d) => (&d.name, d.short_name.as_deref()),
         PackageMember::VerificationDef(d) => (&d.name, None),
         PackageMember::CalcDef(d) | PackageMember::CalcUsage(d) => {
@@ -564,6 +566,8 @@ fn definition_name(m: &PackageMember) -> Option<(&str, Option<&str>)> {
         | PackageMember::AttributeUsage(_)
         | PackageMember::ViewUsage(_)
         | PackageMember::Satisfy(_)
+        | PackageMember::NotSatisfy(_)
+        | PackageMember::Derivation(_)
         | PackageMember::FlowUsage(_)
         | PackageMember::Allocation(_) => return None,
     })

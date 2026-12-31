@@ -698,6 +698,33 @@ fn subjects_of(gen: &Gen<'_, '_>, req: &RequirementDef) -> Vec<usize> {
     gen.objects.in_use().into_iter().filter(is_one).collect()
 }
 
+/// `weather.wind` for an actor `weather : Weather`: the value of the one `Weather` that the system
+/// has. Without one, or with more, it is not known.
+fn values_of_actors<'a>(gen: &Gen<'_, 'a>, req: &RequirementDef) -> Vec<(String, Place<'a>)> {
+    let mut out = Vec::new();
+    for actor in &req.involved.actors {
+        let is_one = |o: &usize| {
+            let def = gen.objects.all[*o].def;
+            gen.idx.specializes_or_eq(def, &actor.type_name)
+        };
+        let all: Vec<_> = gen.objects.in_use().into_iter().filter(is_one).collect();
+        let conditions = req
+            .require_constraints
+            .iter()
+            .chain(&req.assume_constraints);
+        for feature in conditions.flat_map(|c| c.features_of(&actor.name)) {
+            let path: Vec<&str> = feature.split('.').collect();
+            let slot = match all[..] {
+                [one] => gen.objects.slot(one, &path),
+                _ => None,
+            };
+            let place = slot.map_or(Place::Nothing, Place::Slot);
+            out.push((format!("{}.{feature}", actor.name), place));
+        }
+    }
+    out
+}
+
 /// What the names of `req` mean for each part that satisfies it, or without any for each that it is
 /// about. One that reads no part has only the values that it has itself.
 fn requirement_scopes<'a>(gen: &Gen<'_, 'a>, req: &'a RequirementDef) -> Vec<Scope<'a>> {
@@ -706,8 +733,9 @@ fn requirement_scopes<'a>(gen: &Gen<'_, 'a>, req: &'a RequirementDef) -> Vec<Sco
     };
     let new_scope = |subject: Option<usize>| {
         let mut scope = gen.scope_of(own);
-        scope.env.parts = subject::names_of(&req.subject);
+        scope.env.parts = subject::names_in_requirement(req);
         scope.subject = subject;
+        scope.bound.extend(values_of_actors(gen, req));
         // With another value of an attribute, what is computed from it changes too.
         for (name, slot) in &gen.objects.all[own].values {
             if let Start::Formula(formula) = gen.objects.slots[*slot].start {

@@ -168,7 +168,9 @@ fn member(member: &PackageMember, requirement_usages: &BTreeSet<&str>, t: &mut T
         PackageMember::AttributeUsage(a) => attribute_usage(a, t),
         PackageMember::ActionDef(a) => action_def(a, t),
         PackageMember::StateDef(s) => state_def(s, t),
-        PackageMember::RequirementDef(r) => requirement_def(r, t),
+        PackageMember::RequirementDef(r) => requirement_def("requirement", r, t),
+        PackageMember::ConcernDef(c) => requirement_def("concern", c, t),
+        PackageMember::Derivation(d) => derivation(d, t),
         PackageMember::RequirementUsage(r) => requirement_usage(r, t),
         PackageMember::VerificationDef(v) => verification_def(v, requirement_usages, t),
         PackageMember::CalcDef(c) => calc("calc def", c, t),
@@ -187,6 +189,7 @@ fn member(member: &PackageMember, requirement_usages: &BTreeSet<&str>, t: &mut T
         }
         PackageMember::MetadataDef(m) => metadata_def(m, t),
         PackageMember::Satisfy(s) => satisfy(s, None, t),
+        PackageMember::NotSatisfy(s) => not_satisfy(s, None, t),
         PackageMember::FlowDef(f) => flow_def(f, t),
         PackageMember::FlowUsage(f) => flow_usage(f, t),
         PackageMember::Allocation(a) => allocation(a, t),

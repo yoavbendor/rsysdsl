@@ -355,7 +355,17 @@ impl SnapshotBuilder {
             PackageMember::AttributeDef(a) => Some(self.convert_attribute_def(a)),
             PackageMember::ActionDef(a) => Some(self.convert_action_def(a)),
             PackageMember::StateDef(s) => Some(self.convert_state_def(s)),
-            PackageMember::RequirementDef(r) => Some(self.convert_requirement_def(r)),
+            PackageMember::RequirementDef(r) => {
+                Some(self.convert_requirement_def(r, "requirement def"))
+            }
+            PackageMember::ConcernDef(c) => Some(self.convert_requirement_def(c, "concern def")),
+            PackageMember::Derivation(d) => {
+                for derived in &d.derived {
+                    let label = Some("derive".to_string());
+                    self.push_rel("dependency", last(derived), last(&d.original), label);
+                }
+                None
+            }
             PackageMember::RequirementUsage(r) => Some(self.convert_requirement_usage(r, None)),
             PackageMember::VerificationDef(v) => Some(self.convert_verification_def(v)),
             PackageMember::CalcDef(c) => Some(self.convert_calc_def(c)),
@@ -371,6 +381,7 @@ impl SnapshotBuilder {
             }
             PackageMember::MetadataDef(m) => Some(self.convert_metadata_def(m)),
             PackageMember::Satisfy(_)
+            | PackageMember::NotSatisfy(_)
             | PackageMember::FlowDef(_)
             | PackageMember::FlowUsage(_)
             | PackageMember::Allocation(_) => None,
@@ -957,8 +968,8 @@ impl SnapshotBuilder {
         self.push_rel("transition", &tr.source, &tr.target, label);
     }
 
-    fn convert_requirement_def(&mut self, r: &RequirementDef) -> ViewerElement {
-        let mut el = make_element(&r.name, "requirement def");
+    fn convert_requirement_def(&mut self, r: &RequirementDef, kind: &str) -> ViewerElement {
+        let mut el = make_element(&r.name, kind);
         el.short_name = r.short_name.clone();
         if let Some(id) = &r.short_name {
             el.attributes.insert(
@@ -1012,6 +1023,16 @@ impl SnapshotBuilder {
         for sup in &r.specializes {
             self.push_rel("specialization", &r.name, last(sup), None);
         }
+        self.links_of_requirement(r);
+        el
+    }
+
+    /// Where `r` comes from, and who has to do with it.
+    fn links_of_requirement(&mut self, r: &RequirementDef) {
+        for (word, s) in r.involved.all() {
+            let label = Some(word.to_string());
+            self.push_rel("dependency", &r.name, last(&s.type_name), label);
+        }
         for rf in &r.refinements {
             self.push_rel(
                 "dependency",
@@ -1020,7 +1041,6 @@ impl SnapshotBuilder {
                 Some("refine".to_string()),
             );
         }
-        el
     }
 
     fn convert_requirement_usage(

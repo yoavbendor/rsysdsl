@@ -130,7 +130,9 @@ impl Visitor<'_> {
         match m {
             PackageMember::ActionDef(d) => self.action_def(d),
             PackageMember::StateDef(d) => self.state_def(d),
-            PackageMember::RequirementDef(d) => self.requirement_def(d),
+            PackageMember::RequirementDef(d) | PackageMember::ConcernDef(d) => {
+                self.requirement_def(d);
+            }
             PackageMember::RequirementUsage(u) => {
                 self.definition(&mut u.name);
                 self.requirement(u);
@@ -139,6 +141,7 @@ impl Visitor<'_> {
                 self.definition(&mut d.name);
                 self.subject(&mut d.subject);
                 self.verifies(&mut d.verifies);
+                self.formulas(&mut d.pass_if);
             }
             PackageMember::CalcDef(d) | PackageMember::CalcUsage(d) => self.calc(d),
             PackageMember::AnalysisDef(d) => {
@@ -159,7 +162,13 @@ impl Visitor<'_> {
                 self.definition(&mut v.name);
                 self.refs(&mut v.specializes);
             }
-            PackageMember::Satisfy(s) => self.satisfies(std::slice::from_mut(s)),
+            PackageMember::Satisfy(s) | PackageMember::NotSatisfy(s) => {
+                self.satisfies(std::slice::from_mut(s));
+            }
+            PackageMember::Derivation(d) => {
+                self.refs([&mut d.original]);
+                self.refs(&mut d.derived);
+            }
             _ => {}
         }
     }
@@ -189,6 +198,7 @@ impl Visitor<'_> {
             d.exhibit_states.iter_mut().for_each(|s| v.state(s));
             d.requirements.iter_mut().for_each(|r| v.requirement(r));
             v.satisfies(&mut d.satisfies);
+            v.satisfies(&mut d.not_satisfied);
             v.verifies(&mut d.verifies);
             v.refinements(&mut d.refinements);
             for a in &mut d.asil_decompositions {
@@ -215,6 +225,7 @@ impl Visitor<'_> {
         self.formulas(u.bindings.iter_mut().flat_map(|b| [&mut b.lhs, &mut b.rhs]));
         self.allocations(&mut u.allocations);
         self.satisfies(&mut u.satisfies);
+        self.satisfies(&mut u.not_satisfied);
         self.metadata(&mut u.metadata);
     }
 
@@ -315,6 +326,10 @@ impl Visitor<'_> {
         self.formulas(&mut d.require_constraints);
         self.formulas(&mut d.assume_constraints);
         self.refinements(&mut d.refinements);
+        let involved = &mut d.involved;
+        let people = involved.stakeholders.iter_mut().chain(&mut involved.actors);
+        let all = people.chain(&mut involved.concerns);
+        self.refs(all.map(|s| &mut s.type_name));
         d.nested_requirements
             .iter_mut()
             .for_each(|r| self.requirement(r));

@@ -4,10 +4,12 @@
 
 use crate::ast::{
     AnalysisDecl, AttrDefDecl, ConnDefDecl, EnumDecl, FlowDefDecl, FlowUsageDecl, MetadataDefDecl,
-    PortionDecl, VerifyDecl, ViewDefDecl, ViewUsageDecl,
+    PortionDecl, ReqDecl, VerifyDecl, ViewDefDecl, ViewUsageDecl,
 };
 use crate::parse_part::parse_dotted;
-use crate::parse_util::{parse_attr_decl, parse_raw_expr, parse_specializes, Cursor};
+use crate::parse_util::{
+    parse_attr_decl, parse_calc_let_expr, parse_raw_expr, parse_specializes, Cursor,
+};
 
 pub(crate) fn parse_enum_decl(
     c: &mut Cursor,
@@ -182,38 +184,40 @@ pub(crate) fn parse_verify_decl(
     c: &mut Cursor,
     doc: Option<String>,
 ) -> Result<VerifyDecl, (usize, String)> {
-    let name = c.expect_ident()?;
-    let subject = if c.eat_kw("on") {
-        Some(c.expect_ident()?)
-    } else {
-        None
+    let mut passes = ReqDecl {
+        name: c.expect_ident()?,
+        doc,
+        ..Default::default()
     };
+    if c.eat_kw("on") {
+        passes.subject = Some(c.expect_ident()?);
+    }
     let mut verifies = Vec::new();
     if c.eat_sym('{') {
         while !c.at_sym('}') && !c.at_eof() {
             let _ = c.take_docs();
             if c.eat_kw("verifies") {
                 let req = c.expect_ident()?;
-                let by = if c.eat_kw("by") {
-                    Some(parse_dotted(c)?)
-                } else {
-                    None
+                let by = match c.eat_kw("by") {
+                    true => Some(parse_dotted(c)?),
+                    false => None,
                 };
                 c.eat_semi();
                 verifies.push((req, by));
+            } else if c.eat_kw("pass") {
+                if !c.eat_kw("if") || !passes.requires.is_empty() {
+                    return c.err("write one `pass if value <= limit;`, with `and` for more");
+                }
+                passes.requires.push(parse_calc_let_expr(c, &[';', '}'])?);
+                c.eat_semi();
             } else {
-                return c.err(format!("unexpected token in verify `{name}`"));
+                return c.err(format!("unexpected token in verify `{}`", passes.name));
             }
         }
         c.expect_sym('}')?;
     }
     c.eat_semi();
-    Ok(VerifyDecl {
-        name,
-        subject,
-        doc,
-        verifies,
-    })
+    Ok(VerifyDecl { passes, verifies })
 }
 
 pub(crate) fn parse_analysis_decl(

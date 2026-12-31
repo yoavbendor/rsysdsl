@@ -40,6 +40,13 @@ pub(crate) fn names_of(subject: &Option<SubjectDecl>) -> Vec<(&str, &str)> {
     [&s.name, ty, "subject"].map(|name| (name, ty)).to_vec()
 }
 
+/// The same, and the actors of a requirement.
+pub(crate) fn names_in_requirement(r: &RequirementDef) -> Vec<(&str, &str)> {
+    let actors = r.involved.actors.iter();
+    let actors = actors.map(|a| (a.name.as_str(), last(&a.type_name)));
+    names_of(&r.subject).into_iter().chain(actors).collect()
+}
+
 /// Whether a condition of `r` is about a value of its subject.
 pub(crate) fn reads_subject(idx: &SymIndex<'_>, r: &RequirementDef) -> bool {
     let names = names_of(&r.subject);
@@ -125,10 +132,18 @@ fn in_package(package: &mut Package, features: &Features) {
             PackageMember::Package(inner) => in_package(inner, features),
             PackageMember::RequirementDef(r) => {
                 let Some(subject) = &r.subject else { continue };
-                let is_own = |name: &str| features.has(&r.name, name);
+                let actors = &r.involved.actors;
+                let is_own = |name: &str| {
+                    features.has(&r.name, name) || actors.iter().any(|a| a.name == name)
+                };
                 let conditions = r.require_constraints.iter_mut();
                 for f in conditions.chain(&mut r.assume_constraints) {
                     name_the_subject(f, subject, features, is_own);
+                }
+            }
+            PackageMember::VerificationDef(v) => {
+                if let (Some(f), Some(subject)) = (&mut v.pass_if, &v.subject) {
+                    name_the_subject(f, subject, features, |_| false);
                 }
             }
             _ => {}

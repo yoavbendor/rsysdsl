@@ -185,13 +185,11 @@ impl Scope<'_> {
         let name = quote_opt_str(&has_name.then(|| entry.name(&args)).transpose()?);
         let doc = &entry.doc;
         let (rust_type, _, rust_mult) = analyze_rust_type(&entry.field.ty);
+        let [is_ordered, is_individual] = ["ordered", "individual"].map(|f| args.has_flag(f));
         let types = quote_vec_str(&part_types(entry, &args, rust_type, out));
         let mult = quote_opt_mult(&multiplicity(&args, rust_mult));
         let is_ref = args.has_flag("ref");
-        // `bare_ref`: emitted as `ref <name>` rather than `ref part <name>`.
         let is_bare_ref = is_ref && args.has_flag("bare_ref");
-        let is_ordered = args.has_flag("ordered");
-        let is_individual = args.has_flag("individual");
         let redefined = redefines(&args, &snake_to_camel(&entry.rust_name));
         if !args.has_flag("sysml_only") {
             self.check_redefinitions(entry, "field", &redefined, out);
@@ -200,7 +198,6 @@ impl Scope<'_> {
         let subsets = quote_vec_str(&args.get_all_str("subsets"));
         let redefined = quote_vec_str(&redefined);
         let default = args.get_str("default");
-        // `#[sysml::part(default = "...", bound)]`: the value was written with `=`.
         let is_bound = args.has_flag("bound") && default.is_some();
         let default = quote_opt_formula(&default);
         let tbd = crate::tbd::tbd_vec_tokens(&entry.field.attrs)?;
@@ -234,6 +231,7 @@ impl Scope<'_> {
                 comments: ::std::vec![],
                 allocations: ::std::vec![],
                 satisfies: ::std::vec![],
+                not_satisfied: ::std::vec![],
                 metadata: ::std::vec![],
                 is_bare_ref: #is_bare_ref,
                 value_is_bound: #is_bound,

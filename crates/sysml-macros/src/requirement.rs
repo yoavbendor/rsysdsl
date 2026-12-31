@@ -3,6 +3,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::BTreeMap;
+use syn::spanned::Spanned;
 use syn::{Attribute, Expr, ExprLit, Field, Fields, Ident, ItemStruct, Lit, LitStr, Path};
 
 use crate::attr_usage::build_attr_usage_tokens;
@@ -11,7 +12,7 @@ use crate::one_unit;
 use crate::part::{Expanded, ReqLinkArgs};
 use crate::util::{
     build_auto_default_impl, ensure_default_derives, extract_doc, extract_sysml_name_override,
-    has_no_std_mode, is_sysml_attr, quote_formulas, quote_opt_str, quote_vec_str,
+    has_no_std_mode, is_sysml_attr, quote_formulas, quote_opt_str, quote_vec_names,
     refinement_tokens, reflect_cfg, snake_to_camel, strip_sysml_attrs, KvArgs, PathList, RefName,
 };
 
@@ -156,6 +157,41 @@ impl SafetyGoal {
     }
 }
 
+fn named_type(name: &str, type_name: &RefName) -> TokenStream {
+    quote! {
+        ::sysml_dsl::ir::SubjectDecl {
+            name: ::std::string::String::from(#name),
+            type_name: ::std::string::String::from(#type_name),
+        }
+    }
+}
+
+/// `#[sysml::stakeholder(name = "pilot", ty = Pilot)]`, `actor(..)` and `concern(ty = Safety)`.
+fn involved(attrs: &[Attribute]) -> syn::Result<TokenStream> {
+    let named = |word: &str| -> syn::Result<Vec<TokenStream>> {
+        let its = attrs.iter().filter(|a| is_sysml_attr(a, word));
+        its.map(|attr| {
+            let args: KvArgs = attr.parse_args()?;
+            let keys = ["name", "ty"];
+            args.reject_unknown_keys(attr.span(), word, &[], &keys, &["ty"])?;
+            let name = args.get_str("name").unwrap_or_default();
+            let ty = args.get_type("ty");
+            let ty = ty.ok_or_else(|| syn::Error::new_spanned(attr, "`ty = Type` is needed"))?;
+            Ok(named_type(&name, &ty))
+        })
+        .collect()
+    };
+    let (stakeholders, actors) = (named("stakeholder")?, named("actor")?);
+    let concerns = named("concern")?;
+    Ok(quote! {
+        ::sysml_dsl::ir::Involved {
+            stakeholders: ::std::vec![#(#stakeholders),*],
+            actors: ::std::vec![#(#actors),*],
+            concerns: ::std::vec![#(#concerns),*],
+        }
+    })
+}
+
 /// `#[sysml::subject(name = "vehicle", ty = Vehicle)]`.
 struct Subject {
     name: String,
@@ -177,13 +213,8 @@ impl Subject {
     }
 
     fn model(&self) -> TokenStream {
-        let (name, type_name) = (&self.name, &self.type_name);
-        quote! {
-            ::std::option::Option::Some(::sysml_dsl::ir::SubjectDecl {
-                name: ::std::string::String::from(#name),
-                type_name: ::std::string::String::from(#type_name),
-            })
-        }
+        let decl = named_type(&self.name, &self.type_name);
+        quote!(::std::option::Option::Some(#decl))
     }
 }
 
@@ -377,8 +408,7 @@ fn requirement_def(
     let short_name = quote_opt_str(&short_name);
     let rationale = attrs.rationale.clone().or_else(|| kv.get_str("rationale"));
     let rationale = quote_opt_str(&rationale);
-    let bases: Vec<RefName> = attrs.specializes.iter().map(RefName::of).collect();
-    let bases = quote_vec_str(&bases);
+    let bases = quote_vec_names(&attrs.specializes);
     let mut attributes = Vec::new();
     let mut nested = Expanded::default();
     for field in &item.fields {
@@ -395,6 +425,7 @@ fn requirement_def(
     let goal = attrs.safety_goal.as_ref();
     let safety_goal = goal.map_or_else(none, SafetyGoal::model);
     let tbd = attrs.tbd(&item.attrs)?;
+    let involved = involved(&item.attrs)?;
     let (nested, checks) = (nested.model, nested.checks);
     Ok(quote! {
         impl ::sysml_dsl::ir::SysmlRequirement for #ident {
@@ -414,6 +445,7 @@ fn requirement_def(
                     refinements: ::std::vec![#(#refinements),*],
                     nested_requirements: ::std::vec![#(#nested),*],
                     tbd: #tbd,
+                    involved: #involved,
                 }
             }
         }
@@ -431,16 +463,16 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
         .unwrap_or_else(|| item.ident.to_string());
 
     let mut verifies = Vec::new();
-    let mut subject: Option<(String, RefName)> = None;
+    let mut subject = quote!(::std::option::Option::None);
+    let mut pass_if: Option<String> = None;
     for attr in &item.attrs {
         if is_sysml_attr(attr, "verify") {
             let v: ReqLinkArgs = attr.parse_args()?;
             verifies.push(v);
         } else if is_sysml_attr(attr, "subject") {
-            let skv: KvArgs = attr.parse_args()?;
-            let sname = skv.get_str("name").unwrap_or_else(|| "subject".to_string());
-            let stype = skv.get_type("ty").unwrap_or_else(|| "".into());
-            subject = Some((sname, stype));
+            subject = Subject::read(attr)?.map_or(subject, |s| s.model());
+        } else if is_sysml_attr(attr, "pass_if") {
+            pass_if = Some(attr.parse_args::<LitStr>()?.value());
         }
     }
 
@@ -451,15 +483,7 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
     crate::tbd::reject_tbd(&item.attrs, "verification")?;
     item.attrs = strip_sysml_attrs(std::mem::take(&mut item.attrs));
     let doc_tok = quote_opt_str(&doc);
-    let subj_tok = match subject {
-        Some((sn, st)) => quote! {
-            ::std::option::Option::Some(::sysml_dsl::ir::SubjectDecl {
-                name: ::std::string::String::from(#sn),
-                type_name: ::std::string::String::from(#st),
-            })
-        },
-        None => quote!(::std::option::Option::None),
-    };
+    let pass_if = crate::util::quote_opt_formula(&pass_if);
 
     Ok(quote! {
         #item
@@ -474,8 +498,9 @@ pub fn expand_verification(args: TokenStream, mut item: ItemStruct) -> syn::Resu
                 ::sysml_dsl::ir::VerificationDef {
                     name: ::std::string::String::from(#sysml_name),
                     doc: #doc_tok,
-                    subject: #subj_tok,
+                    subject: #subject,
                     verifies: ::std::vec![#(#verify),*],
+                    pass_if: #pass_if,
                 }
             }
         }

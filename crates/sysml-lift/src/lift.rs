@@ -746,7 +746,13 @@ fn connection_ends(u: &ast::Usage) -> Vec<(Option<String>, String)> {
 
 /// `a` of `end cause ::> a;`
 fn end_target(u: &ast::Usage) -> Option<String> {
-    let is_end = u.prefix.is_end && u.kind == ast::UsageKind::Default && u.body.is_none();
+    let is_plain = u.kind == ast::UsageKind::Default;
+    reference_of_end(u).filter(|_| is_plain)
+}
+
+/// The same, also for one with a mark: `end #original ::> a;`.
+fn reference_of_end(u: &ast::Usage) -> Option<String> {
+    let is_end = u.prefix.is_end && u.body.is_none();
     match u.declaration.specializations.as_slice() {
         [ast::FeatureSpecialization::References(target)] if is_end => {
             Some(target_ref_to_string(target))
@@ -923,6 +929,45 @@ fn lift_subject(u: &ast::Usage) -> SubjectDecl {
         name,
         type_name: ty.unwrap_or_default(),
     }
+}
+
+fn is_negated(u: &ast::Usage) -> bool {
+    matches!(u.detail, ast::UsageDetail::Satisfy { negated: true, .. })
+}
+
+/// `#derivation connection { end #original ::> a; end #derive ::> b; }`, if it is that and no more.
+fn derivation(u: &ast::Usage) -> Option<Derivation> {
+    let is_marked = |list: &[ast::QualifiedName], words: [&str; 2]| matches!(list, [m] if words.contains(&last(&m.to_display_string())));
+    let is_it = is_marked(&u.prefix.metadata, ["derivation", "DerivationMetadata"]);
+    let mut out = Derivation {
+        name: name_of(&u.declaration.id).filter(|_| is_it),
+        ..Default::default()
+    };
+    for m in u.body.iter().flatten().filter(|_| is_it) {
+        let ast::MemberKind::Usage(end) = &m.kind else {
+            return None;
+        };
+        let (marks, target) = (&end.prefix.metadata, reference_of_end(end)?);
+        if is_marked(marks, ["original", "OriginalRequirementMetadata"]) && out.original.is_empty()
+        {
+            out.original = target;
+        } else if is_marked(marks, ["derive", "DerivedRequirementMetadata"]) {
+            out.derived.push(target);
+        } else {
+            return None;
+        }
+    }
+    (!out.original.is_empty() && !out.derived.is_empty()).then_some(out)
+}
+
+/// `x` of `return verdict = PassIf(x);`
+fn pass_condition(u: &ast::Usage) -> Option<Formula> {
+    let value = value_of(u)?;
+    let (name, rest) = value.split_once('(')?;
+    let of = rest.strip_suffix(')')?;
+    let is_it = matches!(value.tree(), Ok(sysml_ir::expr::Expr::Call(_, args)) if args.len() == 1);
+    let of = of.trim().strip_prefix("isPassing =").unwrap_or(of).trim();
+    (is_it && last(name.trim()) == "PassIf").then(|| of.into())
 }
 
 fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {

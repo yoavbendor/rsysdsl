@@ -488,14 +488,23 @@ fn emit_package_links(pkg: &Package, features: &Features<'_>, out: &mut String) 
     for m in &pkg.members {
         let mut args = Vec::new();
         let kind = match m {
-            PackageMember::Satisfy(s) => {
+            PackageMember::Satisfy(s) | PackageMember::NotSatisfy(s) => {
                 args.extend(s.name.iter().map(|n| format!("name = {}", text(n))));
                 args.push(format!("requirement = {}", text(&s.requirement)));
                 args.extend(s.by.iter().map(|b| format!("by = {}", text(b))));
                 args.extend(s.asserted.then(|| "assert".to_string()));
                 args.extend(s.is_typed.then(|| "typed".to_string()));
                 args.extend(set_values(&s.bindings));
-                "satisfy"
+                match m {
+                    PackageMember::NotSatisfy(_) => "not_satisfy",
+                    _ => "satisfy",
+                }
+            }
+            PackageMember::Derivation(d) => {
+                args.extend(d.name.iter().map(|n| format!("name = {}", text(n))));
+                args.push(format!("original = {}", text(&d.original)));
+                args.extend(d.derived.iter().map(|r| format!("derived = {}", text(r))));
+                "derivation"
             }
             PackageMember::Allocation(a) => {
                 args.extend(a.name.iter().map(|n| format!("name = {}", text(n))));
@@ -780,7 +789,8 @@ fn emit_part(p: &PartDef, mut form: PartForm, cx: &mut Context<'_, '_>, out: &mu
     }
     report_gaps(p, cx.dropped, out);
     report_metadata_gaps(p, cx.dropped, out);
-    report_satisfy_gaps(&p.satisfies, &p.name, true, cx.dropped, out);
+    let said = p.satisfies.iter().chain(&p.not_satisfied);
+    report_satisfy_gaps(said, &p.name, true, cx.dropped, out);
     emit_rust_part_def(p, &inline, &form, cx.features, cx.global_defs, out);
 }
 

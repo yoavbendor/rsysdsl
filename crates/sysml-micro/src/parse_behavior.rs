@@ -30,20 +30,21 @@ pub(crate) fn parse_req_decl(
         None
     };
     let specializes = parse_specializes(c)?;
+    let mut refines = Vec::new();
+    if c.eat_kw("refines") {
+        refines.push(c.expect_ident()?);
+        while c.eat_sym(',') {
+            refines.push(c.expect_ident()?);
+        }
+    }
     let mut decl = ReqDecl {
         name,
         id,
         subject,
-        strength: None,
-        rationale: None,
-        safety_goal: None,
         specializes,
         doc,
-        attrs: Vec::new(),
-        requires: Vec::new(),
-        assumes: Vec::new(),
-        logic_lines: Vec::new(),
-        tbd: None,
+        refines,
+        ..Default::default()
     };
     parse_req_tags(c, &mut decl)?;
     if c.eat_sym('{') {
@@ -147,6 +148,13 @@ fn parse_req_body(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, Stri
         } else if c.eat_kw("assume") {
             decl.assumes.push(parse_calc_let_expr(c, &[';', '}'])?);
             c.eat_semi();
+        } else if c.eat_kw("stakeholder") {
+            decl.stakeholders.push(parse_named_type(c)?);
+        } else if c.eat_kw("actor") {
+            decl.actors.push(parse_named_type(c)?);
+        } else if c.eat_kw("concern") {
+            decl.concerns.push(c.expect_ident()?);
+            c.eat_semi();
         } else if c.eat_kw("logic") {
             decl.logic_lines.push(c.expect_str()?);
             c.eat_semi();
@@ -159,6 +167,15 @@ fn parse_req_body(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, Stri
         }
     }
     Ok(())
+}
+
+/// `pilot : Pilot;`
+fn parse_named_type(c: &mut Cursor) -> Result<(String, String), (usize, String)> {
+    let name = c.expect_ident()?;
+    c.expect_sym(':')?;
+    let ty = c.expect_ident()?;
+    c.eat_semi();
+    Ok((name, ty))
 }
 
 pub(crate) fn parse_calc_decl(

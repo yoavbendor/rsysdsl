@@ -505,3 +505,195 @@ fn the_examples_of_the_page() {
         );
     }
 }
+
+const WHOLE: &str = r#"req Whole "R-1" on Drone { require mass <= 5.0 [kg] }"#;
+
+fn part_of_whole(name: &str, limit: &str) -> String {
+    format!(r#"req {name}Mass "R-{name}" on {name} refines Whole {{ require mass <= {limit} }}"#)
+}
+
+/// A lower one may be stricter: that is no copy, and not covered.
+#[test]
+fn a_lower_requirement_is_as_strict_as_the_higher_one() {
+    let low = |limit: &str| {
+        format!(r#"req Low "R-2" on Drone refines Whole {{ require mass <= {limit} }}"#)
+    };
+    finds(&[WHOLE, &low("4.0 [kg]")], &[]);
+    finds(&[WHOLE, &low("5.0 [kg]")], &[]);
+    let review = finds(
+        &[WHOLE, &low("5001.0 [g]")],
+        &[("req_looser_than_parent", 3)],
+    );
+    assert_eq!(review.findings[0].with[0].label, "R-1");
+    assert_eq!(review.requirements[1].comes_from, ["R-1"]);
+    // Through one between them that says no number.
+    let between = r#"req Between "R-3" on Drone refines Whole { }"#;
+    let low = low("6.0 [kg]").replace("refines Whole", "refines Between");
+    finds(&[WHOLE, between, &low], &[("req_looser_than_parent", 4)]);
+}
+
+#[test]
+fn a_limit_on_the_other_side_is_not_looser() {
+    let least = r#"req Least "R-2" on Drone refines Whole { require mass >= 1.0 [kg] }"#;
+    finds(&[WHOLE, least], &[]);
+    // It is about another time than the one above it.
+    let whole = r#"req Whole "R-1" on Drone { assume isFlying; require mass <= 5.0 [kg] }"#;
+    let on_ground = r#"req Ground "R-2" on Drone refines Whole { assume not isFlying; require mass <= 6.0 [kg] }"#;
+    finds(&[whole, on_ground], &[]);
+}
+
+#[test]
+fn the_parts_fit_into_the_whole() {
+    let all = |battery: &str, frame: &str| {
+        [
+            WHOLE.to_string(),
+            part_of_whole("Battery", battery),
+            part_of_whole("Frame", frame),
+        ]
+    };
+    let lines = all("2.0 [kg]", "3000.0 [g]");
+    finds(&lines.each_ref().map(String::as_str), &[]);
+    let lines = all("2.0 [kg]", "3.5 [kg]");
+    let review = finds(
+        &lines.each_ref().map(String::as_str),
+        &[("req_parts_exceed_whole", 2)],
+    );
+    let finding = &review.findings[0];
+    assert!(finding.diagnostic.problem.contains("10 % above"));
+    assert_eq!(finding.with.len(), 2);
+    // Temperatures of parts do not add up.
+    let hot = all("2.0 [K]", "4.0 [K]").map(|l| l.replace("mass", "temp").replace("[kg]", "[K]"));
+    finds(&hot.each_ref().map(String::as_str), &[]);
+    // Neither do those that are of other requirements.
+    let free = all("2.0 [kg]", "3.5 [kg]").map(|l| l.replace(" refines Whole", ""));
+    finds(&free.each_ref().map(String::as_str), &[]);
+}
+
+/// A sentence of the customer that others say in numbers.
+#[test]
+fn a_requirement_is_testable_by_those_below_it() {
+    let high = r#"req High "R-1" on Drone { }"#;
+    finds(&[high], &[("req_not_testable", 2)]);
+    let low = r#"req Low "R-2" on Drone refines High { require mass <= 5.0 [kg] }"#;
+    finds(&[high, low], &[]);
+    let vague = r#"req Low "R-2" on Drone refines High { }"#;
+    finds(
+        &[high, vague],
+        &[("req_not_testable", 2), ("req_not_testable", 3)],
+    );
+}
+
+#[test]
+fn a_test_passes_only_if_the_requirement_is_met() {
+    let test = |body: &str| format!("verify Weigh on Drone {{ verifies Whole; {body} }}");
+    finds(&[WHOLE, &test("pass if mass <= 5.0 [kg];")], &[]);
+    finds(&[WHOLE, &test("pass if mass <= 4900.0 [g];")], &[]);
+    for easy in ["mass <= 5.5 [kg]", "mass >= 1.0 [kg]"] {
+        let test = test(&format!("pass if {easy};"));
+        finds(&[WHOLE, &test], &[("test_passes_too_easily", 3)]);
+    }
+    finds(&[WHOLE, &test("")], &[("test_without_verdict", 3)]);
+    let other = r#"req Long "R-2" on Drone { require length <= 1.0 [m] }"#;
+    finds(
+        &[WHOLE, other, &test("pass if length <= 1.0 [m];")],
+        &[("req_no_test", 3), ("test_measures_other", 4)],
+    );
+}
+
+#[test]
+fn a_requirement_that_only_some_have_a_test_or_a_stakeholder_for() {
+    let wanted = WHOLE.replace("{ require", "{ stakeholder pilot : Pilot; require");
+    let other = r#"req Long "R-2" on Drone { require length <= 1.0 [m] }"#;
+    let review = finds(&[&wanted, other], &[("req_no_stakeholder", 3)]);
+    assert_eq!(review.requirements[0].stakeholders, ["Pilot"]);
+    // Nobody has designed the pilot yet.
+    assert!(review.model.contains("abstract part Pilot @tbd("));
+    let low = part_of_whole("Battery", "2.0 [kg]");
+    finds(&[&wanted, &low], &[]);
+    let test = "verify Weigh on Battery { verifies BatteryMass; pass if mass <= 2.0 [kg]; }";
+    finds(&[&wanted, &low, test], &[]);
+    finds(
+        &[
+            &wanted,
+            &low,
+            &test.replace("verifies BatteryMass", "verifies Whole"),
+        ],
+        &[("req_no_test", 3), ("test_measures_other", 4)],
+    );
+}
+
+#[test]
+fn whoever_decides_sees_the_priorities() {
+    let of = |name: &str, more: &str, limit: &str| {
+        format!(r#"req {name} "R-{name}" on Drone {{ {more} require mass {limit} [kg] }}"#)
+    };
+    let (a, b) = (
+        of("A", "attr priority = 1;", "<= 5.0"),
+        of("B", "attr priority = 3;", ">= 7.0"),
+    );
+    let review = finds(&[&a, &b], &[("req_contradiction", 3)]);
+    let problem = &review.findings[0].diagnostic.problem;
+    assert!(
+        problem.ends_with("`priority` is 3 here and 1 there"),
+        "{problem}"
+    );
+    let review = finds(&[&a, &of("B", "", ">= 7.0")], &[("req_contradiction", 3)]);
+    assert!(!review.findings[0].diagnostic.problem.contains("priority"));
+}
+
+/// The wind is not a value of the drone.
+#[test]
+fn an_actor_has_values_of_its_own() {
+    let windy = r#"req Windy "R-1" on Drone { actor env : Weather; assume env.windSpeed <= 12.0 [m/s]; require mass <= 5.0 [kg] }"#;
+    let storm = r#"req Storm "R-2" on Drone { actor sky : Weather; assume sky.windSpeed > 12.0 [m/s]; require mass >= 6.0 [kg] }"#;
+    let review = finds(&[windy, storm], &[]);
+    let names: Vec<_> = review.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["Drone", "Weather"]);
+    assert_eq!(review.items[1].values[0].unit, "m/s");
+    let both = storm.replace("> 12.0", ">= 10.0");
+    finds(&[windy, &both], &[("req_contradiction", 3)]);
+}
+
+/// `current <= limit`: whatever the two are, they have one unit, and the other requirements tell it.
+#[test]
+fn values_that_are_compared_have_one_unit() {
+    let lines = [
+        r#"req A "R-1" on Box { require c <= d }"#,
+        r#"req B "R-2" on Box { require d <= e }"#,
+        r#"req C "R-3" on Box { require e <= 9.0 [V] }"#,
+    ];
+    let review = finds(&lines, &[]);
+    let units: Vec<_> = review.items[0].values.iter().map(|v| &v.unit).collect();
+    assert_eq!(units, ["V", "V", "V"]);
+    let other = r#"req D "R-4" on Box { require c >= 1.0 [A] }"#;
+    let review = review_requirements(&format!(
+        "pkg P {{ {} }}",
+        lines
+            .iter()
+            .chain([&other])
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n")
+    ));
+    let clash = |f: &&Finding| f.diagnostic.code == "req_other_quantity";
+    assert_eq!(review.findings.iter().filter(clash).count(), 1);
+}
+
+/// The example of `docs/MSYSML.md` that shows people, levels and tests. It shows no sources, and
+/// the requirement on the battery has no test.
+#[test]
+fn the_example_of_the_guide() {
+    let guide = include_str!("../../../docs/MSYSML.md");
+    let (_, after) = guide.split_once("```msysml\nconcern Safety").unwrap();
+    let (example, _) = after.split_once("```").unwrap();
+    let review = review_requirements(&format!("pkg P {{\nconcern Safety{example}}}"));
+    let found: Vec<_> = review.findings.iter().map(code).collect();
+    assert_eq!(
+        found,
+        ["req_without_source", "req_without_source", "req_no_test"],
+        "{:#?}",
+        review.findings
+    );
+    assert_eq!(review.requirements[1].comes_from, ["SYS-001"]);
+    assert_eq!(review.requirements[0].stakeholders, ["Customer"]);
+}

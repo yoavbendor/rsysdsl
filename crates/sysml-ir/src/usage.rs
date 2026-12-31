@@ -27,6 +27,7 @@ impl PartDef {
             comments: self.comments,
             allocations: self.allocations,
             satisfies: self.satisfies,
+            not_satisfied: self.not_satisfied,
             metadata: self.metadata,
             ..PartUsage::default()
         }
@@ -53,6 +54,7 @@ impl PartDef {
             comments: u.comments,
             allocations: u.allocations,
             satisfies: u.satisfies,
+            not_satisfied: u.not_satisfied,
             metadata: u.metadata,
             ..PartDef::default()
         }
@@ -74,6 +76,7 @@ impl PartUsage {
             && self.comments.is_empty()
             && self.allocations.is_empty()
             && self.satisfies.is_empty()
+            && self.not_satisfied.is_empty()
             && self.metadata.is_empty()
             && self.portions.is_empty())
     }

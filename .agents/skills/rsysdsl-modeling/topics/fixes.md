@@ -9,6 +9,7 @@
 | `must declare one of: unit = ...` | Add `unit = "W"` (or `dimensionless` / `tbd_unit = "..."`). |
 | `dimension mismatch in <=` | Both sides of `<=` / `+` / `-` must have identical SI dimensions. |
 | `orphan-requirement` | Add `#[sysml::satisfy(req = MyReq, id = "REQ-...", bind(...))]` on a realizing `#[sysml::part]`. |
+| `requirement-not-satisfied` | The design says `not satisfy`: change it, or agree on another requirement. |
 | `uncoupled-requirement` / `paper_satisfy` | Bare `satisfy` = blast radius 0 (NOT ready for `preliminary`). Add `bind(req_attr = self.path)` or, for a sum over all parts, `bind(req_attr = budget(power))` (also `mass`, `waste_heat`, `cost`); a formula such as `a + b` is refused or a `#[sysml::verification]` + `#[sysml::verify(req = ...)]`. |
 | `prose-only-requirement` | Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic("...")]`, refine with child requirements, or mark `#[sysml::tbd(reason = "...")]`. |
 | `missing-safe-state` | Add a state matching `@SafetyGoal.safe_state` to the satisfying part/assembly's `#[sysml::state]` enum. When using `#[sysml::safety_goal]`, include `sysml_emit::iso26262_metadata_package()` in `build_model()` and `#[sysml::import("ISO26262Metadata::*")]`. |

@@ -10,9 +10,10 @@ use crate::metadata::{rationale, safety_goal, tbd};
 use crate::text::*;
 use crate::units::with_unit;
 
-pub(crate) fn requirement_def(r: &RequirementDef, t: &mut Text) {
+/// `keyword`: `requirement` or `concern`.
+pub(crate) fn requirement_def(keyword: &str, r: &RequirementDef, t: &mut Text) {
     let head = format!(
-        "{}requirement def{} {}{}",
+        "{}{keyword} def{} {}{}",
         when(r.is_abstract, "abstract "),
         short_name(&r.short_name),
         escape_sysml_name(&r.name),
@@ -24,6 +25,7 @@ pub(crate) fn requirement_def(r: &RequirementDef, t: &mut Text) {
         rationale(&r.rationale, t);
         safety_goal(&r.safety_goal, t);
         t.subject(&r.subject);
+        involved(&r.involved, t);
         r.attributes.iter().for_each(|a| attribute_usage(a, t));
         for c in &r.assume_constraints {
             t.line(format!("assume constraint {{ {c} }}"));
@@ -34,6 +36,29 @@ pub(crate) fn requirement_def(r: &RequirementDef, t: &mut Text) {
         let nested = r.nested_requirements.iter();
         nested.for_each(|r| requirement_usage(r, t));
         t.refinements(&r.refinements);
+    });
+}
+
+fn involved(i: &Involved, t: &mut Text) {
+    for (word, s) in i.all() {
+        let word = if word == "concern" {
+            "frame concern"
+        } else {
+            word
+        };
+        let (name, ty) = (with_name(&s.name), escape_qualified(&s.type_name));
+        t.line(format!("{word}{name} : {ty};"));
+    }
+}
+
+/// `#derivation connection` between requirements.
+pub(crate) fn derivation(d: &Derivation, t: &mut Text) {
+    let name = with_name(d.name.as_deref().unwrap_or_default());
+    t.block(format!("#derivation connection{name}"), |t| {
+        t.line(format!("end #original ::> {};", escape_path(&d.original)));
+        for derived in &d.derived {
+            t.line(format!("end #derive ::> {};", escape_path(derived)));
+        }
     });
 }
 
@@ -66,6 +91,15 @@ fn by(part: &Option<String>) -> String {
 /// `owner` is the part that satisfies, whose features the bindings name. The body has the
 /// requirement's features, so `mass` alone would mean the requirement's.
 pub(crate) fn satisfy(s: &SatisfyStmt, owner: Option<&str>, t: &mut Text) {
+    satisfaction("satisfy", s, owner, t);
+}
+
+/// `not satisfy`: the same but for the word.
+pub(crate) fn not_satisfy(s: &SatisfyStmt, owner: Option<&str>, t: &mut Text) {
+    satisfaction("not satisfy", s, owner, t);
+}
+
+fn satisfaction(word: &str, s: &SatisfyStmt, owner: Option<&str>, t: &mut Text) {
     let requirement = escape_qualified(&s.requirement);
     let requirement = match s.is_typed {
         true => {
@@ -77,7 +111,7 @@ pub(crate) fn satisfy(s: &SatisfyStmt, owner: Option<&str>, t: &mut Text) {
     let (assert, by) = (when(s.asserted, "assert "), by(&s.by));
     // C3 / D6: the satisfy usage redefines the requirement's attributes, binding each to a
     // design feature of the satisfying part (or marking it as a budget rollup total).
-    t.element(format!("{assert}satisfy {requirement}{by}"), |t| {
+    t.element(format!("{assert}{word} {requirement}{by}"), |t| {
         for b in &s.bindings {
             let value = match (&b.value, b.total) {
                 (_, Some(role)) => format!(
@@ -115,19 +149,23 @@ pub(crate) fn verification_def(
     t.block(definition(false, "verification", &v.name, &[]), |t| {
         t.doc(&v.doc);
         t.subject(&v.subject);
-        if v.verifies.is_empty() {
-            return;
+        if !v.verifies.is_empty() {
+            t.block("objective", |t| {
+                for v in &v.verifies {
+                    let is_usage = requirement_usages.contains(last(&v.requirement));
+                    let typed = when(!is_usage, "requirement : ");
+                    let requirement = escape_qualified(&v.requirement);
+                    t.line(format!("verify {typed}{requirement}{};", by(&v.by)));
+                }
+            });
         }
-        t.block("objective", |t| {
-            for v in &v.verifies {
-                let is_usage = requirement_usages.contains(last(&v.requirement));
-                let typed = when(!is_usage, "requirement : ");
-                let requirement = escape_qualified(&v.requirement);
-                t.line(format!("verify {typed}{requirement}{};", by(&v.by)));
-            }
-        });
+        if let Some(passes) = &v.pass_if {
+            t.line(format!("return :>> verdict = {PASS_IF}({passes});"));
+        }
     });
 }
+
+const PASS_IF: &str = "VerificationCases::PassIf";
 
 fn value_sign(is_default: bool) -> &'static str {
     match is_default {
