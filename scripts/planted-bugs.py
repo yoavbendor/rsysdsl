@@ -111,6 +111,7 @@ CORE = {
     "crates/sysml-micro/src/wasm_expr.rs": CALCULATED,
     "crates/sysml-micro/src/wasm_objects.rs": CALCULATED,
     "crates/sysml-micro/src/units_in_calls.rs": ("sysml-micro", ["laws_as_text"]),
+    "crates/sysml-micro/src/law_of_part.rs": ("sysml-micro", ["laws_as_text"]),
     "crates/sysml-micro/src/check_names.rs": CHECKED,
     "crates/sysml-micro/src/check_references.rs": CHECKED,
     "crates/sysml-micro/src/check_unconnected.rs": CHECKED,

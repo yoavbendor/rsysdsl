@@ -107,9 +107,12 @@ fn a_bare_number_is_written_with_its_unit() {
             "((if m > g then m else g) + 5.0) / time",
             ") + 5.0 [g]",
         ),
+        (all, "(-(m * count) + 5.0) / time", ") + 5.0 [g]"),
+        (all, "(abs(m * count) + 5.0) / time", ") + 5.0 [g]"),
         // A ratio has no unit: it is said where the values of the part give another multiple.
         (all, "(count + 5.0) * m / time", "(tank.count + 5.0) *"),
         (all, "(m / g + 5.0) * m / time", "tank.g + 5.0 [1])"),
+        (all, "let r = m / g; (r + 5.0) * m / time", "(r + 5.0 [1])"),
         (all, "sin(angle + 5.0) * m / time", "tank.angle + 5.0 [1])"),
         (
             "m: g, time: s, warm: °C",

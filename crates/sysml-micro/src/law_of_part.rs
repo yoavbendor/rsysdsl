@@ -222,7 +222,7 @@ impl<'i, 'a: 'i> Law<'i, 'a> {
         }
         let label = |e: &'i Expr| self.label(e, said);
         match expr {
-            Expr::WithUnit(e, _) | Expr::Neg(e) => label(e),
+            Expr::Neg(e) => label(e),
             Expr::Bin(_, l, r) | Expr::If(_, l, r) => label(l).or_else(|| label(r)),
             Expr::Call(_, args) => args.iter().find_map(label),
             _ => None,
