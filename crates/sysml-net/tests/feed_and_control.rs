@@ -577,7 +577,8 @@ fn feeder_backpressure_header_rewrite_pool_and_resolutions() {
     feeder.push_bytes(&raw).unwrap();
     assert_eq!(feeder.stats().packets_parsed, 3);
     assert_eq!(feeder.stats().packets_dropped_backpressure, 1);
-    assert_eq!(feeder.sim_horizon_ns(), 4_000_000); // 14-10 = 4 ms
+    // 14 - 10 = 4 ms; a packet that is 1 ms out of order may still come.
+    assert_eq!(feeder.sim_horizon_ns(), 2_999_999);
 
     let mut net = mini_sensor_net(0.01);
     net.port_mut("ecu1", "eth").unwrap().vlans = vec![1, 77];
@@ -700,7 +701,7 @@ fn capture_watermark_is_relative_to_the_first_packet() {
     head.extend(idb(true, 1, 0, Some("x"), Some(9), None));
     head.extend(mark(t0));
     feeder.push_bytes(&head).unwrap();
-    assert_eq!(feeder.sim_horizon_ns(), 5_000, "only up to the anchor");
+    assert_eq!(feeder.sim_horizon_ns(), 4_999, "only up to the anchor");
     feeder
         .push_bytes(&epb(
             true,
@@ -2245,4 +2246,131 @@ fn set_spec_reads_a_network_from_json_text() {
     assert_eq!(answer["error"]["code"], "invalid_request", "{answer}");
     let message = answer["error"]["message"].as_str().unwrap();
     assert!(message.contains("\"long\""), "{message}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The same run, however fast the feed is read
+// ---------------------------------------------------------------------------------------------
+
+/// What came out of a run with the packets `(interface, capture time)`, read `at_once` at a time,
+/// and how many of them were late.
+fn run_with_feed(stamps: &[(u32, u64)], at_once: usize, config: FeedConfig) -> (String, u64) {
+    let mut live = LiveSim::new(mini_sensor_net(0.1)).unwrap();
+    let to = wire::port_mac(live.sim().spec.node_index("ecu1").unwrap(), 0);
+    let port = |name: &str, node: &str| PortFeedConfig {
+        if_name: name.into(),
+        node: node.into(),
+        port: "eth".into(),
+        mode: FeedMode::Overlay,
+        ptp: ExternalPtpMode::Ignore,
+        rewrite: None,
+        default_pcp: 0,
+    };
+    let ports = vec![port("a", "cam1"), port("b", "mcu1")];
+    let mut feeder = PcapNgFeeder::new(FeedConfig { ports, ..config }).unwrap();
+    let mut head = shb(true, u64::MAX);
+    head.extend(idb(true, 1, 0, Some("a"), Some(9), None));
+    head.extend(idb(true, 1, 0, Some("b"), Some(9), None));
+    feeder.push_bytes(&head).unwrap();
+
+    let arrived = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&arrived);
+    live.set_external_rx_handler(Box::new(move |d| {
+        let (at, len) = (d.time_ns, d.packet.bytes().len());
+        *sink.lock().unwrap() += &format!("{at} {} {len}\n", d.packet.bytes()[11]);
+    }));
+    let end_ns = 100_000_000;
+    let mut blocks = stamps.iter().map(|&(from, at)| {
+        let sender = [2, 0, 0, 0, 0, from as u8 + 1];
+        epb(
+            true,
+            from,
+            at,
+            &eth_data(to, sender, None, 100 + at as usize / 1000 % 7 * 150),
+        )
+    });
+    let mut left = stamps.len();
+    while left > 0 {
+        let mut read = 0;
+        while read < at_once.min(left) && feeder.can_accept(2_000, 1) {
+            feeder.push_bytes(&blocks.next().unwrap()).unwrap();
+            read += 1;
+        }
+        assert!(read > 0, "the feed stopped for good, {left} packets left");
+        left -= read;
+        let until_ns = feeder.sim_horizon_ns().min(end_ns);
+        feeder.drain_into(&mut live, until_ns).unwrap();
+        live.run_until(until_ns as f64 * 1e-9).unwrap();
+    }
+    feeder.mark_eof();
+    feeder.drain_into(&mut live, u64::MAX).unwrap();
+    let summary = serde_json::to_string(&live.finish().unwrap()).unwrap();
+    let stats = feeder.stats();
+    assert_eq!(stats.packets_dropped_backpressure, 0);
+    assert_eq!(stats.packets_injected, stamps.len() as u64);
+    let arrived = arrived.lock().unwrap().clone();
+    (arrived + &summary, stats.out_of_order_clamped)
+}
+
+#[test]
+fn a_feed_gives_the_same_run_however_fast_it_is_read() {
+    let in_order: Vec<(u32, u64)> = (0..200)
+        .map(|i| (i % 2, 1_000 + u64::from(i) * 401_003))
+        .collect();
+    // Both ports at once, and at the times at which the model's own sensors send.
+    let at_once: Vec<(u32, u64)> = (0..200)
+        .map(|i| (i % 2, u64::from(i / 2) * 1_000_000))
+        .collect();
+    // The packets of one port are later in the capture than they should be.
+    let late_by = |ns: u64| -> Vec<(u32, u64)> {
+        let late = |(i, &(from, at)): (usize, &(u32, u64))| match i > 1 && from == 1 {
+            true => (from, at - ns),
+            false => (from, at),
+        };
+        in_order.iter().enumerate().map(late).collect()
+    };
+    let window = |ns| FeedConfig {
+        reorder_window_ns: ns,
+        ..FeedConfig::default()
+    };
+    // Room for few packets, and a window that would hold them all back.
+    let small = FeedConfig {
+        max_queued_frames: 16,
+        ..window(1_000_000_000)
+    };
+    let cases = [
+        ("in order", &in_order, FeedConfig::default(), 0),
+        ("in order, no window", &in_order, window(0), 0),
+        ("at the same time", &at_once, FeedConfig::default(), 0),
+        ("at the same time, no window", &at_once, window(0), 0),
+        (
+            "late, in the window",
+            &late_by(420_000),
+            FeedConfig::default(),
+            0,
+        ),
+        (
+            "later than the window",
+            &late_by(420_000),
+            window(10_000),
+            99,
+        ),
+        ("small queue", &in_order, small, 0),
+    ];
+    for (name, stamps, config, late) in cases {
+        let whole = run_with_feed(stamps, usize::MAX, config.clone());
+        assert_eq!(whole.1, late, "{name}");
+        for at_once in [1, 2, 3, 7, 50] {
+            let pieces = run_with_feed(stamps, at_once, config.clone());
+            assert!(
+                whole == pieces,
+                "{name}, {at_once} packets at a time: another run"
+            );
+        }
+    }
+    // A packet in the window keeps its own time: the order in the capture does not matter.
+    let mut sorted = late_by(420_000);
+    sorted.sort_by_key(|&(_, at)| at);
+    let shuffled = run_with_feed(&late_by(420_000), 3, FeedConfig::default());
+    assert!(shuffled == run_with_feed(&sorted, 3, FeedConfig::default()));
 }

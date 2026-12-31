@@ -812,7 +812,8 @@ fn wall_clock_captures_do_not_unlock_the_horizon() {
     let mut sensor = server.open_ingest("cam0");
     send_chunk(&mut sensor, &build_pcapng("cam0", &[t0, t0 + 2_000_000], 0));
     page.run_until_frames(2);
-    assert_eq!(page.feeder.sim_horizon_ns(), 2_000_000);
+    // The next packet may have the time of the last one.
+    assert_eq!(page.feeder.sim_horizon_ns(), 1_999_999);
     end_ingest(sensor);
 }
 

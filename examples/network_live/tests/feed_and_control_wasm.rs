@@ -214,7 +214,10 @@ fn bucket_denser_than_the_queue_does_not_stall() {
             .unwrap()
             .len();
     }
-    assert_eq!(rows, 1);
+    // An earlier packet could still come, so the bucket ends with the feed.
+    assert_eq!(rows, 0);
+    network_live::feed_mark_eof().unwrap();
+    assert_eq!(self::rows(&network_live::step(1).unwrap().0).len(), 1);
     let stats = control(json!({"v":1,"id":"f","op":"feed.status"}));
     let stats = &stats["result"]["stats"];
     assert_eq!(stats["packets_dropped_backpressure"], 0);

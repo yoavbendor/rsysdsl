@@ -85,10 +85,15 @@ impl<E> Ord for Scheduled<E> {
     }
 }
 
+/// The number of the first event of [`EventQueue::schedule`]: those of
+/// [`EventQueue::schedule_from_outside`] are below it.
+const FIRST_OWN_SEQ: u64 = 1 << 63;
+
 /// Deterministic min-heap event queue ordered by `(SimTimeNs, fifo_seq)`.
 pub struct EventQueue<E> {
     heap: BinaryHeap<Reverse<Scheduled<E>>>,
     next_seq: u64,
+    next_outside_seq: u64,
 }
 
 impl<E> Default for EventQueue<E> {
@@ -101,19 +106,29 @@ impl<E> EventQueue<E> {
     pub fn new() -> Self {
         Self {
             heap: BinaryHeap::new(),
-            next_seq: 0,
+            next_seq: FIRST_OWN_SEQ,
+            next_outside_seq: 0,
         }
     }
 
     /// Schedule `event` at absolute time `at`.
     pub fn schedule(&mut self, at: SimTimeNs, event: E) {
         let seq = self.next_seq;
-        self.next_seq = self.next_seq.wrapping_add(1);
-        self.heap.push(Reverse(Scheduled {
-            time: at,
-            seq,
-            event,
-        }));
+        self.next_seq += 1;
+        self.push(at, seq, event);
+    }
+
+    /// Schedule an event that comes from outside the simulation, as a packet of a live feed. It
+    /// is before the simulation's own events of the same time, however early or late it was
+    /// scheduled: that depends on how fast this computer reads the feed.
+    pub fn schedule_from_outside(&mut self, at: SimTimeNs, event: E) {
+        let seq = self.next_outside_seq;
+        self.next_outside_seq += 1;
+        self.push(at, seq, event);
+    }
+
+    fn push(&mut self, time: SimTimeNs, seq: u64, event: E) {
+        self.heap.push(Reverse(Scheduled { time, seq, event }));
     }
 
     /// Schedule `event` at `now + delay_ns`.
@@ -529,6 +544,28 @@ mod tests {
                 },
             )]
         }
+    }
+
+    #[test]
+    fn what_comes_from_outside_is_first_whenever_it_was_scheduled() {
+        let order = |outside_last: bool| {
+            let mut q = EventQueue::new();
+            let at = SimTimeNs(5);
+            if !outside_last {
+                q.schedule_from_outside(at, "packet 1");
+            }
+            q.schedule(at, "timer");
+            q.schedule(SimTimeNs(4), "before");
+            if outside_last {
+                q.schedule_from_outside(at, "packet 1");
+            }
+            q.schedule_from_outside(at, "packet 2");
+            std::iter::from_fn(move || q.pop())
+                .map(|(_, e)| e)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(true), ["before", "packet 1", "packet 2", "timer"]);
+        assert_eq!(order(true), order(false));
     }
 
     #[test]

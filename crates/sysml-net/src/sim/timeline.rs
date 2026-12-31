@@ -7,6 +7,8 @@ pub(super) struct Timeline {
     queue: Option<EventQueue<Ev>>,
     /// What was added before the run started.
     early: Vec<(u64, Ev)>,
+    /// The same, for what comes from outside the simulation.
+    early_from_outside: Vec<(u64, Ev)>,
     /// True time the run has reached.
     pub(super) now_ns: u64,
     pub(super) end_ns: u64,
@@ -20,6 +22,7 @@ impl Timeline {
         Self {
             queue: None,
             early: Vec::new(),
+            early_from_outside: Vec::new(),
             now_ns: 0,
             end_ns: s_to_ns(sim.duration_s),
             sample_ns: s_to_ns(sim.trace_sample_interval_s).max(1_000),
@@ -49,10 +52,22 @@ impl Timeline {
         }
     }
 
+    /// Let `ev`, which comes from outside, happen at `at_ns`: before what the simulation itself
+    /// does at that time.
+    pub(super) fn add_outside(&mut self, at_ns: u64, ev: Ev) {
+        match &mut self.queue {
+            Some(q) => q.schedule_from_outside(SimTimeNs(at_ns.max(self.now_ns)), ev),
+            None => self.early_from_outside.push((at_ns, ev)),
+        }
+    }
+
     /// Schedule what was added before the run started.
     pub(super) fn schedule_early(&mut self, q: &mut EventQueue<Ev>) {
         for (at_ns, ev) in self.early.drain(..) {
             q.schedule(SimTimeNs(at_ns), ev);
+        }
+        for (at_ns, ev) in self.early_from_outside.drain(..) {
+            q.schedule_from_outside(SimTimeNs(at_ns), ev);
         }
     }
 }

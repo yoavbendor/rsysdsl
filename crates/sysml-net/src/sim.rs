@@ -31,6 +31,7 @@ use crate::net::packet::{EthAddr, Packet};
 
 use serde::Serialize;
 use sysml_sim::des::{EventQueue, SimTimeNs};
+use sysml_sim::math;
 
 use crate::capture::{CaptureRecord, CaptureSink, Direction};
 use crate::check;

@@ -216,6 +216,10 @@ fn default_max_buffer_bytes() -> usize {
 fn default_max_queued_frames() -> usize {
     DEFAULT_MAX_QUEUED_FRAMES
 }
+/// Packets of several network cards in one capture are seldom more than this out of order.
+fn default_reorder_window_ns() -> u64 {
+    1_000_000
+}
 fn default_window_depth() -> usize {
     DEFAULT_WINDOW
 }
@@ -235,6 +239,11 @@ pub struct FeedConfig {
     pub ts0_ns: Option<i128>,
     #[serde(default = "default_feed_scale")]
     pub feed_scale: f64,
+    /// How far out of order packets may be, in capture time. The simulation stays this far behind
+    /// the newest packet. One that is later still is moved to the first time that is left, which
+    /// depends on the capture and not on how fast it is read.
+    #[serde(default = "default_reorder_window_ns")]
+    pub reorder_window_ns: u64,
     #[serde(default = "default_max_buffer_bytes")]
     pub max_buffer_bytes: usize,
     #[serde(default = "default_max_queued_frames")]
@@ -258,6 +267,7 @@ impl Default for FeedConfig {
             t_anchor_ns: 0,
             ts0_ns: None,
             feed_scale: default_feed_scale(),
+            reorder_window_ns: default_reorder_window_ns(),
             max_buffer_bytes: default_max_buffer_bytes(),
             max_queued_frames: default_max_queued_frames(),
             window_depth: default_window_depth(),
@@ -277,7 +287,9 @@ pub struct FeedStats {
     pub ptp_emitted: u64,
     pub packets_dropped_unmapped: u64,
     pub packets_dropped_backpressure: u64,
+    /// Packets that came too late for their own time, and were moved to a later one.
     pub out_of_order_clamped: u64,
+    /// Simulation time up to which all packets are here.
     pub watermark_ns: u64,
     pub eof: bool,
     pub queued_frames: usize,
@@ -345,10 +357,18 @@ pub struct PcapNgFeeder {
     interfaces: Vec<Interface>,
     if_map: HashMap<u32, Option<usize>>,
     ts0_ns: Option<i128>,
-    watermark_ns: u64,
+    /// Simulation time of the newest packet.
+    newest_ns: u64,
+    /// Earliest simulation time that a packet still to come can have: what is before it is
+    /// complete. It follows from the bytes of the feed alone, not from when they were read.
+    open_from_ns: u64,
     eof: bool,
     next_seq: u64,
+    /// The packets before `open_from_ns`, which the simulation may have.
     queue: BinaryHeap<Reverse<QueuedFrame>>,
+    /// The others: an earlier one may still come.
+    waiting: BinaryHeap<Reverse<QueuedFrame>>,
+    waiting_bytes: usize,
     queued_bytes: usize,
     bytes_pushed: u64,
     bytes_consumed: u64,
@@ -461,7 +481,7 @@ impl PcapNgFeeder {
         }
         let pool = BufferPool::new(config.pool_retained);
         let ts0_ns = config.ts0_ns;
-        let watermark_ns = config.t_anchor_ns;
+        let anchor_ns = config.t_anchor_ns;
         Ok(Self {
             config,
             pool,
@@ -471,10 +491,13 @@ impl PcapNgFeeder {
             interfaces: Vec::new(),
             if_map: HashMap::new(),
             ts0_ns,
-            watermark_ns,
+            newest_ns: anchor_ns,
+            open_from_ns: anchor_ns,
             eof: false,
             next_seq: 0,
             queue: BinaryHeap::new(),
+            waiting: BinaryHeap::new(),
+            waiting_bytes: 0,
             queued_bytes: 0,
             bytes_pushed: 0,
             bytes_consumed: 0,
@@ -508,7 +531,11 @@ impl PcapNgFeeder {
     pub fn free_frames(&self) -> usize {
         self.config
             .max_queued_frames
-            .saturating_sub(self.queue.len())
+            .saturating_sub(self.queued_frames())
+    }
+
+    fn queued_frames(&self) -> usize {
+        self.queue.len() + self.waiting.len()
     }
 
     /// The headroom a [`SyncCredit`] advertises: bytes a producer may send without overrunning
@@ -528,11 +555,11 @@ impl PcapNgFeeder {
             .max_buffer_bytes
             .min(self.config.max_queued_frames.saturating_mul(MIN_EPB_BYTES));
         free > self.last_credit_free
-            && (self.queue.is_empty() || free - self.last_credit_free >= full / 8)
+            && (self.queued_frames() == 0 || free - self.last_credit_free >= full / 8)
     }
 
     /// Returns `true` when the feeder has enough headroom to ingest another `chunk_bytes` chunk
-    /// without dropping packets (or when the queue is completely empty to prevent deadlock).
+    /// without dropping packets (or when the simulation has nothing to take, to prevent deadlock).
     pub fn can_accept(&self, chunk_bytes: usize, min_frames: usize) -> bool {
         self.queue.is_empty()
             || (self.free_bytes() >= chunk_bytes && self.free_frames() >= min_frames)
@@ -564,7 +591,7 @@ impl PcapNgFeeder {
         if self.eof {
             u64::MAX
         } else {
-            self.watermark_ns
+            self.open_from_ns.saturating_sub(1)
         }
     }
 
@@ -589,11 +616,7 @@ impl PcapNgFeeder {
     /// Inject all queued frames with `sim_t_ns <= up_to_ns` into `live`.
     pub fn drain_into(&mut self, live: &mut LiveSim, up_to_ns: u64) -> Result<usize, String> {
         let mut injected = 0usize;
-        while let Some(Reverse(top)) = self.queue.peek() {
-            if top.sim_t_ns > up_to_ns {
-                break;
-            }
-            let Reverse(item) = self.queue.pop().unwrap();
+        while let Some(item) = self.pop_until(up_to_ns) {
             self.queued_bytes = self.queued_bytes.saturating_sub(item.wire_bytes);
             match item.payload {
                 QueuedPayload::Data { pkt, pcp } => {
@@ -608,6 +631,24 @@ impl PcapNgFeeder {
             injected += 1;
         }
         Ok(injected)
+    }
+
+    /// The next packet, if it is due by `up_to_ns`.
+    fn pop_until(&mut self, up_to_ns: u64) -> Option<QueuedFrame> {
+        let is_due = |q: &BinaryHeap<Reverse<QueuedFrame>>| {
+            q.peek()
+                .is_some_and(|Reverse(top)| top.sim_t_ns <= up_to_ns)
+        };
+        if is_due(&self.queue) {
+            return self.queue.pop().map(|Reverse(item)| item);
+        }
+        // Those that wait are all later than those in the queue.
+        if !self.queue.is_empty() || !is_due(&self.waiting) {
+            return None;
+        }
+        let Reverse(item) = self.waiting.pop()?;
+        self.waiting_bytes -= item.wire_bytes;
+        Some(item)
     }
 
     /// Serialize any queued outbound gPTP frames and (when due or forced) a [`SyncCredit`] block.
@@ -666,7 +707,7 @@ impl PcapNgFeeder {
             let credit = SyncCredit {
                 consumed_bytes: self.bytes_consumed,
                 free_bytes,
-                queued_frames: self.queue.len().min(u32::MAX as usize) as u32,
+                queued_frames: self.queued_frames().min(u32::MAX as usize) as u32,
                 sim_now_ns: live.sim().now_ns(),
                 gm_tai_ns,
                 gm_rate_ratio,
@@ -698,9 +739,9 @@ impl PcapNgFeeder {
             packets_dropped_unmapped: self.packets_dropped_unmapped,
             packets_dropped_backpressure: self.packets_dropped_backpressure,
             out_of_order_clamped: self.out_of_order_clamped,
-            watermark_ns: self.watermark_ns,
+            watermark_ns: self.open_from_ns.saturating_sub(1),
             eof: self.eof,
-            queued_frames: self.queue.len(),
+            queued_frames: self.queued_frames(),
             free_bytes,
             pool_allocated: p.allocated,
             pool_recycled: p.recycled,
@@ -758,7 +799,8 @@ impl PcapNgFeeder {
                     _ => None,
                 };
                 if let Some(ns) = sim_ns {
-                    self.watermark_ns = self.watermark_ns.max(ns);
+                    self.newest_ns = self.newest_ns.max(ns);
+                    self.open_from(ns.saturating_add(1));
                 }
             }
             _ => {}
@@ -812,23 +854,13 @@ impl PcapNgFeeder {
             }
             return Ok(());
         };
-        let sim_t_ns = match pkt_ts_ns {
-            Some(ts_ns) => {
-                let ts0 = *self.ts0_ns.get_or_insert(ts_ns);
-                match self.capture_to_sim_ns(ts_ns, ts0) {
-                    Some(ns) => ns,
-                    None => {
-                        self.out_of_order_clamped += 1;
-                        self.config.t_anchor_ns
-                    }
-                }
-            }
-            None => self.watermark_ns,
-        };
+        let sim_t_ns = self.sim_time_of(pkt_ts_ns);
         self.packets_parsed += 1;
-        self.watermark_ns = self.watermark_ns.max(sim_t_ns);
+        self.newest_ns = self.newest_ns.max(sim_t_ns);
+        let window_ns = self.config.reorder_window_ns as f64 / self.config.feed_scale;
+        self.open_from(self.newest_ns.saturating_sub(window_ns.round() as u64));
 
-        if self.queue.len() >= self.config.max_queued_frames
+        if self.queued_frames() >= self.config.max_queued_frames
             || self.queued_bytes.saturating_add(raw_bytes.len()) > self.config.max_buffer_bytes
         {
             self.packets_dropped_backpressure += 1;
@@ -863,15 +895,65 @@ impl PcapNgFeeder {
         let seq = self.next_seq;
         self.next_seq += 1;
         self.queued_bytes += wire_bytes;
-        self.queue.push(Reverse(QueuedFrame {
+        self.keep(QueuedFrame {
             sim_t_ns,
             seq,
             wire_bytes,
             node: pcfg.node.clone(),
             port: pcfg.port.clone(),
             payload,
-        }));
+        });
         Ok(())
+    }
+
+    /// The simulation time of a packet: its own, or the first one that is left if it is late.
+    fn sim_time_of(&mut self, capture_ns: Option<i128>) -> u64 {
+        let Some(capture_ns) = capture_ns else {
+            return self.newest_ns.max(self.open_from_ns);
+        };
+        let ts0 = *self.ts0_ns.get_or_insert(capture_ns);
+        match self.capture_to_sim_ns(capture_ns, ts0) {
+            Some(ns) if ns >= self.open_from_ns => ns,
+            _ => {
+                self.out_of_order_clamped += 1;
+                self.open_from_ns
+            }
+        }
+    }
+
+    /// No packet before `ns` comes any more.
+    fn open_from(&mut self, ns: u64) {
+        if ns <= self.open_from_ns {
+            return;
+        }
+        self.open_from_ns = ns;
+        while let Some(Reverse(top)) = self.waiting.peek() {
+            if top.sim_t_ns >= ns {
+                return;
+            }
+            let moved = self.waiting.pop();
+            self.waiting_bytes -= moved.as_ref().map_or(0, |Reverse(m)| m.wire_bytes);
+            self.queue.extend(moved);
+        }
+    }
+
+    /// Keeps a packet until the simulation takes it. The ones that wait for an earlier one may
+    /// fill a quarter of the room; then the oldest go on, or the feed would stop for good.
+    fn keep(&mut self, item: QueuedFrame) {
+        if item.sim_t_ns < self.open_from_ns {
+            self.queue.push(Reverse(item));
+            return;
+        }
+        self.waiting_bytes += item.wire_bytes;
+        self.waiting.push(Reverse(item));
+        while self.waiting.len() > (self.config.max_queued_frames / 4).max(1)
+            || self.waiting_bytes > self.config.max_buffer_bytes / 4
+        {
+            let Some(Reverse(oldest)) = self.waiting.peek() else {
+                return;
+            };
+            self.open_from(oldest.sim_t_ns + 1);
+        }
     }
 }
 
