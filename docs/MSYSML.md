@@ -169,6 +169,8 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | `duration`, `warmup` | how long it runs (1 s if not given), and how long nothing is counted |
 | `seed 42`, `trace off\|summary\|events\|full` | the same seed gives the same run; how much `--out` records |
 | `gptp grandmaster N sync_interval 125 ms kp 0.7 ki 0.3` | the clock that all follow; the interval is 1 s, 500 ms, 250 ms, 125 ms, ...; `kp` and `ki` are for the control loop of every clock |
+| `gptp domain 3` | the number of that time in its messages, from 0 to 127; 0 if not given |
+| `sync_link cable1 master N` | `N` gives the time to the other end of `cable1`. With one of them, all that follow the clock need theirs; without any, the way of the time is found |
 | `sync_domain backup domain 1 gm N log_sync -3` | one more time, with its own grandmaster; the interval is 2 to the power of `log_sync` seconds |
 | `sensor ecu mcu actuator station switch` | a node with its ports: `[p1 p2: 1 Gbps vlan 100 vlan 200]`. The first `vlan` is that of frames without a tag |
 | `link name a.p <-> b.q delay 20 ns` | a cable |
@@ -182,7 +184,8 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | In the `{ }` of a node | Meaning |
 | --- | --- |
 | `drift_ppm 8`, `start_offset 4 us` | what its clock really does; if not given, the seed decides |
-| `port eth vlan 100 mac "02:00:00:00:00:01" ip "10.0.0.1"` | more about one port |
+| `port eth vlan 100 rate 100 Mbps mac "02:00:00:00:00:01" ip "10.0.0.1"` | more about one port |
+| `port a frame_limits '{"rx_untagged": 1518, "rx_tagged": 1522, "tx": 1522}'` | the longest frames that it takes and sends, in bytes |
 | `queue_capacity 65536` | bytes that each queue holds |
 | `shaper 400 Mbps` | not a switch: the most that it sends |
 | `allow "ip_clash: why"` | a finding of the network check that is meant so |
@@ -190,6 +193,8 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | `forwarding store_and_forward\|cut_through`, `loop_protection none\|stp\|rstp\|mstp\|erps`, `shared_buffer 262144` | switch |
 | `management 2000` | switch: its small processor, which handles the clock messages, takes 2000 of them per second, and is slower to sync when it has more to do. Without a number: the times of the library |
 | `rule name [a] vlan 100 pcp 5 -> drop` | switch: what happens to such frames from port `a`: `drop`, `redirect b` or `requeue 3`. What is left out matches all; the first rule that matches decides |
+| `management_port cpu0` | switch: the name of the port of its small processor |
+| `l2_tables '{ ... }'`, `tcam_entry '{ ... }'` | switch: its VLANs and addresses, and one more `rule`, in full. JSON on one line in single quotes, with the fields of `L2Forwarding` and `TcamRule` in `sysml-net`; a field that they do not have is an error |
 
 | In the `{ }` of a stream | Meaning |
 | --- | --- |
@@ -198,6 +203,7 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | `pattern paced\|single_burst\|per_line_burst`, `active_fraction 0.8`, `lines 32` | how a frame is spread over its period; `paced`, evenly, if not given |
 | `udp_payload 1400`, `ip v4\|v6` | how it is cut into packets; these are IPv4 with 1400 bytes each if not given |
 | `group "video"`, `broadcast` | sent once to all with the same group, or to all |
+| `group_mac "01:00:5e:00:00:07"`, `udp_multicast "239.0.0.7" 5000` | the address of a `group`; if not given, it is chosen |
 
 ## Try it
 

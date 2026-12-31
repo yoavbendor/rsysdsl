@@ -91,6 +91,7 @@ impl std::str::FromStr for Allow {
 
 /// VLAN-aware unicast forwarding for a bridge.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct L2Forwarding {
     /// VID 0 denotes an internal untagged domain, admitted only through a PVID.
     pub vlans: std::collections::BTreeMap<u16, VlanDomain>,
@@ -125,12 +126,14 @@ pub struct L2Forwarding {
 /// The prefix includes the outer EtherType, two marker bytes and two control
 /// bytes. The last two bytes of the envelope carry the original VLAN TCI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MirrorEnvelope {
     pub prefix: [u8; 6],
 }
 
 /// A VLAN's physical membership and shared forwarding database ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VlanDomain {
     pub fid: u16,
     pub ports: Vec<String>,
@@ -138,6 +141,7 @@ pub struct VlanDomain {
 
 /// An ingress token bucket with an exact rational bit rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IngressMeter {
     pub traffic: MeterTraffic,
     pub rate_numerator_bps: u64,
@@ -147,6 +151,7 @@ pub struct IngressMeter {
 
 /// Optional queue override for each PCP, with an explicit DEI policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IngressPriority {
     pub queues: [Option<u8>; 8],
     pub include_dei: bool,

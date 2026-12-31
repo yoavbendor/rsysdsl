@@ -125,6 +125,12 @@ pub(super) struct Line<'a> {
 }
 
 impl Line<'_> {
+    /// A value as JSON in single quotes, with the fields that it has in Rust.
+    pub(super) fn json<T: serde::de::DeserializeOwned>(&mut self, what: &str) -> Result<T, String> {
+        let json = self.text(what)?;
+        serde_json::from_str(&json).map_err(|e| self.error(format!("{what}: {e}")))
+    }
+
     pub(super) fn error(&self, what: impl std::fmt::Display) -> String {
         format!("line {}: {what}", self.line)
     }

@@ -80,12 +80,17 @@ pub fn net_finding(check: &str, severity: Severity, problem: &str, net: &str) ->
 
 /// How many more `{` than `}` the line has, outside of quotes and its comment.
 fn braces(line: &str) -> i32 {
-    let mut quoted = false;
+    let mut quote = None;
     let mut depth = 0;
     for (i, c) in line.char_indices() {
+        // As in a network text, `'` begins a quote at the start of a word, not in `it's`.
+        let after_word =
+            line[..i].ends_with(|c: char| !(c.is_whitespace() || "{}[]:;,".contains(c)));
+        let starts = c == '"' || c == '\'' && !after_word && line[i + 1..].contains(c);
         match c {
-            '"' => quoted = !quoted,
-            _ if quoted => {}
+            _ if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            _ if starts => quote = Some(c),
             '/' if line[i..].starts_with("//") => break,
             '{' => depth += 1,
             '}' => depth -= 1,
@@ -110,6 +115,15 @@ mod tests {
         };
         assert_eq!(of(&packages), [1, 2, 3, 9]);
         assert_eq!(of(&net.unwrap()), [4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_brace_in_single_quotes_is_text_and_an_apostrophe_is_not_a_quote() {
+        let text =
+            "pkg it's {\n}\nnet N {\n  switch s { x '{\"a\": \"}' y:'}' // 'z\n  }\n}\npkg B {}";
+        let (packages, net) = split_net(text);
+        assert_eq!(packages, "pkg it's {\n}\n\n\n\n\npkg B {}");
+        assert_eq!(net.unwrap().lines().last(), Some("}"));
     }
 
     #[test]
