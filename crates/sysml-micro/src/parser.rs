@@ -176,13 +176,10 @@ fn parse_pkg_item(c: &mut Cursor, doc: Option<String>) -> Result<PkgItem, (usize
         )?));
     }
     if c.eat_kw("import") {
-        let mut target = c.expect_ident()?;
+        let target = c.expect_ident()?;
         if c.eat_sym(':') {
             c.expect_sym(':')?;
             let _ = c.eat_sym('*');
-        }
-        if !target.ends_with("::*") {
-            target = target.trim_end_matches("::").to_string();
         }
         c.eat_semi();
         return Ok(PkgItem::Import(target));
