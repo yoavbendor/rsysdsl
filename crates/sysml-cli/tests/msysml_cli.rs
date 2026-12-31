@@ -1,8 +1,9 @@
 //! End-to-end tests for unified `.msysml` support in `rsysdsl` (`check`, `run`, `paint`, `view`,
 //! `audit`, `tbd`, and frozen-package patch rejection).
 
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_rsysdsl"))
@@ -856,4 +857,70 @@ fn a_review_of_requirements_can_leave_out_a_warning_but_no_error() {
     assert_eq!(code, Some(1), "{text}");
     let (code, _, error) = review_requirements(&dir.path().join("reqs.sysml"), &[]);
     assert_eq!(code, Some(2), "{error}");
+}
+
+/// `rsysdsl check <args>` with `input` on standard input: the exit code and the report.
+fn check_stdin(dir: &std::path::Path, args: &[&str], input: &str) -> (i32, String) {
+    let mut child = Command::new(bin_path())
+        .arg("check")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run rsysdsl check");
+    // A refused command ends without reading, and the pipe is then closed.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let out = child.wait_with_output().unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.code().unwrap(), String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn cli_check_reads_a_model_from_standard_input_and_writes_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, out) = check_stdin(dir.path(), &["-"], cooler_msysml());
+    assert_eq!(code, 0, "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["crate_dir"], "<stdin>");
+    assert!(report["readiness"].is_object(), "{out}");
+
+    let broken = cooler_msysml().replace("part fan : Fan", "part fan : Fann");
+    let (code, out) = check_stdin(dir.path(), &["-"], &broken);
+    assert_eq!(code, 1, "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let first = &report["diagnostics"][0];
+    assert_eq!(first["file"], "<stdin>", "{out}");
+    assert!(first["fix"].as_str().unwrap().starts_with("fix: "), "{out}");
+
+    let (code, out) = check_stdin(dir.path(), &["-"], "");
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("[empty_model]"), "{out}");
+
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn cli_check_tries_a_patch_from_standard_input_on_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("cooler.msysml");
+    std::fs::write(&base, cooler_msysml()).unwrap();
+    let args = ["cooler.msysml", "--patch", "-"];
+
+    let broken = cooler_msysml().replace("part fan : Fan", "part fan : Fann");
+    let (code, out) = check_stdin(dir.path(), &args, &broken);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("\"file\": \"<stdin>\"") || out.contains("\"file\":\"<stdin>\""));
+    assert_eq!(std::fs::read_to_string(&base).unwrap(), cooler_msysml());
+
+    let frozen = ["cooler.msysml", "--patch", "-", "--freeze", "Cooler"];
+    let (code, out) = check_stdin(dir.path(), &frozen, cooler_msysml());
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("frozen_package"), "{out}");
+
+    let (code, out) = check_stdin(dir.path(), &["-", "--patch", "-"], "");
+    assert_ne!(code, 0);
+    assert!(out.contains("`-` can be given once"), "{out}");
 }
