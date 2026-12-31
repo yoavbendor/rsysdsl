@@ -48,3 +48,24 @@ fn strength(op: BinOp) -> u8 {
         _ => 4,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_formula_is_written_as_it_was_read() {
+        for text in [
+            "a or b and c",
+            "(a or b) and c",
+            "a - (b - c) * d",
+            "(a + b) * c / d",
+            "a + b <= c",
+            "(a or b) == c",
+            "-(a + b) + 2.0 [kg]",
+            "not (a and b)",
+        ] {
+            assert_eq!(text_of(&sysml_ir::expr::parse_expr(text).unwrap()), text);
+        }
+    }
+}

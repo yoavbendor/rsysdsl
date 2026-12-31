@@ -142,7 +142,7 @@ what is not: [`crates/sysml-net/README.md`](crates/sysml-net/README.md).
 
 ## How far you can trust it
 
-<!-- count tests -->1,428<!-- end --> tests run on every change (`cargo test --workspace`). Among them:
+<!-- count tests -->1,435<!-- end --> tests run on every change (`cargo test --workspace`). Among them:
 <!-- count refusals -->94<!-- end --> wrong models that the compiler must refuse with the right message,
 an independent SysML parser over everything that is written, a round trip of the 28 files of Airbus'
 Apollo 11 model, and <!-- count golden -->135<!-- end --> recorded outputs that may not change unnoticed.

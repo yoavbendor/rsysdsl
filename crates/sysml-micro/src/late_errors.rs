@@ -44,12 +44,13 @@ fn enclosing(generated: &str, line: usize) -> String {
         if text.starts_with("doc") || text.starts_with("/*") || text.starts_with("//") {
             continue;
         }
-        for _ in text.matches('}') {
-            open.pop();
-        }
-        if let Some((head, _)) = text.split_once('{') {
-            open.push(name_of(head));
-            open.extend(text.matches('{').skip(1).map(|_| None));
+        let mut head = text.split('{').next().and_then(name_of);
+        for c in text.chars() {
+            match c {
+                '{' => open.push(head.take()),
+                '}' => drop(open.pop()),
+                _ => {}
+            }
         }
     }
     open.into_iter().flatten().collect::<Vec<_>>().join("::")
@@ -74,6 +75,11 @@ mod tests {
         assert_eq!(enclosing(TEXT, 3), "P::A");
         assert_eq!(enclosing(TEXT, 6), "P::L");
         assert_eq!(enclosing(TEXT, 8), "");
+        let one_line = "package P {\n  // } {\n  /* { */\n  part def A { x; }\n  part def _B {\n    require constraint { a }\n    y;";
+        for (line, around) in [(3, "P"), (4, "P"), (6, "P::_B"), (7, "P::_B")] {
+            assert_eq!(enclosing(one_line, line), around, "{line}");
+        }
+        assert_eq!(enclosing("package 'P' {\npart def _B {\n", 2), "P::_B");
     }
 
     #[test]
@@ -85,5 +91,8 @@ mod tests {
         let mut d = MicroDiagnostic::warning("lint", FILE, "[no_doc] P::A: it has no text", "");
         in_terms_of_the_source(&mut d, TEXT);
         assert_eq!(d.element, "P::A");
+        let mut d = MicroDiagnostic::warning("lint", FILE, "`A` has no text", "");
+        in_terms_of_the_source(&mut d, TEXT);
+        assert_eq!(d.element, "A");
     }
 }

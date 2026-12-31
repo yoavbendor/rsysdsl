@@ -324,43 +324,18 @@ fn parse_expr_inner(
     Ok(join_expr_tokens(&parts))
 }
 
+/// `a and b` for `a && b`, but not in a text in quotes.
 pub(crate) fn normalize_bool_ops(expr: &str) -> String {
-    let mut out = String::with_capacity(expr.len() + 8);
-    let mut in_str = false;
-    let chars: Vec<char> = expr.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '"' {
-            in_str = !in_str;
-            out.push(ch);
-            i += 1;
-            continue;
-        }
-        if !in_str && i + 1 < chars.len() && ch == '&' && chars[i + 1] == '&' {
-            if !out.ends_with(' ') && !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str("and");
-            if i + 2 < chars.len() && chars[i + 2] != ' ' {
-                out.push(' ');
-            }
-            i += 2;
-            continue;
-        }
-        if !in_str && i + 1 < chars.len() && ch == '|' && chars[i + 1] == '|' {
-            if !out.ends_with(' ') && !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str("or");
-            if i + 2 < chars.len() && chars[i + 2] != ' ' {
-                out.push(' ');
-            }
-            i += 2;
-            continue;
-        }
-        out.push(ch);
-        i += 1;
+    let mut out = expr.to_string();
+    for (sign, word) in [("&&", "and"), ("||", "or")] {
+        let parts = out.split('"').enumerate().map(|(i, part)| match i % 2 {
+            // `join_expr_tokens` puts a space around each sign, but not before a `(`.
+            0 => part
+                .replace(&format!("{sign}("), &format!("{word} ("))
+                .replace(sign, word),
+            _ => part.to_string(),
+        });
+        out = parts.collect::<Vec<_>>().join("\"");
     }
     out
 }
@@ -444,24 +419,19 @@ pub(crate) fn tok_text(tok: &Tok) -> String {
 
 fn join_expr_tokens(parts: &[String]) -> String {
     let mut out = String::new();
-    for (i, p) in parts.iter().enumerate() {
-        if i > 0 {
-            let prev = &parts[i - 1];
-            let no_space = p == "."
-                || prev == "."
-                || p == "("
-                || prev == "("
-                || p == ")"
-                || p == ","
-                || (prev == "=" && p == "=")
-                || (prev == "!" && p == "=")
-                || (prev == "<" && p == "=")
-                || (prev == ">" && p == "=")
-                || (prev == "&" && p == "&")
-                || (prev == "|" && p == "|");
-            if !no_space {
-                out.push(' ');
-            }
+    let before = std::iter::once("").chain(parts.iter().map(String::as_str));
+    for (prev, p) in before.zip(parts) {
+        // `sqrt(x)`, but `a and (b or c)`.
+        let is_word = matches!(prev, "and" | "or" | "not" | "if" | "then" | "else");
+        let is_joined = match p.as_str() {
+            "." | ")" | "," => true,
+            "(" => !is_word,
+            "=" => matches!(prev, "=" | "!" | "<" | ">"),
+            "&" | "|" => prev == p,
+            _ => false,
+        };
+        if !is_joined && !matches!(prev, "" | "." | "(") {
+            out.push(' ');
         }
         out.push_str(p);
     }
