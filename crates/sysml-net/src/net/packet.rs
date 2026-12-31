@@ -239,6 +239,15 @@ struct Layout {
     udp_csum: u16,
 }
 
+/// The UDP or TCP header, up to and with its checksum at least.
+const fn l4_header_len(protocol: u8) -> usize {
+    match protocol {
+        17 => 8,
+        6 => 20,
+        _ => 0,
+    }
+}
+
 fn min_header_len(bytes: &[u8]) -> usize {
     if bytes.len() < 14 {
         return bytes.len();
@@ -253,22 +262,24 @@ fn min_header_len(bytes: &[u8]) -> usize {
         ETH_IPV4 if bytes.len() >= eth + 20 => {
             let ihl = ((bytes[eth] & 0x0f) as usize * 4).max(20);
             let frag0 = be16(bytes, eth + 6) & 0x1fff == 0;
-            if bytes.len() >= eth + ihl && frag0 && bytes[eth + 9] == 17 {
-                eth + ihl + 8
+            let l4 = if frag0 {
+                l4_header_len(bytes[eth + 9])
             } else {
-                eth + ihl
-            }
+                0
+            };
+            eth + ihl + l4
         }
         ETH_IPV6 if bytes.len() >= eth + 40 => match bytes[eth + 6] {
-            17 => eth + 48,
             44 if bytes.len() >= eth + 48 => {
-                if be16(bytes, eth + 42) & 0xfff8 == 0 && bytes[eth + 40] == 17 {
-                    eth + 56
+                let first = be16(bytes, eth + 42) & 0xfff8 == 0;
+                let l4 = if first {
+                    l4_header_len(bytes[eth + 40])
                 } else {
-                    eth + 48
-                }
+                    0
+                };
+                eth + 48 + l4
             }
-            _ => eth + 40,
+            protocol => eth + 40 + l4_header_len(protocol),
         },
         _ => eth,
     };
@@ -492,12 +503,11 @@ impl Packet {
 
     /// `(pcp, vid)` of the 802.1Q tag, `None` when untagged.
     pub fn vlan(&self) -> Option<(u8, u16)> {
-        if self.eth_len() == 18 {
-            let tci = be16(&self.window, 14);
-            Some(((tci >> 13) as u8, tci & 0x0fff))
-        } else {
-            None
+        if self.eth_len() != 18 {
+            return None;
         }
+        let tci = be16(self.window.get(14..16)?, 0);
+        Some(((tci >> 13) as u8, tci & 0x0fff))
     }
 
     /// VID of the 802.1Q tag, `None` when untagged.
@@ -670,8 +680,9 @@ impl Packet {
             ip + 8..ip + 40
         };
         let old = u64::from(!be16(&self.window, at));
+        // The last byte of a datagram of odd length is a word with a zero, not with the padding.
         let word = |b: &[u8], i: usize| {
-            let low = b.get(i + 1).copied().unwrap_or(0);
+            let low = if i + 1 == end { 0 } else { b[i + 1] };
             u64::from(u16::from_be_bytes([b[i], low]))
         };
         let words = addresses.step_by(2).chain((l4..end).step_by(2));
