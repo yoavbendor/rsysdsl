@@ -221,7 +221,7 @@ fn check_state_machines(idx: &IrIndex<'_>, diags: &mut Vec<IrDiagnostic>) {
         let elem = format!("{pkg}::{}", st.name);
         let modes: BTreeSet<&str> = st.states.iter().map(|s| s.name.as_str()).collect();
         if let Some(init) = st.initial_state.as_deref() {
-            if !modes.is_empty() && !modes.contains(init) {
+            if !modes.contains(init) {
                 diags.push(diag(
                     "unknown_initial_state",
                     elem.clone(),
@@ -274,7 +274,7 @@ fn check_transitions(
 ) {
     for tr in &st.transitions {
         for (role, mode) in [("from", tr.source.as_str()), ("to", tr.target.as_str())] {
-            if !modes.is_empty() && !modes.contains(mode) {
+            if !modes.contains(mode) {
                 diags.push(diag(
                     "unknown_transition_state",
                     elem.into(),

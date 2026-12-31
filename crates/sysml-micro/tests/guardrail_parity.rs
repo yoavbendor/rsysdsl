@@ -196,17 +196,17 @@ fn all_38_rustc_equivalent_guardrails_refuse_planted_bugs() {
         "pkg P { calc bad(x: W) -> W { secret_fn(x) } }",
         "opaque_call_in_calc",
     );
-    // 23. bad_state_transition
+    // 23. unknown_transition_state
     assert_refuses(
-        "bad_state_transition",
+        "unknown_transition_state",
         "pkg P { item Ev {} state S { initial A; mode A; on Ev from A -> Ghost } }",
-        "bad_state_transition",
+        "unknown_transition_state",
     );
-    // 24. state_unmodeled_action
+    // 24. unknown_action
     assert_refuses(
-        "state_unmodeled_action",
+        "unknown_action",
         "pkg P { state S { initial A; mode A entry: MissingAct } }",
-        "state_unmodeled_action",
+        "unknown_action",
     );
     // 25. bad_duplicate_req_id
     assert_refuses(

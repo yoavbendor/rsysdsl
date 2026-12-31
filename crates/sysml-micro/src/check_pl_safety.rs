@@ -1,4 +1,4 @@
-//! Product-line layer/core/feature/adapt checks, ISO 26262 safety checks, and state-machine checks.
+//! Product-line layer/core/feature/adapt checks, and ISO 26262 safety checks.
 
 use std::collections::BTreeSet;
 
@@ -15,97 +15,8 @@ pub(crate) fn check_pl_and_safety(
     meta: &ProgramMeta,
     diags: &mut Vec<MicroDiagnostic>,
 ) {
-    check_state_machines(idx, diags);
     check_product_line(idx, meta, diags);
     check_iso26262(idx, meta, diags);
-}
-
-fn check_state_machines(idx: &SymIndex<'_>, diags: &mut Vec<MicroDiagnostic>) {
-    for (pkg, s) in &idx.user_states {
-        let mode_names: BTreeSet<&str> = s.states.iter().map(|m| m.name.as_str()).collect();
-        let elem = format!("{pkg}::{}", s.name);
-        if let Some(init) = &s.initial_state {
-            if !mode_names.contains(init.as_str()) {
-                diags.push(MicroDiagnostic::error(
-                    "bad_state_transition",
-                    &elem,
-                    format!(
-                        "initial state `{init}` is not a declared mode of `{}`",
-                        s.name
-                    ),
-                    format!("add `mode {init}` or fix `initial`"),
-                ));
-            }
-        }
-        for m in &s.states {
-            for act in [
-                m.entry_action.as_ref(),
-                m.do_action.as_ref(),
-                m.exit_action.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                let name = act
-                    .references
-                    .as_deref()
-                    .or(act.type_name.as_deref())
-                    .unwrap_or(&act.name);
-                if !idx.actions.contains(name) && !idx.actions.contains(last(name)) {
-                    diags.push(MicroDiagnostic::error(
-                        "state_unmodeled_action",
-                        format!("{elem}::{}", m.name),
-                        format!("state references unmodeled action `{name}`"),
-                        format!("declare `action {name}` in a package"),
-                    ));
-                }
-            }
-        }
-        check_state_transitions(idx, s, &mode_names, &elem, diags);
-    }
-}
-
-fn check_state_transitions(
-    idx: &SymIndex<'_>,
-    s: &sysml_ir::StateDef,
-    mode_names: &BTreeSet<&str>,
-    elem: &str,
-    diags: &mut Vec<MicroDiagnostic>,
-) {
-    for tr in &s.transitions {
-        if !mode_names.contains(tr.source.as_str()) {
-            diags.push(MicroDiagnostic::error(
-                "bad_state_transition",
-                elem,
-                format!(
-                    "transition source `{}` is not a mode of `{}`",
-                    tr.source, s.name
-                ),
-                "declare the mode or fix the `from` name",
-            ));
-        }
-        if !mode_names.contains(tr.target.as_str()) {
-            diags.push(MicroDiagnostic::error(
-                "bad_state_transition",
-                elem,
-                format!(
-                    "transition target `{}` is not a mode of `{}`",
-                    tr.target, s.name
-                ),
-                "declare the mode or fix the `->` target",
-            ));
-        }
-        if let Some(eff) = &tr.effect {
-            if !idx.actions.contains(eff) && !idx.actions.contains(last(eff)) {
-                diags.push(MicroDiagnostic::error(
-                    "state_unmodeled_action",
-                    elem,
-                    format!("transition effect references unmodeled action `{eff}`"),
-                    format!("declare `action {eff}` in a package"),
-                ));
-            }
-        }
-    }
 }
 
 fn check_product_line(idx: &SymIndex<'_>, meta: &ProgramMeta, diags: &mut Vec<MicroDiagnostic>) {
