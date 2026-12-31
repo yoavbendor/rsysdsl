@@ -4,6 +4,8 @@
 //! An item that a requirement names and nothing models is added as an abstract part that is `TBD`,
 //! so that the checks of a whole model can run on the requirements alone.
 
+mod amounts;
+mod applies;
 mod compare;
 mod complete;
 mod limits;
@@ -103,6 +105,7 @@ pub fn review_requirements(source: &str) -> RequirementReview {
     let reqs = Requirements::of(&script);
     let mut found = names::check(&reqs);
     found.extend(words::check(&reqs));
+    found.extend(amounts::check(&reqs));
     found.extend(compare::check(&reqs));
     let complete = complete::complete(source, &script, &reqs);
     let mut session = MicroSession::new();

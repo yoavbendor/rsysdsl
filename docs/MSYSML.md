@@ -118,6 +118,8 @@ pkg Cooler {
 | a value that is computed | `attr heat = voltage * current [W]` |
 | a value that counts in a sum | `@role(power)` after it (also `mass`, `latency`); `budget(power)` is the sum over the part and all in it, and stands in the `bind` of a `satisfy` |
 | a requirement met by a value of a part inside | inside the part: `satisfy R id: "R-1" by fan (bind actual = fan.speed)` |
+| a requirement on a value of the part itself | `req Light "R-2" on Fan { require mass <= 2.0 [kg] }`: the `mass` of every `Fan` that satisfies it, with no `bind`; also `fan.mass` |
+| a requirement that holds only sometimes | `req Slow "R-3" on Drone { assume isRaining; require speed <= 1.0 [m/s] }` |
 | a formula | `calc heat(p: W, t: s) -> J { p * t }`, with `let x = ...;` before the result |
 | functions | `sqrt abs min max floor round sin cos tan pow`, and `if a > b then a else b` |
 | an action | `action Heat(h: &mut Heater) { h.power = 5.0; h.count = h.count + 1.0 }`: assignments, and steps |
@@ -213,6 +215,7 @@ The [requirements desk](../examples/requirements_desk/README.md) is a page that 
 contradictions, copies, and what cannot be tested or traced. It adds the items that are named as abstract parts marked
 `@tbd`, and saves the model for the design to go on from.
 `rsysdsl review --requirements m.msysml` says the same in the terminal: do it after each change of the requirements.
+Once the item is modelled, the review compares its values with the limits too.
 
 ## Try it
 

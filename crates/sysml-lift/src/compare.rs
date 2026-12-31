@@ -315,6 +315,7 @@ fn record_requirement_def(qpkg: &str, r: &RequirementDef, g: &mut SemanticGraph)
         .extend(r.safety_goal.iter().map(|s| format!("{qr} {s:?}")));
     attributes(&qr, &r.attributes, g);
     constraints(&qr, &r.require_constraints, g);
+    constraints(&format!("{qr} assumes"), &r.assume_constraints, g);
     refinements(&qr, &r.refinements, g);
 }
 

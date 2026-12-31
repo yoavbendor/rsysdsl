@@ -41,6 +41,8 @@ pub(crate) struct Scope<'a> {
     pub elem: String,
     pub env: Env<'a>,
     pub object: Option<usize>,
+    /// The part that a requirement is about: the names of `env.parts` are of this one.
+    pub subject: Option<usize>,
     pub bound: BTreeMap<String, Place<'a>>,
 }
 
@@ -106,6 +108,7 @@ impl<'a> Gen<'_, 'a> {
             elem: it.def.to_string(),
             env,
             object: Some(object),
+            subject: None,
             bound: BTreeMap::new(),
         }
     }
@@ -150,10 +153,11 @@ impl<'a> Gen<'_, 'a> {
         }
     }
 
-    /// Whether `formula` holds: 1 or 0. One that cannot be computed does not.
-    pub fn condition(&self, scope: &Scope<'a>, formula: &'a Formula, b: &mut Body) {
+    /// Whether `formula` holds, or with `false` whether its opposite does: 1 or 0. Of one that cannot
+    /// be computed neither does.
+    pub fn condition(&self, scope: &Scope<'a>, formula: &'a Formula, holds: bool, b: &mut Body) {
         match formula.tree() {
-            Ok(tree) => self.truth(scope, tree, true, b),
+            Ok(tree) => self.truth(scope, tree, holds, b),
             Err(e) => {
                 self.problem(scope, format!("`{}`: {e}", formula.as_str()));
                 b.i32_const(0);
@@ -297,9 +301,18 @@ impl<'a> Gen<'_, 'a> {
             [first, rest @ ..] if !rest.is_empty() && is_prefix(first) => rest,
             all => all,
         };
-        let slot = self.objects.slot(object, inner);
-        slot.or_else(|| self.objects.slot(object, path))
-            .map(Place::Slot)
+        let slot = match scope.subject {
+            Some(subject) if inner.len() < path.len() => self.objects.slot(subject, inner),
+            Some(subject) => {
+                let own = self.objects.slot(object, path);
+                own.or_else(|| self.objects.slot(subject, path))
+            }
+            None => {
+                let slot = self.objects.slot(object, inner);
+                slot.or_else(|| self.objects.slot(object, path))
+            }
+        };
+        slot.map(Place::Slot)
     }
 
     fn name(&self, scope: &Scope<'a>, path: &[String], b: &mut Body) {

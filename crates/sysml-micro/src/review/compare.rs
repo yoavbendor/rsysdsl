@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use sysml_core::units::{DimKind, DimVal};
 
-use super::limits::{statements, Demand, Statement, Sum};
-use super::reqs::{Kind, Quantity, Requirements};
+use super::applies::Applies;
+use super::limits::{designed, statements, Demand, Statement, Sum};
+use super::reqs::{Kind, Quantity, Requirement, Requirements};
 use super::{warning, Finding, Limit, ReviewedItem, ReviewedValue};
 
 /// One statement of requirement `at`.
@@ -30,12 +31,56 @@ struct Range {
 
 pub(crate) fn check(reqs: &Requirements) -> Vec<Finding> {
     let said = all_said(reqs, |_| true);
+    let applies = Applies::of(reqs);
     let mut out: Vec<_> = clashes(reqs).iter().map(|c| c.finding(reqs)).collect();
-    out.extend(apart(reqs, &said));
-    out.extend(choices(reqs, &said));
-    out.extend(sums(reqs, &said));
-    out.extend(repeated(reqs, &said));
+    out.extend(applies.never(reqs));
+    out.extend(contradictions(reqs, &said, &applies));
+    out.extend(sums(reqs, &said, &applies));
+    out.extend(repeated(reqs, &said, &applies));
+    out.extend(not_met(reqs, &said, &applies));
     out
+}
+
+/// Limits that the values of the design are beyond.
+fn not_met(reqs: &Requirements, said: &[Said], applies: &Applies) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for s in said.iter().filter(|s| reqs.all[s.at].is_strict()) {
+        let is_met = |demand: &Demand| is_met_by(reqs, demand).map(|(is_met, _)| is_met);
+        let does_apply =
+            applies.is_told(s.at) && applies.demands(s.at).all(|d| is_met(d) == Some(true));
+        let Some((false, told)) = is_met_by(reqs, &s.statement.demand).filter(|_| does_apply)
+        else {
+            continue;
+        };
+        let problem = format!("the design does not meet `{}`: {told}", s.statement.text);
+        let fix = "change the design or the limit: the two do not fit";
+        out.push(warning(reqs, s.at, "req_not_met", problem, fix));
+    }
+    out
+}
+
+/// Whether the values of the design are as `demand` says, and what these are. `None`: not all that
+/// it is about has a value yet.
+fn is_met_by(reqs: &Requirements, demand: &Demand) -> Option<(bool, String)> {
+    let (sum, is_met): (_, fn(f64, f64) -> bool) = match demand {
+        Demand::Sum {
+            sum,
+            is_below: true,
+        } => (sum, |v, _| v < 0.0),
+        Demand::Sum { sum, .. } => (sum, |v, same| v <= same),
+        Demand::Zero(sum) => (sum, |v, same| v.abs() <= same),
+        Demand::Is(q, value, is) => {
+            let designed = reqs.choice(q)?;
+            return Some(((designed == *value) == *is, reqs.told(q)));
+        }
+    };
+    let values = sum.terms.iter();
+    let values = values.map(|(q, factor)| Some(factor * designed(reqs, q)?));
+    let mut values = values.collect::<Option<Vec<_>>>()?;
+    values.push(sum.number);
+    let same = 1e-9 * values.iter().map(|v| v.abs()).sum::<f64>();
+    let told: Vec<_> = sum.terms.keys().map(|q| reqs.told(q)).collect();
+    Some((is_met(values.iter().sum(), same), told.join(" and ")))
 }
 
 /// What the requirements say of which `counts` is true; a remark demands nothing.
@@ -51,7 +96,7 @@ fn all_said<'a>(reqs: &Requirements<'a>, counts: impl Fn(usize) -> bool) -> Vec<
     let mut out = Vec::new();
     for (at, r) in reqs.all.iter().enumerate() {
         if counts(at) && r.decl.strength.as_deref() != Some("info") {
-            let all = statements(reqs, r).0.into_iter().filter(can_compare);
+            let all = statements(reqs, r).list.into_iter().filter(can_compare);
             out.extend(all.map(|statement| Said { at, statement }));
         }
     }
@@ -98,42 +143,40 @@ fn is_apart(low: Bound, high: Bound) -> bool {
     gap > same || gap.abs() <= same && (low.is_open || high.is_open)
 }
 
-/// One value with two limits that exclude each other.
-fn apart(reqs: &Requirements, said: &[Said]) -> Vec<Finding> {
-    let mut out = Vec::new();
-    for (i, later) in said.iter().enumerate() {
-        let Some((quantity, now)) = bounds(&later.statement.demand, later.at) else {
-            continue;
+/// Whether nothing can be as both say: `mass <= 5` and `mass >= 6`, `isOpen` and `not isOpen`.
+pub(crate) fn excludes(a: &Demand, b: &Demand) -> bool {
+    if let (Some((p, a)), Some((q, b))) = (bounds(a, 0), bounds(b, 0)) {
+        let are_apart = |low: Option<Bound>, high: Option<Bound>| {
+            low.zip(high).is_some_and(|(l, h)| is_apart(l, h))
         };
-        let earlier = said[..i].iter().find(|e| {
-            bounds(&e.statement.demand, e.at).is_some_and(|(q, before)| {
-                let excludes = |low: Option<Bound>, high: Option<Bound>| {
-                    low.zip(high).is_some_and(|(l, h)| is_apart(l, h))
-                };
-                q == quantity && (excludes(now.low, before.high) || excludes(before.low, now.high))
-            })
-        });
-        out.extend(earlier.map(|e| contradiction(reqs, later, e, &quantity.to_string())));
+        return p == q && (are_apart(a.low, b.high) || are_apart(b.low, a.high));
     }
-    out
+    match (a, b) {
+        (Demand::Is(p, v, is), Demand::Is(q, w, was)) if p == q => match v == w {
+            true => is != was,
+            // Two values at once.
+            false => *is && *was,
+        },
+        _ => false,
+    }
 }
 
-/// One value that has to be two things: `isOpen` and `not isOpen`.
-fn choices(reqs: &Requirements, said: &[Said]) -> Vec<Finding> {
+/// One value that two statements leave nothing for.
+fn contradictions(reqs: &Requirements, said: &[Said], applies: &Applies) -> Vec<Finding> {
     let mut out = Vec::new();
     for (i, later) in said.iter().enumerate() {
-        let Demand::Is(quantity, value, is) = &later.statement.demand else {
-            continue;
+        let of = match &later.statement.demand {
+            Demand::Is(quantity, ..) => Some(quantity),
+            demand => bounds(demand, 0).map(|(quantity, _)| quantity),
         };
-        let earlier = said[..i].iter().find(|e| match &e.statement.demand {
-            Demand::Is(q, v, was) if q == quantity => match v == value {
-                true => was != is,
-                // Two values at once.
-                false => *was && *is,
-            },
-            _ => false,
+        let earlier = said[..i].iter().find(|e| {
+            excludes(&later.statement.demand, &e.statement.demand)
+                && applies.are_together(later.at, e.at)
         });
-        out.extend(earlier.map(|e| contradiction(reqs, later, e, &quantity.to_string())));
+        out.extend(earlier.zip(of).map(|(e, of)| {
+            let when = applies.when(later.at, e.at);
+            contradiction(reqs, later, e, &format!("`{of}` can fulfil both{when}"))
+        }));
     }
     out
 }
@@ -142,10 +185,8 @@ fn contradiction(reqs: &Requirements, later: &Said, earlier: &Said, of: &str) ->
     let (now, before) = (later.statement.text, earlier.statement.text);
     if later.at == earlier.at {
         let problem = match now == before {
-            true => format!("no value of `{of}` can fulfil `{now}`"),
-            false => {
-                format!("`{now}` and `{before}` exclude each other: no `{of}` can fulfil both")
-            }
+            true => format!("nothing can fulfil `{now}`"),
+            false => format!("`{now}` and `{before}` exclude each other: no {of}"),
         };
         let fix =
             "correct one of the two limits, or make it two requirements with a condition each";
@@ -156,10 +197,8 @@ fn contradiction(reqs: &Requirements, later: &Said, earlier: &Said, of: &str) ->
     let are_strict = reqs.all[later.at].is_strict() && reqs.all[earlier.at].is_strict();
     let mut f = match are_strict {
         true => {
-            let problem = format!(
-                "`{now}` contradicts {place}, which says `{before}`: no `{of}` can fulfil both"
-            );
-            let fix = "agree on one limit, or say when each of them holds";
+            let problem = format!("`{now}` contradicts {place}, which says `{before}`: no {of}");
+            let fix = "agree on one limit, or say when each of them holds: `assume isRaining;`";
             warning(reqs, later.at, "req_contradiction", problem, fix)
         }
         false => {
@@ -173,15 +212,19 @@ fn contradiction(reqs: &Requirements, later: &Said, earlier: &Said, of: &str) ->
 }
 
 /// Sums of values whose parts have limits of their own that the sum cannot keep.
-fn sums(reqs: &Requirements, said: &[Said]) -> Vec<Finding> {
+fn sums(reqs: &Requirements, said: &[Said], applies: &Applies) -> Vec<Finding> {
     let strict: Vec<_> = said.iter().filter(|s| reqs.all[s.at].is_strict()).collect();
-    let ranges = ranges(strict.iter().copied());
+    let always = ranges(strict.iter().copied().filter(|s| applies.is_always(s.at)));
     let mut out = Vec::new();
     for s in &strict {
+        let also = strict.iter().copied();
+        let then =
+            (!applies.is_always(s.at)).then(|| ranges(also.filter(|o| applies.covers(o.at, s.at))));
+        let ranges = then.as_ref().unwrap_or(&always);
         let least = match &s.statement.demand {
-            Demand::Sum { sum, .. } if sum.terms.len() > 1 => least(sum, &ranges),
+            Demand::Sum { sum, .. } if sum.terms.len() > 1 => least(sum, ranges),
             Demand::Zero(sum) if sum.terms.len() > 1 => {
-                least(sum, &ranges).or_else(|| least(&sum.clone().times(-1.0), &ranges))
+                least(sum, ranges).or_else(|| least(&sum.clone().times(-1.0), ranges))
             }
             _ => None,
         };
@@ -248,15 +291,20 @@ fn ranges<'s, 'a: 's>(said: impl Iterator<Item = &'s Said<'a>>) -> BTreeMap<Quan
 }
 
 /// Requirements that say what another says already.
-fn repeated(reqs: &Requirements, said: &[Said]) -> Vec<Finding> {
+fn repeated(reqs: &Requirements, said: &[Said], applies: &Applies) -> Vec<Finding> {
     let mut of: Vec<Vec<&Statement>> = vec![Vec::new(); reqs.all.len()];
     for s in said {
         of[s.at].push(&s.statement);
     }
     // Only of those that can be told as limits, all of them.
-    let is_told = |at: &usize| !of[*at].is_empty() && statements(reqs, &reqs.all[*at]).1;
+    let is_told = |at: &usize| !of[*at].is_empty() && statements(reqs, &reqs.all[*at]).is_all;
     let told: Vec<usize> = (0..of.len()).filter(is_told).collect();
-    let covers = |a: usize, b: usize| of[b].iter().all(|b| of[a].iter().any(|a| implies(a, b)));
+    let covers = |a: usize, b: usize| {
+        applies.covers(a, b)
+            && of[b]
+                .iter()
+                .all(|b| of[a].iter().any(|a| implies(&a.demand, &b.demand)))
+    };
     let mut out = Vec::new();
     for later in &told {
         let others = told.iter().filter(|other| *other != later);
@@ -292,9 +340,8 @@ fn repetition(reqs: &Requirements, at: usize, text: &str, other: usize, is_same:
     f
 }
 
-/// Whoever fulfils `a` fulfils `b`.
-fn implies(a: &Statement, b: &Statement) -> bool {
-    let (x, y) = (&a.demand, &b.demand);
+/// Whoever fulfils `x` fulfils `y`.
+pub(crate) fn implies(x: &Demand, y: &Demand) -> bool {
     if let (Some((q, a)), Some((p, b))) = (bounds(x, 0), bounds(y, 0)) {
         let keeps = |a: Option<Bound>, b: Option<Bound>, sign: f64| {
             b.is_none_or(|b| {
@@ -319,6 +366,12 @@ struct Clash<'r> {
     /// The earlier requirement and the later one, with the unit of each.
     first: (usize, &'r str),
     later: (usize, &'r str),
+}
+
+/// Whether `r` measures `q` in a unit that does not fit that of an earlier requirement.
+pub(crate) fn is_other_quantity(reqs: &Requirements, r: &Requirement, q: &Quantity) -> bool {
+    let is_it = |c: &Clash| c.of == q && reqs.all[c.later.0].path == r.path;
+    clashes(reqs).iter().any(is_it)
 }
 
 fn clashes<'r>(reqs: &'r Requirements) -> Vec<Clash<'r>> {
@@ -361,7 +414,8 @@ impl Clash<'_> {
 
 /// The items that the requirements name, with what they leave of each value.
 pub(crate) fn items(reqs: &Requirements) -> Vec<ReviewedItem> {
-    let said = all_said(reqs, |at| reqs.all[at].is_strict());
+    let applies = Applies::of(reqs);
+    let said = all_said(reqs, |at| reqs.all[at].is_strict() && applies.is_always(at));
     let ranges = ranges(said.iter());
     let mut out: Vec<ReviewedItem> = Vec::new();
     for (at, r) in reqs.all.iter().enumerate() {

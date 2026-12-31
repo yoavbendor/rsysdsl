@@ -1031,6 +1031,20 @@ pub struct RequirementDef {
     pub tbd: Vec<TbdMark>,
 }
 
+impl RequirementDef {
+    /// What its conditions read of its subject: `mass` for `uav.mass <= 42.0 [kg]`.
+    pub fn reads_of_subject(&self) -> Vec<String> {
+        let Some(subject) = &self.subject else {
+            return Vec::new();
+        };
+        let conditions = self.require_constraints.iter();
+        let conditions = conditions.chain(&self.assume_constraints);
+        conditions
+            .flat_map(|c| c.features_of(&subject.name))
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RequirementUsage {
     /// `ref requirement`: one that belongs to something else.

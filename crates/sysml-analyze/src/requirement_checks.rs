@@ -16,12 +16,16 @@ use sysml_ir::{Model, Severity, Verdict};
 use crate::design_space::{DesignSpace, NeverMet, SpaceOptions};
 use crate::expr_eval::ConstraintOutcome;
 use crate::finding::{gate_severity, AuditFinding};
+use crate::satisfied_parts;
 
 /// One requirement's constraints, evaluated on its own values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequirementEvaluation {
     /// `"<id> (<name>)"`, as in the other requirement lists.
     pub requirement: String,
+    /// The kind of part whose values it reads: `Drone`, if it says `drone.mass <= 42.0 [kg]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     pub verdict: Verdict,
     pub constraints: Vec<ConstraintOutcome>,
 }
@@ -33,6 +37,8 @@ pub(crate) fn findings(
     evaluations: &[RequirementEvaluation],
     strict: bool,
 ) -> Vec<AuditFinding> {
+    let definitions = satisfied_parts::as_definitions(model);
+    let model = definitions.as_ref().unwrap_or(model);
     let space = DesignSpace::new(model, &SpaceOptions::default()).ok();
     let supplied: BTreeSet<&str> = space.iter().flat_map(|s| s.requirements()).collect();
     let mut findings = Vec::new();
@@ -71,11 +77,18 @@ fn of_own_values(
                 c.reasons.join("; ")
             ),
         ),
-        Verdict::Fail if !is_supplied => (
-            "requirement-fails",
-            Severity::Warning,
-            format!("the requirement's own values do not meet `{text}`"),
-        ),
+        Verdict::Fail if !is_supplied => match &e.about {
+            Some(part) => (
+                "requirement-fails",
+                gate_severity(strict),
+                format!("`{part}` does not meet `{text}`"),
+            ),
+            None => (
+                "requirement-fails",
+                Severity::Warning,
+                format!("the requirement's own values do not meet `{text}`"),
+            ),
+        },
         _ => return None,
     };
     Some(finding(rule, severity, &e.requirement, message))

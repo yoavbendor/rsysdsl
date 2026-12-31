@@ -12,6 +12,7 @@ use sysml_ir::{AttributeUsage, CalcDef, Formula, Model, Package, PackageMember};
 use crate::check_types::{unit_said, SymIndex};
 use crate::expr_text::text_of;
 use crate::infer::{unit_in, unit_named, CalcSig, CalcSigs, Env};
+use crate::subject;
 use crate::wasm_expr::{argument_units, factor};
 use crate::wasm_math::called_name;
 
@@ -64,13 +65,14 @@ fn in_package<'a>(
                 };
                 let written = written(Env {
                     values: d.attributes.iter().filter_map(named).collect(),
+                    parts: subject::names_of(&d.subject),
                     ..Env::default()
                 });
                 written.values(&d.attributes, &mut new.attributes);
-                let conditions = d
-                    .require_constraints
-                    .iter()
-                    .zip(&mut new.require_constraints);
+                let required = d.require_constraints.iter();
+                let required = required.zip(&mut new.require_constraints);
+                let assumed = d.assume_constraints.iter();
+                let conditions = required.chain(assumed.zip(&mut new.assume_constraints));
                 conditions.for_each(|(old, new)| written.formula(old, DimVal::WILDCARD, new));
             }
             (PackageMember::CalcDef(d), PackageMember::CalcDef(new)) if d.rate_of.is_none() => {

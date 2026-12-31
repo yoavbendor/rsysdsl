@@ -1338,6 +1338,12 @@ fn req_matches(
             .is_some_and(|s| !s.is_empty() && unqualified.contains(s))
 }
 
+/// Whether the design reaches `r` only if something says how: its conditions read no value of its
+/// subject.
+fn needs_a_link(r: &RequirementDef) -> bool {
+    !r.is_abstract && !r.require_constraints.is_empty() && r.reads_of_subject().is_empty()
+}
+
 /// `paper_satisfy` and `tautological_requirement` checks across non-library requirements.
 fn requirement_coherence_findings(model: &Model) -> Vec<LintFinding> {
     let mut req_defs = Vec::new();
@@ -1447,7 +1453,7 @@ fn requirement_coherence_findings(model: &Model) -> Vec<LintFinding> {
 
     let mut findings = Vec::new();
     for (pkg_name, rdef) in req_defs {
-        if rdef.is_abstract || rdef.require_constraints.is_empty() {
+        if !needs_a_link(rdef) {
             continue;
         }
         let has_binding = req_matches(&bound_qualified, &bound_unqualified, &pkg_name, rdef);

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sysml_ir::names::{last, owner_and_name};
 
+use super::compare::is_other_quantity;
 use super::reqs::{Kind, Named, Quantity, Requirement, Requirements};
 use crate::ast::MicroScript;
 use crate::diag::MicroDiagnostic;
@@ -80,7 +81,8 @@ fn in_requirement(reqs: &Requirements, r: &Requirement, tokens: &[Token]) -> Vec
         let len = (path.len() * 2).max(2) - 1;
         let is_used = !path.is_empty() && !is_declared(&tokens[at - 1]);
         if let (true, Named::Of(q)) = (is_used, named(reqs, r, &path)) {
-            if let Some(kind) = r.quantities.get(&q) {
+            let kind = r.quantities.get(&q).filter(|_| !can_stay(reqs, r, &q));
+            if let Some(kind) = kind {
                 let (first, end) = (&tokens[at], &tokens[at + len - 1]);
                 let name = local_name(r, &q);
                 if path.len() > 1 && first.line == end.line {
@@ -115,6 +117,13 @@ fn in_requirement(reqs: &Requirements, r: &Requirement, tokens: &[Token]) -> Vec
         });
     }
     out
+}
+
+/// Whether a condition can name `q` as it is: a value that the subject of `r` has.
+fn can_stay(reqs: &Requirements, r: &Requirement, q: &Quantity) -> bool {
+    let is_there = !reqs.is_modelled(&q.item) || reqs.declared_value(q).is_some();
+    let is_plain = !q.name.contains('.') && !is_other_quantity(reqs, r, q);
+    r.decl.subject.as_deref().map(last) == Some(&q.item) && is_there && is_plain
 }
 
 fn named<'r>(reqs: &Requirements, r: &'r Requirement, path: &[String]) -> Named<'r> {

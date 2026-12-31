@@ -1,0 +1,128 @@
+//! `req Light on Drone { require mass <= 42.0 [kg] }`: the `mass` is that of the `Drone`.
+
+use sysml_micro::{MicroReport, MicroSession, WasmRunner};
+
+fn session(text: &str) -> (MicroSession, MicroReport) {
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(&format!("pkg P {{ {text} }}"), false);
+    (session, report)
+}
+
+/// Whether the requirement `Light` holds in the compiled model.
+#[track_caller]
+fn holds(text: &str) -> bool {
+    let (session, report) = session(text);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    let compiled = session.emit_wasm();
+    sysml_micro::validate_wasm_bytes(&compiled.bytes).expect("valid");
+    let mut vm = WasmRunner::new(&compiled.bytes, 1_000_000).expect("starts");
+    vm.call_void("init_defaults").unwrap();
+    vm.call_i32("req_Light").unwrap() == 1
+}
+
+const DRONE: &str =
+    "part Drone { attr mass = 50.0 [kg]; attr isRaining = true; attr speed = 3.0 [m/s] }";
+
+#[test]
+fn each_way_to_name_a_value_of_the_subject() {
+    for name in ["mass", "drone.mass", "Drone.mass", "subject.mass"] {
+        let req = |limit: &str| {
+            format!("{DRONE} req Light \"R-1\" on Drone {{ require {name} <= {limit} [kg] }}")
+        };
+        assert!(!holds(&req("42.0")), "{name}");
+        assert!(holds(&req("60.0")), "{name}");
+        assert!(
+            !holds(&req("60.0").replace("60.0 [kg]", "60.0 [g]")),
+            "{name}"
+        );
+    }
+}
+
+/// What the requirement has itself comes first.
+#[test]
+fn an_attribute_of_the_requirement_is_its_own() {
+    let own = "part Drone { attr mass = 50.0 [kg]; attr dry = 1.0 [kg]
+                 satisfy Light id: \"R-1\" (bind mass = dry) }
+               req Light \"R-1\" on Drone { attr mass = 0.0 [kg]; require mass <= 42.0 [kg] }";
+    assert!(holds(own));
+    assert!(!holds(&own.replace("mass <=", "drone.mass <=")));
+}
+
+#[test]
+fn the_part_that_satisfies_it_is_the_one_that_is_judged() {
+    let req = "req Light \"R-1\" on Drone { require mass <= 42.0 [kg] }";
+    let small = "part Small :> Drone { attr :>> mass = 40.0 [kg]; satisfy Light id: \"R-1\" }";
+    assert!(holds(&format!("{DRONE} {req} {small}")));
+    let heavy = small.replace("40.0", "43.0");
+    assert!(!holds(&format!("{DRONE} {req} {heavy}")));
+}
+
+#[test]
+fn a_requirement_applies_only_under_its_conditions() {
+    let when = |condition: &str| {
+        holds(&format!(
+            "{DRONE} req Light \"R-1\" on Drone {{ assume {condition}; require mass <= 42.0 [kg] }}"
+        ))
+    };
+    assert!(!when("isRaining"));
+    assert!(when("not isRaining"));
+    assert!(!when("speed >= 2.0 [m/s]"));
+    assert!(when("speed >= 4.0 [m/s]"));
+    assert!(when("isRaining; assume speed >= 4.0 [m/s]"));
+}
+
+#[test]
+fn a_condition_is_checked_like_a_limit() {
+    for (condition, code) in [
+        ("speed >= 2.0 [kg]", "mixed_units_constraint"),
+        ("sped >= 2.0 [m/s]", "bad_constraint_field"),
+        ("speed", "not_a_condition"),
+    ] {
+        let (_, report) = session(&format!(
+            "{DRONE} req Light \"R-1\" on Drone {{ assume {condition}; require mass <= 42.0 [kg] }}"
+        ));
+        let found = report.diagnostics.iter().find(|d| d.code == code);
+        assert!(
+            !report.ok && found.is_some(),
+            "{condition}: {:#?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn an_item_that_is_not_modelled_is_told() {
+    let (_, report) = session(&format!(
+        "{DRONE} req Light \"R-1\" on Dron {{ require mass <= 42.0 [kg] }}"
+    ));
+    let d = report.diagnostics.iter().find(|d| d.code == "unknown_name");
+    let d = d.unwrap_or_else(|| panic!("{:#?}", report.diagnostics));
+    assert!(d.problem.contains("it is about `Dron`"), "{d:#?}");
+    assert_eq!(d.fix, "did you mean `Drone`?");
+}
+
+#[test]
+fn sysml_says_whose_value_it_is() {
+    let (session, _) = session(&format!(
+        "{DRONE} req Light \"R-1\" on Drone {{ assume isRaining; require mass <= 42.0 [kg] }}"
+    ));
+    let text = session.emit_sysml();
+    for line in [
+        "subject theDrone : Drone;",
+        "assume constraint { theDrone.isRaining }",
+        "require constraint { theDrone.mass <= 42.0 [kg] }",
+        "attribute isRaining : Boolean",
+    ] {
+        assert!(text.contains(line), "no `{line}` in\n{text}");
+    }
+}
+
+/// A part often has a `drone`, and `by drone` means that one.
+#[test]
+fn the_subject_does_not_hide_a_part_of_the_same_name() {
+    let (_, report) = session(&format!(
+        "{DRONE} req Light \"R-1\" on Drone {{ require mass <= 42.0 [kg] }}
+         part Fleet {{ part drone: Drone; satisfy Light id: \"R-1\" by drone }}"
+    ));
+    assert!(report.ok, "{:#?}", report.diagnostics);
+}

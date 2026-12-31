@@ -455,7 +455,7 @@ fn a_requirement_that_no_value_reaches_is_told() {
     assert!(is_told(&format!("{plain}; attr o [kg] @evidence"), ""));
     // One mistake is told once.
     let wrong = check(
-        "pkg P { part M { attr m = 1.0 [kg] } req R \"R\" on M { attr l = 9.0 [kg]; require subject.m <= l }
+        "pkg P { part M { attr m = 1.0 [kg] } req R \"R\" on M { attr l = 9.0 [kg]; require subject.n <= l }
            part N :> M { satisfy R id: \"R\" } }",
     );
     assert_eq!(wrong.diagnostics.len(), 1, "{:#?}", wrong.diagnostics);

@@ -29,11 +29,11 @@ use sysml_ir::names::{last, owner_and_name};
 
 use sysml_core::units::{rescale, unit_mismatch, DimKind, DimVal, MsgBuf};
 use sysml_ir::{
-    AttributeUsage, CalcDef, Formula, Model, Package, PackageMember, PartDef, RequirementDef,
-    TbdKind, Verdict,
+    AttributeUsage, CalcDef, Formula, Model, Package, PackageMember, PartDef, PartUsage,
+    RequirementDef, TbdKind, Verdict,
 };
 
-use crate::roles::{attr_key, RoleIndex};
+use crate::roles::{attr_key, merge_part_usages, RoleIndex};
 
 // ---------------------------------------------------------------------------------------------
 // Values
@@ -679,14 +679,12 @@ struct AttrTable {
 }
 
 impl AttrTable {
-    /// `chain`: the definition's attribute lists, most-derived first.
-    fn from_chain(chain: &[&[AttributeUsage]]) -> Self {
+    /// `chain`: the attributes of the definition and of what it specializes, most-derived first.
+    fn from_chain<'a>(chain: impl IntoIterator<Item = &'a AttributeUsage>) -> Self {
         let mut decls: BTreeMap<String, Vec<&AttributeUsage>> = BTreeMap::new();
-        for attrs in chain {
-            for a in attrs.iter() {
-                if let Some(k) = attr_key(a) {
-                    decls.entry(k).or_default().push(a);
-                }
+        for a in chain {
+            if let Some(k) = attr_key(a) {
+                decls.entry(k).or_default().push(a);
             }
         }
         let attrs = decls
@@ -746,9 +744,11 @@ fn requirements_by_name<'m>(pkg: &'m Package, out: &mut BTreeMap<&'m str, &'m Re
 /// from specialized requirement definitions, redefined), with optional value overrides.
 pub struct RequirementScope<'m> {
     table: AttrTable,
+    /// What its conditions call the part that it is about, and that part.
+    subject: Option<&'m str>,
+    part: Option<PartScope<'m, 'm>>,
     overrides: BTreeMap<String, Value>,
     evaluating: RefCell<BTreeSet<String>>,
-    _m: std::marker::PhantomData<&'m ()>,
 }
 
 impl<'m> RequirementScope<'m> {
@@ -760,14 +760,15 @@ impl<'m> RequirementScope<'m> {
             }
             index
         });
-        let mut chain: Vec<&[AttributeUsage]> = Vec::new();
+        let (mut chain, mut subject) = (Vec::new(), None);
         let mut seen = BTreeSet::new();
         let mut queue = std::collections::VecDeque::from([req]);
         while let Some(r) = queue.pop_front() {
             if !seen.insert(r.name.clone()) {
                 continue;
             }
-            chain.push(&r.attributes);
+            chain.extend(&r.attributes);
+            subject = subject.or(r.subject.as_ref().map(|s| s.name.as_str()));
             for s in &r.specializes {
                 if let Some(p) = index.get(last(s)) {
                     queue.push_back(p);
@@ -775,11 +776,26 @@ impl<'m> RequirementScope<'m> {
             }
         }
         RequirementScope {
-            table: AttrTable::from_chain(&chain),
+            table: AttrTable::from_chain(chain),
+            subject,
+            part: None,
             overrides: BTreeMap::new(),
             evaluating: RefCell::new(BTreeSet::new()),
-            _m: std::marker::PhantomData,
         }
+    }
+
+    /// `drone.mass` is the mass of `part`.
+    pub fn about<'s>(self, part: Option<PartScope<'s, 's>>) -> RequirementScope<'s>
+    where
+        'm: 's,
+    {
+        RequirementScope { part, ..self }
+    }
+
+    /// Whether `formula` is about a value of the subject.
+    pub fn reads_subject(&self, formula: &Formula) -> bool {
+        let read = self.subject.map(|s| formula.features_of(s));
+        read.is_some_and(|features| !features.is_empty())
     }
 
     /// Replace an attribute's value (in its declared unit) for this evaluation.
@@ -909,7 +925,13 @@ fn resolve_attr(
 
 impl Scope for RequirementScope<'_> {
     fn lookup(&self, path: &[String], ev: &Evaluator<'_>) -> Option<Result<Value, EvalError>> {
-        let [name] = path else { return None };
+        let [name] = path else {
+            let (subject, value) = path.split_first()?;
+            let part = self.part.as_ref()?;
+            return part
+                .lookup(value, ev)
+                .filter(|_| self.subject == Some(subject));
+        };
         if let Some(v) = self.overrides.get(name) {
             return Some(Ok(v.clone()));
         }
@@ -923,21 +945,46 @@ impl Scope for RequirementScope<'_> {
 pub struct PartScope<'i, 'a> {
     idx: &'i RoleIndex<'a>,
     def: &'a PartDef,
+    /// The parts that the usage changes, which come before those of `def`.
+    nested: Vec<&'a PartUsage>,
     table: AttrTable,
     evaluating: RefCell<BTreeSet<String>>,
 }
 
 impl<'i, 'a> PartScope<'i, 'a> {
     pub fn new(idx: &'i RoleIndex<'a>, def: &'a PartDef) -> Self {
+        Self::with_changes(idx, def, Vec::new(), Vec::new())
+    }
+
+    /// `def` with what a usage of it changes: `part motor : Motor { :>> power = 5.0 [W]; }`.
+    fn with_changes(
+        idx: &'i RoleIndex<'a>,
+        def: &'a PartDef,
+        attributes: Vec<&'a AttributeUsage>,
+        nested: Vec<&'a PartUsage>,
+    ) -> Self {
         let lineage = idx.lineage(def);
-        let chain: Vec<&[AttributeUsage]> =
-            lineage.iter().map(|d| d.attributes.as_slice()).collect();
+        let own = lineage.iter().flat_map(|d| &d.attributes);
         PartScope {
             idx,
             def,
-            table: AttrTable::from_chain(&chain),
+            nested,
+            table: AttrTable::from_chain(attributes.into_iter().chain(own)),
             evaluating: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    /// The part `name` in it.
+    pub fn part(&self, name: &str) -> Option<Self> {
+        let mut parts = Vec::new();
+        merge_part_usages(&mut parts, self.nested.iter().copied());
+        for d in self.idx.lineage(self.def) {
+            merge_part_usages(&mut parts, &d.parts);
+        }
+        let part = parts.into_iter().find(|p| p.key == name)?;
+        let def = self.idx.get(part.type_name.as_deref()?)?;
+        let (attributes, nested) = (part.attributes, part.nested_parts);
+        Some(Self::with_changes(self.idx, def, attributes, nested))
     }
 }
 
@@ -953,15 +1000,7 @@ impl Scope for PartScope<'_, '_> {
         match path {
             [] => None,
             [name] => resolve_attr(&self.table, name, self, &self.evaluating, ev),
-            [head, rest @ ..] => {
-                let part = self
-                    .idx
-                    .effective_parts(self.def)
-                    .into_iter()
-                    .find(|p| &p.key == head)?;
-                let child = self.idx.get(part.type_name.as_deref()?)?;
-                PartScope::new(self.idx, child).lookup(rest, ev)
-            }
+            [head, rest @ ..] => self.part(head)?.lookup(rest, ev),
         }
     }
 }

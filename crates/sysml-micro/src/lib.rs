@@ -31,6 +31,7 @@ mod review;
 mod safety_labels;
 mod session;
 mod source_map;
+mod subject;
 mod sysml_text;
 mod to_msysml;
 pub mod units_in_calls;

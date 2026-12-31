@@ -197,14 +197,16 @@ impl<'a> Machines<'_, '_, 'a> {
 
     fn guard(&self, scope: &Scope<'a>, tr: &'a Transition, b: &mut Body) {
         if let Some(guard) = &tr.guard {
-            self.gen.condition(scope, guard, b);
+            self.gen.condition(scope, guard, true, b);
             b.i32_and();
         }
     }
 
     fn is_time(&self, m: &Machine<'a>, scope: &Scope<'a>, tr: &'a Transition, b: &mut Body) {
         match (&tr.timing, m.clock_at) {
-            (Some(t), _) if t.kind == TriggerKind::When => self.gen.condition(scope, &t.expr, b),
+            (Some(t), _) if t.kind == TriggerKind::When => {
+                self.gen.condition(scope, &t.expr, true, b)
+            }
             (Some(t), Some(clock)) if t.kind == TriggerKind::After => {
                 b.i32_const(0);
                 b.f64_load(clock);
@@ -282,7 +284,7 @@ impl<'a> Machines<'_, '_, 'a> {
                 } => {
                     let other = else_body.as_deref().unwrap_or_default();
                     if is_known {
-                        self.gen.condition(scope, condition, b);
+                        self.gen.condition(scope, condition, true, b);
                         b.if_void();
                         self.steps(scope, then_body, true, b);
                         b.else_op();

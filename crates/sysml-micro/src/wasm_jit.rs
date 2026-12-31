@@ -19,6 +19,7 @@ use sysml_ir::{ActionNode, BodyStep, CalcDef, Formula, Model, RequirementDef, Sa
 use crate::check_types::SymIndex;
 use crate::infer::{unit_named, CalcSigs};
 use crate::lower::ProgramMeta;
+use crate::subject::{self, reads_subject};
 use crate::wasm_encode::{Body, FuncType, ValType, WasmModule};
 use crate::wasm_expr::{convert, names_in, require_math, Gen, Place, Scope, SimProblem};
 use crate::wasm_machine::{Machine, Machines};
@@ -239,10 +240,8 @@ impl<'m, 'a> Compiler<'m, 'a> {
             let saved_read = std::mem::take(&mut *self.gen.read.borrow_mut());
             b.i32_const(1);
             for scope in &scopes {
-                for constraint in &req.require_constraints {
-                    self.gen.condition(scope, constraint, &mut b);
-                    b.i32_and();
-                }
+                self.gen.requirement(scope, req, &mut b);
+                b.i32_and();
                 let bound = scope.bound.iter();
                 out.bound
                     .extend(bound.filter_map(|(name, place)| match place {
@@ -598,7 +597,7 @@ fn math_of(idx: &SymIndex<'_>) -> MathLib {
         formulas.push(&c.result_expr);
     }
     for (_, r) in &idx.user_reqs {
-        formulas.extend(&r.require_constraints);
+        formulas.extend(r.require_constraints.iter().chain(&r.assume_constraints));
         formulas.extend(r.attributes.iter().filter_map(|a| a.value.as_ref()));
     }
     for part in idx.parts.values() {
@@ -654,6 +653,22 @@ fn calc_body<'a>(gen: &Gen<'_, 'a>, c: &'a CalcDef) -> Body {
     b
 }
 
+impl<'a> Gen<'_, 'a> {
+    /// Whether `req` holds in `scope`: 1 or 0. It asks for nothing where one of its conditions is
+    /// not given.
+    fn requirement(&self, scope: &Scope<'a>, req: &'a RequirementDef, b: &mut Body) {
+        b.i32_const(1);
+        for constraint in &req.require_constraints {
+            self.condition(scope, constraint, true, b);
+            b.i32_and();
+        }
+        for assumed in &req.assume_constraints {
+            self.condition(scope, assumed, false, b);
+            b.i32_or();
+        }
+    }
+}
+
 /// The parts that say that they satisfy `req`: those that the system has, or if none does all of them.
 fn satisfied_by<'a>(gen: &Gen<'_, 'a>, req: &RequirementDef) -> Vec<(usize, Vec<&'a SatisfyStmt>)> {
     let objects = gen.objects;
@@ -673,14 +688,26 @@ fn satisfied_by<'a>(gen: &Gen<'_, 'a>, req: &RequirementDef) -> Vec<(usize, Vec<
     out
 }
 
-/// What the names of `req` mean for each part that satisfies it, or without any the values that it
-/// has itself.
+/// The parts that `req` is about when none says that it satisfies it: every one of its kind.
+fn subjects_of(gen: &Gen<'_, '_>, req: &RequirementDef) -> Vec<usize> {
+    let kind = req.subject.as_ref().map(|s| s.type_name.as_str());
+    let is_one = |o: &usize| {
+        let def = gen.objects.all[*o].def;
+        kind.is_some_and(|kind| gen.idx.specializes_or_eq(def, kind))
+    };
+    gen.objects.in_use().into_iter().filter(is_one).collect()
+}
+
+/// What the names of `req` mean for each part that satisfies it, or without any for each that it is
+/// about. One that reads no part has only the values that it has itself.
 fn requirement_scopes<'a>(gen: &Gen<'_, 'a>, req: &'a RequirementDef) -> Vec<Scope<'a>> {
     let Some(own) = gen.objects.of_def(&req.name) else {
         return Vec::new();
     };
-    let new_scope = || {
+    let new_scope = |subject: Option<usize>| {
         let mut scope = gen.scope_of(own);
+        scope.env.parts = subject::names_of(&req.subject);
+        scope.subject = subject;
         // With another value of an attribute, what is computed from it changes too.
         for (name, slot) in &gen.objects.all[own].values {
             if let Start::Formula(formula) = gen.objects.slots[*slot].start {
@@ -694,32 +721,47 @@ fn requirement_scopes<'a>(gen: &Gen<'_, 'a>, req: &'a RequirementDef) -> Vec<Sco
     let mut out: Vec<Scope<'a>> = Vec::new();
     for (object, satisfies) in satisfied_by(gen, req) {
         for satisfy in satisfies {
-            let mut scope = new_scope();
-            for binding in &satisfy.bindings {
-                let place = match (&binding.value, binding.total) {
-                    (_, Some(role)) => gen.objects.total(object, role).map(Place::Total),
-                    (Some(value), None) => {
-                        let path: Vec<&str> = value.split('.').map(str::trim).collect();
-                        let slot = gen.objects.slot(object, &path).map(Place::Slot);
-                        slot.ok_or_else(|| format!("`{}` has no value", value.as_str()))
-                    }
-                    _ => continue,
-                };
-                let place = place.unwrap_or_else(|problem| {
-                    gen.problem(&scope, problem);
-                    Place::Nothing
-                });
-                scope.bound.insert(binding.attribute.clone(), place);
-            }
-            if out.iter().all(|s| s.bound != scope.bound) {
+            let by = satisfy.by.iter().flat_map(|by| by.split('.'));
+            let mut by = by.filter(|name| *name != "self");
+            let part = by.try_fold(object, |part, name| gen.objects.child(part, name));
+            let mut scope = new_scope(part);
+            bind(gen, object, satisfy, &mut scope);
+            let is_same = |s: &Scope<'a>| s.bound == scope.bound && s.subject == scope.subject;
+            if !out.iter().any(is_same) {
                 out.push(scope);
             }
         }
     }
     if out.is_empty() {
-        out.push(new_scope());
+        out = match reads_subject(gen.idx, req) {
+            true => {
+                let parts = subjects_of(gen, req).into_iter();
+                parts.map(|o| new_scope(Some(o))).collect()
+            }
+            false => vec![new_scope(None)],
+        };
     }
     out
+}
+
+/// Puts the values that `satisfy` in `object` gives to the requirement in `scope`.
+fn bind<'a>(gen: &Gen<'_, 'a>, object: usize, satisfy: &'a SatisfyStmt, scope: &mut Scope<'a>) {
+    for binding in &satisfy.bindings {
+        let place = match (&binding.value, binding.total) {
+            (_, Some(role)) => gen.objects.total(object, role).map(Place::Total),
+            (Some(value), None) => {
+                let path: Vec<&str> = value.split('.').map(str::trim).collect();
+                let slot = gen.objects.slot(object, &path).map(Place::Slot);
+                slot.ok_or_else(|| format!("`{}` has no value", value.as_str()))
+            }
+            _ => continue,
+        };
+        let place = place.unwrap_or_else(|problem| {
+            gen.problem(scope, problem);
+            Place::Nothing
+        });
+        scope.bound.insert(binding.attribute.clone(), place);
+    }
 }
 
 fn is_part_param_calc(idx: &SymIndex<'_>, c: &CalcDef) -> bool {

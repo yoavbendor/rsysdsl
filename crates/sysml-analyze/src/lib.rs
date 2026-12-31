@@ -34,6 +34,7 @@ mod requirement_checks;
 pub mod review;
 pub mod roles;
 pub mod safety_report;
+mod satisfied_parts;
 pub mod sw_rules;
 pub mod tbd;
 #[cfg(test)]

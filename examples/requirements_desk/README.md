@@ -38,10 +38,16 @@ abstract part, marked `@tbd`, with each value that a requirement limits. The tab
 | Two different units | the same value in `[kg]` and in `[W]` |
 | Copy | the same limit on the same value, also in another unit: 8 h and 480 min; or the same sentence |
 | Already covered | a limit that another requirement makes tighter |
+| Design misses it | the item is modelled, and its value is beyond the limit |
+| Text and limit differ | the text says 42 kg or two hours, and the formula `45.0 [kg]` or `120.0 [s]` |
+| Never applies | the conditions of one requirement exclude each other |
 | Not testable | no `require` ("stops quickly"), or a `require` with a value that nothing gives |
 | Not traceable | a requirement about no item, or without an ID |
 | No source | nothing says where the requirement comes from |
 | Two spellings? | `Battery` and `Batery` |
+
+A requirement that holds only sometimes says when: `assume isRaining; require speed <= 1.0 [m/s]`. One with
+`assume not isRaining` may then ask for the opposite.
 
 What `rsysdsl check` finds in every model is shown too: units that do not fit, an ID that is used twice, logic that
 contradicts itself.

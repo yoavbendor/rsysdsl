@@ -78,6 +78,23 @@ impl Formula {
         names
     }
 
+    /// What it reads of `owner`: `battery.voltage` for `uav.battery.voltage` of `uav`.
+    pub fn features_of(&self, owner: &str) -> Vec<String> {
+        let Ok(tree) = self.tree() else {
+            return Vec::new();
+        };
+        let (mut out, mut open) = (Vec::new(), vec![tree]);
+        while let Some(e) = open.pop() {
+            match e {
+                Expr::Ref(path) if path.len() > 1 && path[0] == owner => {
+                    out.push(path[1..].join("."));
+                }
+                _ => open.extend(e.parts()),
+            }
+        }
+        out
+    }
+
     /// Whether it calls the calculation `name`.
     pub fn calls(&self, name: &str) -> bool {
         let called = |n: &NameIn| n.is_called && segments(n.text).last() == Some(&name);

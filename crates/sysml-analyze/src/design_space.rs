@@ -10,7 +10,8 @@
 //!   of the attribute. The range applies
 //!   to the owning definition (every instance of it).
 //! * **Constraints:** every `require constraint` of a requirement that a part satisfies **with
-//!   bindings** (D6), split into its top-level `and` atoms, evaluated at every instance of the
+//!   bindings** (D6), or that reads a value of its subject (`drone.mass`), split into its
+//!   top-level `and` atoms, evaluated at every instance of the
 //!   satisfying definition reached from the top-level context parts, with the bound attributes
 //!   taken from the design (a feature path in the satisfying part, or a budget rollup total of
 //!   its subtree). Unbound evidence attributes stay unknown and are reported as `unbound`;
@@ -582,7 +583,7 @@ impl<'m> DesignSpace<'m> {
                     continue;
                 };
                 let rid = req.short_name.clone().unwrap_or_else(|| req.name.clone());
-                if s.bindings.is_empty() {
+                if s.bindings.is_empty() && req.reads_of_subject().is_empty() {
                     let label = format!("{rid} ({}) satisfied by {}", req.name, d.name);
                     if !unbound_requirements.contains(&label) {
                         unbound_requirements.push(label);
@@ -1013,8 +1014,8 @@ impl<'m> DesignSpace<'m> {
                 )],
             };
         };
-        let mut scope = RequirementScope::new(m, req);
         let part = PartScope::new(idx, inst);
+        let mut scope = RequirementScope::new(m, req).about(satisfier(sat, idx, inst));
         for b in &sat.bindings {
             let v = match (&b.value, b.total) {
                 (_, Some(role)) => {
@@ -1218,6 +1219,17 @@ fn margin_of(
     slack.value_in(&comparison_meta(atom, scope, bound).0)
 }
 
+/// The part that `sat` is about: `inst`, or what `by battery.cell` names in it.
+fn satisfier<'i, 'a>(
+    sat: &sysml_ir::SatisfyStmt,
+    idx: &'i RoleIndex<'a>,
+    inst: &'a PartDef,
+) -> Option<PartScope<'i, 'a>> {
+    let path = sat.by.as_deref().filter(|by| *by != "self");
+    let mut path = path.iter().flat_map(|by| by.split('.'));
+    path.try_fold(PartScope::new(idx, inst), |p, name| p.part(name))
+}
+
 /// Unit and limit attribute of a comparison atom: the unit of the limit, if it has one. The limit is a side that is a plain reference
 /// to an unbound, non-evidence requirement attribute with a literal value.
 fn comparison_meta(
@@ -1240,10 +1252,15 @@ fn comparison_meta(
         (!bound.contains(n.as_str()) && !scope.is_evidence(&n) && scope.literal_of(&n).is_some())
             .then_some(n)
     };
+    let written = |e: &Expr| match e {
+        Expr::WithUnit(_, unit) => Some(unit.clone()),
+        _ => None,
+    };
     let unit = [is_limit(r), is_limit(l), name(l), name(r)]
         .into_iter()
         .flatten()
         .find_map(|n| scope.unit_of(&n))
+        .or_else(|| written(r).or_else(|| written(l)))
         .unwrap_or_default();
     let upper = matches!(op, BinOp::Le | BinOp::Lt);
     // `x <= L` / `L >= x`: raising L relaxes; `L <= x` / `x >= L`: lowering L relaxes.
