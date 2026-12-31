@@ -6,6 +6,7 @@ For people and coding agents that write models. You need the program `rsysdsl` a
 | --- | --- |
 | `rsysdsl new m.msysml` | writes the model below to a file, for you to change |
 | `rsysdsl check m.msysml` | reads and checks the model, in well under a second: do it after every step |
+| `rsysdsl check -` | checks a text on standard input, so that it can be tried before it is written; `check m.msysml --patch -` tries a change on a file |
 | `rsysdsl review --requirements m.msysml` | reviews requirements that have no design yet: contradictions, copies, what cannot be tested or traced |
 | `rsysdsl run m.msysml --steps 600 --dt 0.1` | compiles the model to WebAssembly and runs it here: values, modes and requirements |
 | `rsysdsl run m.msysml --steps 0 --emit-wasm m.wasm` | writes the compiled WebAssembly binary |

@@ -478,7 +478,8 @@ pub(crate) fn cmd_new(a: NewArgs, tool: &Tool) -> Outcome {
 
 #[derive(clap::Args)]
 pub(crate) struct CheckArgs {
-    /// Path to the model crate directory or `.msysml` file (defaults to current directory `.`).
+    /// Path to the model crate directory or `.msysml` file (defaults to current directory `.`),
+    /// or `-` for the text of a `.msysml` model on standard input.
     #[arg(default_value = ".")]
     dir: PathBuf,
 
@@ -486,7 +487,7 @@ pub(crate) struct CheckArgs {
     #[arg(long)]
     no_lint: bool,
 
-    /// Overlay `.msysml` patch file(s) after loading the base `.msysml` model.
+    /// Overlay `.msysml` patch file(s) after loading the base `.msysml` model; `-` is standard input.
     #[arg(long)]
     patch: Vec<PathBuf>,
 
@@ -508,8 +509,11 @@ pub(crate) struct CheckArgs {
 }
 
 pub(crate) fn cmd_check(a: CheckArgs, tool: &Tool) -> Outcome {
-    let is_msysml = crate::source::is_msysml(&a.dir);
-    let done = if a.baseline.is_some() && a.freeze.is_empty() {
+    let is_msysml = check::is_stdin(&a.dir) || crate::source::is_msysml(&a.dir);
+    let inputs = std::iter::once(&a.dir).chain(&a.patch);
+    let done = if inputs.filter(|p| check::is_stdin(p)).count() > 1 {
+        Err("`-` can be given once: standard input has one text".into())
+    } else if a.baseline.is_some() && a.freeze.is_empty() {
         Err("`--baseline` compares nothing without `--freeze <PACKAGE>`".into())
     } else if is_msysml && !a.freeze.is_empty() && a.baseline.is_none() && a.patch.is_empty() {
         Err("`--freeze` needs a `--baseline <FILE>` to compare with, or a `--patch`".into())
