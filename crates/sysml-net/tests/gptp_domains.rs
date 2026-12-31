@@ -709,6 +709,7 @@ fn domains_of_port_times(net: &Network, port: &str) -> Vec<u8> {
             unreachable!("the run gives the times")
         }
         fn record_with_times(&mut self, _: &CaptureRecord, t: CaptureTimes) -> std::io::Result<()> {
+            assert_eq!(t.host_utc_ns, None, "nobody asked for it");
             self.0.borrow_mut().push(t.port_tai.unwrap().0);
             Ok(())
         }
