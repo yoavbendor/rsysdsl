@@ -77,6 +77,10 @@ fn in_requirement(reqs: &Requirements, r: &Requirement, tokens: &[Token]) -> Vec
     let mut names: BTreeMap<String, &Kind> = BTreeMap::new();
     let mut at = open + 1;
     while at < tokens.len() {
+        if is_word(&tokens[at], "exposes") && !is_declared(&tokens[at - 1]) {
+            at += exposed_len(&tokens[at..]);
+            continue;
+        }
         let path = dotted(&tokens[at..]);
         let len = (path.len() * 2).max(2) - 1;
         let is_used = !path.is_empty() && !is_declared(&tokens[at - 1]);
@@ -119,6 +123,22 @@ fn in_requirement(reqs: &Requirements, r: &Requirement, tokens: &[Token]) -> Vec
         });
     }
     out
+}
+
+fn is_word(token: &Token, word: &str) -> bool {
+    matches!(&token.kind, Tok::Ident(w) if w == word)
+}
+
+/// How many tokens `exposes a, Battery.mass` has.
+fn exposed_len(tokens: &[Token]) -> usize {
+    let mut len = 1;
+    loop {
+        len += (dotted(&tokens[len..]).len() * 2).max(1) - 1;
+        match tokens.get(len) {
+            Some(t) if t.kind == Tok::Sym(',') => len += 1,
+            _ => return len,
+        }
+    }
 }
 
 /// Whether the model has `q`, or gets it here.
@@ -202,6 +222,7 @@ fn attr(name: &str, kind: &Kind, reason: Option<&str>) -> String {
 fn new_items(reqs: &Requirements) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut seen = BTreeSet::new();
+    let exposed: Vec<_> = reqs.all.iter().flat_map(|r| reqs.exposed(r)).collect();
     for r in reqs.all.iter().chain(&reqs.concerns) {
         let named = r.items.iter().chain(r.people());
         for item in named.filter(|i| !reqs.is_modelled(i)) {
@@ -212,11 +233,15 @@ fn new_items(reqs: &Requirements) -> BTreeMap<String, Vec<String>> {
             let by = |r: &&Requirement| r.items.contains(item) || r.people().any(|p| p == item);
             let all = reqs.all.iter().chain(&reqs.concerns);
             let labels: Vec<_> = all.filter(by).map(|r| r.label()).collect();
-            let mut values: BTreeMap<String, (&Kind, Vec<&str>)> = BTreeMap::new();
+            let mut values: NewValues = BTreeMap::new();
             for r in &reqs.all {
                 for (q, kind) in r.quantities.iter().filter(|(q, _)| q.item == *item) {
-                    let name = q.name.replace('.', "_");
+                    let out = if exposed.contains(q) { "out " } else { "" };
+                    let name = (q.name.replace('.', "_"), out);
                     let known = values.entry(name).or_insert((kind, Vec::new()));
+                    if *known.0 == Kind::Unsure {
+                        known.0 = kind;
+                    }
                     known.1.push(r.label());
                 }
             }
@@ -231,10 +256,13 @@ fn new_items(reqs: &Requirements) -> BTreeMap<String, Vec<String>> {
     out
 }
 
-fn new_item(item: &str, labels: &str, values: &BTreeMap<String, (&Kind, Vec<&str>)>) -> String {
-    let attrs = values.iter().map(|(name, (kind, by))| {
+/// By name, and `out ` if it is exposed: the kind, and the requirements that name it.
+type NewValues<'a> = BTreeMap<(String, &'a str), (&'a Kind, Vec<&'a str>)>;
+
+fn new_item(item: &str, labels: &str, values: &NewValues) -> String {
+    let attrs = values.iter().map(|((name, out), (kind, by))| {
         format!(
-            "\n    {}",
+            "\n    {out}{}",
             attr(name, kind, Some(&format!("limited by {}", by.join(", "))))
         )
     });

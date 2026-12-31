@@ -177,9 +177,11 @@ const KINDS = {
   req_looser_than_parent: ["Looser than its parent", "clash"], req_parts_exceed_whole: ["Parts exceed the whole", "clash"],
   req_no_stakeholder: ["Nobody wants it", "trace"], req_no_test: ["No test", "test"], test_without_verdict: ["Test has no verdict", "test"],
   test_measures_other: ["Tests another value", "test"], test_passes_too_easily: ["Test passes too easily", "test"], refines_loop: ["Comes from itself", "trace"],
-  satisfied_and_not: ["Satisfied and not", "clash"], logic_tradeoff: ["Trade-off", "other"], parse_error: ["Cannot be read", "other"],
+  req_value_hidden: ["Cannot be seen", "see"], test_cannot_see: ["Test cannot see it", "see"], req_not_exposed: ["Design hides it", "see"],
+  test_misses_value: ["Test misses a value", "see"], req_seen_or_hidden: ["Question", "see"], req_no_unit: ["Question: which unit?", "other"],
+  bad_exposes: ["Exposes what is not there", "see"], satisfied_and_not: ["Satisfied and not", "clash"], logic_tradeoff: ["Trade-off", "other"], parse_error: ["Cannot be read", "other"],
 };
-const COUNTERS = [["clash", "contradictions", "bad"], ["copy", "copies", "warn"], ["test", "not testable", "warn"], ["trace", "not traceable", "warn"], ["other", "other findings", "warn"]];
+const COUNTERS = [["clash", "contradictions", "bad"], ["copy", "copies", "warn"], ["test", "not testable", "warn"], ["trace", "not traceable", "warn"], ["see", "not observable", "warn"], ["other", "other findings", "warn"]];
 
 let wasm, seen = null, last = null, only = "", at = -1, fileName = "requirements.msysml";
 
@@ -226,7 +228,7 @@ function check() {
 
 /* The text and its marks */
 
-const TOKENS = /(\/\/.*$)|("(?:[^"\\]|\\.)*"?)|(\[[^\]"]*\])|\b(pkg|req|on|require|attr|part|abstract|item|port|state|calc|action|logic|enum|import|satisfy|verify|verifies|by|bind|and|or|not|if|then|else)\b/g;
+const TOKENS = /(\/\/.*$)|("(?:[^"\\]|\\.)*"?)|(\[[^\]"]*\])|\b(pkg|req|on|require|attr|part|abstract|item|port|state|calc|action|logic|exposes|assume|out|private|refines|stakeholder|actor|concern|pass|enum|import|satisfy|verify|verifies|by|bind|and|or|not|if|then|else)\b/g;
 const colored = (s) => {
   let out = "", from = 0;
   for (const m of s.matchAll(TOKENS)) {
@@ -367,7 +369,8 @@ function drawValue(v) {
   } else if (low) bar = `<div class="track"><i style="left:30%;right:0"></i>${at(low, 30, "≥")}</div>`;
   else if (high) bar = `<div class="track"><i style="left:0;width:70%"></i>${at(high, 70, "≤")}</div>`;
   const none = v.is_empty ? `<div class="none-text">No value is left: ${esc(low.by)} and ${esc(high.by)}</div>` : "";
-  return `<div class="value"><span>${esc(v.name)}${unit}</span>${bar}${none}</div>`;
+  const seen = v.is_seen === undefined ? "seen from outside?" : v.is_seen ? "seen from outside" : "hidden inside";
+  return `<div class="value"><span>${esc(v.name)}${unit}<br><span class="${v.is_seen === false ? "no" : "quiet"}">${seen}</span></span>${bar}${none}</div>`;
 }
 
 function drawTable() {

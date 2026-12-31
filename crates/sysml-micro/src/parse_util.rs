@@ -383,6 +383,7 @@ fn is_stmt_stop_kw(kw: &str) -> bool {
             | "initial"
             | "attr"
             | "require"
+            | "exposes"
             | "logic"
             | "logic_rule"
             | "logic_fact"
@@ -480,6 +481,7 @@ pub(crate) fn parse_attr_decl(
         name,
         redefines,
         direction,
+        is_private: false,
         type_name,
         value,
         unit,
@@ -489,6 +491,28 @@ pub(crate) fn parse_attr_decl(
         is_evidence,
         doc,
     })
+}
+
+/// `attr x`, `out attr x` or `private attr x`; none, and nothing is read, if something else follows.
+pub(crate) fn parse_opt_attr(
+    c: &mut Cursor,
+    doc: &Option<String>,
+) -> Result<Option<AttrDecl>, (usize, String)> {
+    let saved = c.pos;
+    let is_private = c.eat_kw("private");
+    let direction = match is_private {
+        true => None,
+        false if c.eat_kw("out") => Some(Direction::Out),
+        false if c.eat_kw("in") => Some(Direction::In),
+        false => c.eat_kw("inout").then_some(Direction::InOut),
+    };
+    if !c.eat_kw("attr") {
+        c.pos = saved;
+        return Ok(None);
+    }
+    let mut attr = parse_attr_decl(c, direction, doc.clone())?;
+    attr.is_private = is_private;
+    Ok(Some(attr))
 }
 
 pub(crate) fn parse_attr_value(c: &mut Cursor) -> Result<AttrValue, (usize, String)> {

@@ -120,6 +120,8 @@ pkg Cooler {
 | a requirement met by a value of a part inside | inside the part: `satisfy R id: "R-1" by fan (bind actual = fan.speed)` |
 | a requirement on a value of the part itself | `req Light "R-2" on Fan { require mass <= 2.0 [kg] }`: the `mass` of every `Fan` that satisfies it, with no `bind`; also `fan.mass` |
 | a requirement that holds only sometimes | `req Slow "R-3" on Drone { assume isRaining; require speed <= 1.0 [m/s] }` |
+| a value that is seen from outside, or hidden inside | `out attr speed = 1.0 [m/s]`, `private attr speed = 1.0 [m/s]`; a port that has it shows it too |
+| a requirement that a value can be measured | `req Access "R-4" on Fan { exposes speed; }`: a `Fan` with neither `out attr speed` nor a port for it is reported |
 | a formula | `calc heat(p: W, t: s) -> J { p * t }`, with `let x = ...;` before the result |
 | functions | `sqrt abs min max floor round sin cos tan pow`, and `if a > b then a else b` |
 | an action | `action Heat(h: &mut Heater) { h.power = 5.0; h.count = h.count + 1.0 }`: assignments, and steps |

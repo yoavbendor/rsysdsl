@@ -5,6 +5,7 @@ use super::levels::Levels;
 use super::limits::{statements, Demand};
 use super::reqs::{Quantity, Requirements, Test};
 use super::{warning, warning_on, Finding};
+use crate::ast::AttrValue;
 
 pub(crate) fn check(reqs: &Requirements) -> Vec<Finding> {
     let mut out: Vec<_> = reqs.tests.iter().flat_map(|t| of_test(reqs, t)).collect();
@@ -49,7 +50,17 @@ fn of_test(reqs: &Requirements, test: &Test) -> Vec<Finding> {
                     ),
                     "make the limit of the test as strict as that of the requirement",
                 ),
-                _ => continue,
+                _ => match not_looked_at(reqs, &demand.demand, &measured) {
+                    Some(q) => (
+                        "test_misses_value",
+                        format!(
+                            "`{name}` does not look at `{q}`, which `{}` in line {} compares: `{}`",
+                            place.label, place.line, demand.text
+                        ),
+                        "capture both and compare them in `pass if`",
+                    ),
+                    None => continue,
+                },
             };
             let mut f = warning_on(path, code, problem, fix);
             f.with = vec![place.clone()];
@@ -57,6 +68,21 @@ fn of_test(reqs: &Requirements, test: &Test) -> Vec<Finding> {
         }
     }
     out
+}
+
+/// A value that `demand` compares, and that is neither measured nor given by the design.
+fn not_looked_at<'d>(
+    reqs: &Requirements,
+    demand: &'d Demand,
+    measured: &[&super::limits::Statement],
+) -> Option<&'d Quantity> {
+    let is_measured = |q: &Quantity| measured.iter().any(|s| of(&s.demand).contains(&q));
+    let is_given = |q: &Quantity| {
+        let value = reqs.declared_value(q).map(|a| &a.value);
+        matches!(value, Some(AttrValue::Expr(_)))
+    };
+    let mut all = of(demand).into_iter();
+    all.find(|q| !is_measured(q) && !is_given(q))
 }
 
 /// The values that `demand` is about.

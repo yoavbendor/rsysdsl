@@ -57,6 +57,8 @@ pub mod door_requirements {
   `#[sysml::tbd(reason = "...")]` and satisfy the requirement on it.
 - When does the test pass? `#[sysml::pass_if("robot.mass <= 60.0 [kg]")]` on the verification, with
   `#[sysml::subject(name = "robot", ty = Robot)]`.
+- Can the measured value be seen from outside? `#[sysml::attr(direction = "out", ...)]` is an output, and
+  `#[sysml::attr(private, ...)]` is hidden: no requirement can name it, so show it with a port.
 - Who wants it, and which requirement it comes from: `stakeholder`, `actor`, `concern`, `derivation` in
   `references/AUTHORING.md`. Write them when the source says so.
 - In another package than the part: the part's module needs `use super::requirements::*;`.

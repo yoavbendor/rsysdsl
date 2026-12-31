@@ -11,17 +11,20 @@ mod complete;
 mod levels;
 mod limits;
 mod names;
+mod observe;
 mod reqs;
 mod tests_of;
 mod words;
 
 use serde::Serialize;
 
+use crate::check_types::SymIndex;
 use crate::diag::MicroDiagnostic;
 use crate::net_block::split_net;
 use crate::parser::parse_script;
 use crate::session::MicroSession;
 use crate::source_map::SourceMap;
+pub(crate) use reqs::is_usage_of;
 use reqs::Requirements;
 
 /// What was found in a set of requirements.
@@ -92,6 +95,9 @@ pub struct ReviewedValue {
     pub high: Option<Limit>,
     /// No value is left.
     pub is_empty: bool,
+    /// Whether it can be seen from outside, if something says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_seen: Option<bool>,
 }
 
 /// `at` in the unit of the value, and the requirement that says it.
@@ -119,6 +125,11 @@ pub fn review_requirements(source: &str) -> RequirementReview {
     let complete = complete::complete(source, &script, &reqs);
     let mut session = MicroSession::new();
     let report = session.apply_patch(&complete.for_check, false);
+    let model = session.model();
+    let idx = SymIndex::build(&model);
+    if report.ok {
+        found.extend(observe::check(&reqs, &idx));
+    }
     let known: Vec<_> = report.diagnostics.into_iter().collect();
     let known = known.into_iter().filter(|d| complete.is_of_the_source(d));
     let mut findings = located(found, &script.source);
@@ -131,7 +142,7 @@ pub fn review_requirements(source: &str) -> RequirementReview {
         is_read: true,
         findings,
         requirements: reqs.reviewed(),
-        items: compare::items(&reqs),
+        items: compare::items(&reqs, &idx),
         model: complete.model + &net.map_or(String::new(), |net| format!("\n{}\n", net.trim())),
         sysml: report.ok.then(|| session.emit_sysml()),
     }

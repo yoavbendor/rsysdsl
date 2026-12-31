@@ -241,7 +241,10 @@ pub(crate) enum AttrValue {
 pub(crate) struct AttrDecl {
     pub name: String,
     pub redefines: bool,
+    /// `out attr`: seen from outside.
     pub direction: Option<Direction>,
+    /// `private attr`: hidden inside.
+    pub is_private: bool,
     pub type_name: Option<String>,
     pub value: AttrValue,
     pub unit: Option<UnitSpec>,
@@ -407,6 +410,8 @@ pub(crate) struct ReqDecl {
     /// When it applies: where one of these is not given, it asks for nothing.
     pub assumes: Vec<String>,
     pub logic_lines: Vec<String>,
+    /// `exposes Battery.temperature;`: values that have to be seen from outside.
+    pub exposes: Vec<Vec<String>>,
     pub tbd: Option<TbdSpec>,
     /// The requirements that this one comes from.
     pub refines: Vec<String>,

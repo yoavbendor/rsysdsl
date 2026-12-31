@@ -23,7 +23,9 @@ pub(crate) fn check(reqs: &Requirements) -> Vec<Finding> {
             let fix = format!("name what is measured, `require {subject}.temperature <= limit`, or give `{name}` a value in the `bind` of a `satisfy`");
             out.push(warning(reqs, at, "req_measures_nothing", problem, &fix));
         }
-        for q in r.quantities.keys() {
+        // What `exposes` names is checked in every model.
+        let exposed = reqs.exposed(r);
+        for q in r.quantities.keys().filter(|q| !exposed.contains(q)) {
             if let Some(part) = reqs.parts.get(q.item.as_str()) {
                 let is_there = q.name.contains('(') || reqs.declared_value(q).is_some();
                 if !is_there {

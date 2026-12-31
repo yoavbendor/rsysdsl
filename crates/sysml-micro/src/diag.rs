@@ -41,6 +41,18 @@ impl MicroDiagnostic {
         }
     }
 
+    pub(crate) fn info(
+        code: impl Into<String>,
+        element: impl Into<String>,
+        problem: impl Into<String>,
+        fix: impl Into<String>,
+    ) -> Self {
+        Self {
+            severity: Severity::Info,
+            ..Self::warning(code, element, problem, fix)
+        }
+    }
+
     pub(crate) fn warning(
         code: impl Into<String>,
         element: impl Into<String>,

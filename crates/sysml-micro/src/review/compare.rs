@@ -7,9 +7,11 @@ use sysml_core::units::{DimKind, DimVal};
 use super::applies::Applies;
 use super::levels::Levels;
 use super::limits::{designed, statements, Demand, Statement, Sum};
+use super::observe;
 use super::reqs::{Kind, Quantity, Requirement, Requirements};
 use super::{warning, Finding, Limit, ReviewedItem, ReviewedValue};
 use crate::ast::AttrValue;
+use crate::check_types::SymIndex;
 
 /// One statement of requirement `at`.
 pub(crate) struct Said<'a> {
@@ -438,7 +440,7 @@ impl Clash<'_> {
 }
 
 /// The items that the requirements name, with what they leave of each value.
-pub(crate) fn items(reqs: &Requirements) -> Vec<ReviewedItem> {
+pub(crate) fn items(reqs: &Requirements, idx: &SymIndex) -> Vec<ReviewedItem> {
     let applies = Applies::of(reqs);
     let said = all_said(reqs, |at| reqs.all[at].is_strict() && applies.is_always(at));
     let ranges = ranges(said.iter());
@@ -458,9 +460,9 @@ pub(crate) fn items(reqs: &Requirements) -> Vec<ReviewedItem> {
             out[i].requirements.push(reqs.place(at));
             for (quantity, kind) in r.quantities.iter().filter(|(q, _)| q.item == *name) {
                 if !out[i].values.iter().any(|v| v.name == quantity.name) {
-                    out[i]
-                        .values
-                        .push(value(reqs, quantity, kind, ranges.get(quantity)));
+                    let is_seen = observe::is_seen(idx, quantity);
+                    let value = value(reqs, quantity, kind, ranges.get(quantity));
+                    out[i].values.push(ReviewedValue { is_seen, ..value });
                 }
             }
         }
@@ -486,5 +488,6 @@ fn value(reqs: &Requirements, q: &Quantity, kind: &Kind, range: Option<&Range>) 
         low: range.low.map(limit),
         high: range.high.map(limit),
         is_empty: both.is_some_and(|(low, high)| is_apart(low, high)),
+        is_seen: None,
     }
 }

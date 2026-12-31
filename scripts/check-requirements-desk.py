@@ -26,7 +26,7 @@ def wait_for_findings(page, count: int) -> None:
 
 def check_the_robot(page) -> None:
     """The first text has problems, and the cursor stands at the first of them."""
-    wait_for_findings(page, 8)
+    wait_for_findings(page, 9)
     assert findings(page)[0] == "Contradiction", findings(page)
     assert page.evaluate(CURSOR) == 14, f"cursor in line {page.evaluate(CURSOR)}"
     assert page.evaluate("document.activeElement.id") == "text"
@@ -37,12 +37,12 @@ def check_the_robot(page) -> None:
     # Line 20 is corrected: the next finding is the one after it, not the first of all.
     page.keyboard.press("F3")
     page.evaluate("() => document.execCommand('insertText', false, 'other')")
-    page.wait_for_function("() => document.querySelectorAll('#findings .finding').length === 7", timeout=5000)
+    page.wait_for_function("() => document.querySelectorAll('#findings .finding').length === 8", timeout=5000)
     assert page.evaluate(CURSOR) == 20, "an edit leaves the cursor where it is"
     page.keyboard.press("F3")
     assert page.evaluate(CURSOR) == 29, "F3 goes on from the cursor"
     page.select_option("#sample", "robot")
-    wait_for_findings(page, 8)
+    wait_for_findings(page, 9)
     assert page.locator("#marks .row.bad u").count() == 2, "each contradiction is underlined"
 
 
@@ -65,7 +65,7 @@ def check_typing(page) -> None:
     """While somebody types, the marks are new and the cursor stays."""
     page.evaluate(TYPE, "pkg P {\n  req A \"R-1\" on Door { require\n}")
     page.wait_for_function("() => document.getElementById('counts').textContent.includes('cannot be read')", timeout=5000)
-    page.evaluate(TYPE, 'pkg P {\n  /// Source: letter.\n  req A "R-1" on Door { require width >= 0.9 [m] }\n}')
+    page.evaluate(TYPE, 'pkg P {\n  /// Source: letter.\n  req A "R-1" on Door { exposes width; require width >= 0.9 [m] }\n}')
     page.wait_for_function("() => document.querySelector('#findings .good')", timeout=5000)
     # A text of somebody else runs nothing in the page.
     page.evaluate(TYPE, 'pkg P {\n  /// <img src=x onerror="window.hacked = 1">\n  req A "R-1" {}\n}')
