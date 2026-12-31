@@ -1,0 +1,53 @@
+# Requirements desk
+
+A page for people who write requirements. On the left is the text of the requirements in `.msysml`; the right side says,
+while they write, which of them contradict each other, say the same, or cannot be tested or traced. All of it runs in the
+browser, and no text leaves it.
+
+```sh
+python3 scripts/build-requirements-desk.py -o requirements-desk.html
+```
+
+The page is one file and works offline. `F8` goes to the next finding, `Shift+F8` to the one before. When a text is
+opened, the cursor stands at its first finding; while somebody types, it stays where it is.
+
+## How a requirement names what it is about
+
+```msysml
+pkg Robot {
+  /// Source: customer letter, 1.1: "The battery weighs at most 5 kg."
+  req BatteryMass "SYS-001" on Battery { require mass <= 5.0 [kg] }
+
+  /// Source: customer letter, 1.2: "Battery and drive weigh at most 12 kg."
+  req MassOfBoth "SYS-002" { require Battery.mass + Drive.mass <= 12.0 [kg] }
+}
+```
+
+Nobody has to model `Battery` or `Drive` first. An item that is named and not modelled is added to the model as an
+abstract part, marked `@tbd`, with each value that a requirement limits. The tab "Model" shows that text, and saves it as
+`.msysml` or SysML v2 for the design to go on from.
+
+## What it finds
+
+| Finding | Example |
+| --- | --- |
+| Contradiction | `speed <= 1.5 [m/s]` and `speed >= 1.8 [m/s]`; two parts of 35 kg and 30 kg in a whole of 60 kg; `isLocked` and `not isLocked` |
+| Impossible | one requirement whose own limits exclude each other |
+| Trade-off | the same, when one of the two is a goal and not required |
+| Two different units | the same value in `[kg]` and in `[W]` |
+| Copy | the same limit on the same value, also in another unit: 8 h and 480 min; or the same sentence |
+| Already covered | a limit that another requirement makes tighter |
+| Not testable | no `require` ("stops quickly"), or a `require` with a value that nothing gives |
+| Not traceable | a requirement about no item, or without an ID |
+| No source | nothing says where the requirement comes from |
+| Two spellings? | `Battery` and `Batery` |
+
+What `rsysdsl check` finds in every model is shown too: units that do not fit, an ID that is used twice, logic that
+contradicts itself.
+
+Only limits on sums of values are compared: `2.0 * a + b <= 5.0 [kg]`. The table of requirements says which ones have a
+limit that is not compared, such as a product of two values or an `if`.
+
+A text with a `net` block (a network) cannot be read here; put its requirements in a file of their own.
+
+The review itself is `sysml_micro::review_requirements`; its tests are in `crates/sysml-micro/tests/review_requirements.rs`.

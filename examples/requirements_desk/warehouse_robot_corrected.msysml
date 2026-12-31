@@ -1,0 +1,43 @@
+// Requirements of a warehouse robot, as a customer could send them.
+// The problems of the first version are solved.
+pkg WarehouseRobot {
+  /// Source: customer letter, 1.1: "The robot weighs at most 60 kg."
+  req RobotMass "SYS-001" on Robot { require mass <= 60.0 [kg] }
+
+  /// Source: customer letter, 1.2: "It carries 40 kg."
+  req Payload "SYS-002" on Robot { require payload >= 40.0 [kg] }
+
+  /// Source: safety standard, 4.2: "It is not faster than 1.5 m/s near people."
+  req SpeedNearPeople "SYS-003" on Drive { require speed <= 1.5 [m/s] }
+
+  /// Source: customer letter, 1.3, as changed: "In the aisles without people, 1.8 m/s."
+  req TourSpeed "SYS-004" on Drive { require aisleSpeed >= 1.8 [m/s] }
+
+  /// Source: customer letter, 2.1: "One charge lasts 8 hours."
+  req Endurance "SYS-005" on Battery { require runtime >= 8.0 [h] }
+
+  /// Source: mechanics: "The battery is at least 28 kg."
+  req BatteryMass "SYS-007" on Battery { require mass >= 28.0 [kg] }
+
+  /// Source: mechanics: "Frame and drive are at least 30 kg."
+  req FrameMass "SYS-008" on Frame { require mass >= 30.0 [kg] }
+
+  /// Source: customer letter, 1.1: "All of it stays under the 60 kg."
+  req MassOfAll "SYS-009" { require Battery.mass + Frame.mass <= 60.0 [kg] }
+
+  /// Source: safety standard, 5.1: "The brake holds without power."
+  req HoldingBrake "SYS-010" on Brake { require holdsWithoutPower }
+
+  /// Source: customer letter, 3.1: "The robot stops quickly when someone steps in its way."
+  /// Agreed with the customer: within 0.4 s.
+  req StopQuickly "SYS-011" on Brake { require stoppingTime <= 0.4 [s] }
+
+  /// Source: customer letter, 3.4: "Nobody has to train for more than a day."
+  req Training "SYS-012" on OperatorPanel { require trainingTime <= 8.0 [h] }
+
+  /// Source: battery team: "The cells stay below 60 °C."
+  req CellTemperature "SYS-013" on Battery { require temperature <= 333.0 [K] }
+
+  /// Source: customer letter, 1.5: "The robot weighs 100 kg at most with its load."
+  req LoadedMass "SYS-014" on Robot { require mass + payload <= 100.0 [kg] }
+}

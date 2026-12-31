@@ -1,0 +1,4 @@
+pkg MySystem {
+  /// Source: where it comes from: "The pump delivers at least 2 litres per second."
+  req FlowRate "SYS-001" on Pump { require flow >= 0.002 [m^3/s] }
+}

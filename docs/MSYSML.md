@@ -205,6 +205,13 @@ bytes. `[ ]` around a unit, `:` after a name and `,` between ports are allowed.
 | `group "video"`, `broadcast` | sent once to all with the same group, or to all |
 | `group_mac "01:00:5e:00:00:07"`, `udp_multicast "239.0.0.7" 5000` | the address of a `group`; if not given, it is chosen |
 
+## Requirements before there is a design
+
+A requirement may name an item that nobody has modelled: `req BatteryMass "SYS-001" on Battery { require mass <= 5.0 [kg] }`.
+The [requirements desk](../examples/requirements_desk/README.md) is a page that reviews such a text while it is written:
+contradictions, copies, and what cannot be tested or traced. It adds the items that are named as abstract parts marked
+`@tbd`, and saves the model for the design to go on from.
+
 ## Try it
 
 ```sh

@@ -324,6 +324,11 @@ jobs:
             --wasm target/wasm32-unknown-unknown/release/msysml_playground.wasm
           cargo test --release -p sysml-cli --test net_wasm_pipe -- --include-ignored
 
+      - name: Build and check the page that reviews requirements (WebAssembly)
+        run: |
+          python3 scripts/build-requirements-desk.py -o _site/requirements-desk.html
+          python3 scripts/check-requirements-desk.py _site/requirements-desk.html
+
       # A copy to look at. No reason to fail when the account's artifact storage is full.
       - name: Upload showcase artifact for review
         continue-on-error: true

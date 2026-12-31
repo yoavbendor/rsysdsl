@@ -20,6 +20,7 @@ members = [
     "examples/networked_sensors",
     "examples/network_live",
     "examples/msysml_playground",
+    "examples/requirements_desk",
     "examples/showcase",
     "examples/apollo11_model",
     "examples/apollo11_sim",

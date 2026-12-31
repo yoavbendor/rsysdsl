@@ -27,6 +27,7 @@ mod parse_ir_ext;
 mod parse_part;
 mod parse_util;
 mod parser;
+mod review;
 mod safety_labels;
 mod session;
 mod source_map;
@@ -44,6 +45,10 @@ mod wasm_validate;
 
 pub use diag::{MicroDiagnostic, MicroReport, MicroTimings};
 pub use net_block::{net_error, net_finding, split_net};
+pub use review::{
+    review_requirements, Finding, Limit, Place, RequirementReview, ReviewedItem,
+    ReviewedRequirement, ReviewedValue,
+};
 pub use session::MicroSession;
 pub use to_msysml::emit_msysml;
 pub use wasm_expr::SimProblem;
