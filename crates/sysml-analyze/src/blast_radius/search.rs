@@ -21,9 +21,11 @@ pub(super) struct Hits {
 }
 
 impl Hits {
+    /// Each of `found` with what the requirement reads of its subject.
     fn add_satisfy(
         &mut self,
         found: &[usize],
+        reqs: &[Requirement<'_>],
         s: &SatisfyStmt,
         part: &str,
         part_def: Option<String>,
@@ -37,6 +39,18 @@ impl Hits {
         }
         self.satisfied_by.insert(part.to_string());
         self.part_defs.extend(part_def);
+        for &i in found {
+            let read = reqs[i].def.reads_of_subject();
+            if !read.is_empty() {
+                self.coupled.insert(i);
+            }
+            let bound = read.into_iter().map(|design_path| BoundTarget {
+                part: part.to_string(),
+                req_attr: design_path.clone(),
+                design_path,
+            });
+            self.bound_attributes.extend(bound);
+        }
         for b in &s.bindings {
             let (part, req_attr) = (part.to_string(), b.attribute.clone());
             if let Some(value) = &b.value {
@@ -91,7 +105,9 @@ pub(super) fn search(
         if !found.is_empty() {
             let part_def = s.by.as_deref().and_then(|by| part_of(by, idx, part_types));
             let label = s.by.as_deref().unwrap_or(last(qpkg));
-            search.hits.add_satisfy(&found, s, label, part_def);
+            search
+                .hits
+                .add_satisfy(&found, &idx.reqs, s, label, part_def);
         }
     }
     for (_, qpkg, vd) in &idx.verification_defs {
@@ -162,7 +178,7 @@ impl<F: Fn(usize) -> bool> Search<'_, F> {
                 .and_then(|by| resolve_part_path_to_def(owner, by, defs))
                 .or_else(|| owner.map(|p| p.name.clone()));
             self.hits
-                .add_satisfy(&found, s, by.unwrap_or(part), part_def);
+                .add_satisfy(&found, &self.idx.reqs, s, by.unwrap_or(part), part_def);
         }
     }
 

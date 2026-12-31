@@ -128,8 +128,9 @@ pub fn evaluate_requirements(model: &Model) -> Vec<RequirementEvaluation> {
 }
 
 fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
-    use crate::expr_eval::{combine, evaluate_constraint, Evaluator, RequirementScope};
+    use crate::expr_eval::{combine, evaluate_constraint, Evaluator, PartScope, RequirementScope};
     let index = index_requirements(model);
+    let parts = crate::roles::RoleIndex::new(model);
     let ev = Evaluator::new(model);
     index
         .defs
@@ -137,7 +138,11 @@ fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
         .filter(|e| !e.def.require_constraints.is_empty())
         .map(|e| {
             let r = e.def;
-            let scope = RequirementScope::new(model, r);
+            // What it says of its subject holds for every part of that kind.
+            let subject = r.subject.as_ref().and_then(|s| parts.get(&s.type_name));
+            let about = subject.filter(|def| !def.is_abstract && !r.reads_of_subject().is_empty());
+            let subject = subject.map(|def| PartScope::new(&parts, def));
+            let scope = RequirementScope::new(model, r).about(subject);
             let constraints: Vec<_> = r
                 .require_constraints
                 .iter()
@@ -146,6 +151,7 @@ fn evaluate_all(model: &Model) -> Vec<RequirementEvaluation> {
             let id = requirement_id(r);
             RequirementEvaluation {
                 requirement: format!("{id} ({})", e.def.name),
+                about: about.map(|def| def.name.clone()),
                 verdict: combine(&constraints),
                 constraints,
             }

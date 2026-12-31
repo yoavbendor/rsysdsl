@@ -190,7 +190,7 @@ impl<'m, 'a> Objects<'m, 'a> {
         self.all[object].values.get(value.as_ref()).copied()
     }
 
-    fn child(&self, object: usize, name: &str) -> Option<usize> {
+    pub fn child(&self, object: usize, name: &str) -> Option<usize> {
         for def in self.idx.lineage(self.all[object].def) {
             let Some(part) = def.parts.iter().find(|p| usage_name(p) == Some(name)) else {
                 continue;

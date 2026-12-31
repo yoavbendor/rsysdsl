@@ -40,6 +40,8 @@ pub(crate) struct Requirement<'a> {
     pub line: usize,
     /// Each `require` as it is written, and read.
     pub formulas: Vec<(&'a str, Expr)>,
+    /// Each `assume`, the same.
+    pub conditions: Vec<(&'a str, Expr)>,
     /// The items that it names, the subject first.
     pub items: Vec<String>,
     pub quantities: BTreeMap<Quantity, Kind>,
@@ -47,6 +49,13 @@ pub(crate) struct Requirement<'a> {
     pub of_nothing: Vec<String>,
     /// `satisfy` binds these of its attributes to a value of a part.
     pub bound: BTreeMap<String, Quantity>,
+}
+
+fn read(texts: &[String]) -> Vec<(&str, Expr)> {
+    let texts = texts.iter().map(String::as_str);
+    texts
+        .filter_map(|t| Some((t, parse_expr(t).ok()?)))
+        .collect()
 }
 
 /// What a name in a formula of a requirement is.
@@ -99,14 +108,12 @@ impl<'a> Requirements<'a> {
                     self.parts.insert(&part.name, part);
                 }
                 PkgItem::Req(decl) => {
-                    let texts = decl.requires.iter().map(String::as_str);
                     self.all.push(Requirement {
                         decl,
                         path: format!("{path}::{}", decl.name),
                         line: *line,
-                        formulas: texts
-                            .filter_map(|t| Some((t, parse_expr(t).ok()?)))
-                            .collect(),
+                        formulas: read(&decl.requires),
+                        conditions: read(&decl.assumes),
                         items: Vec::new(),
                         quantities: BTreeMap::new(),
                         of_nothing: Vec::new(),
@@ -167,7 +174,7 @@ impl<'a> Requirements<'a> {
     }
 
     /// The value `path` of `item`: of `Plate`, if it is `plate.temp` and `plate` is one.
-    fn inside(&self, item: &str, path: &[String]) -> Quantity {
+    pub fn inside(&self, item: &str, path: &[String]) -> Quantity {
         if let [first, rest @ ..] = path {
             let mut kinds = vec![item];
             let mut seen = BTreeSet::new();
@@ -219,7 +226,7 @@ impl<'a> Requirements<'a> {
 
     fn named_in(&self, r: &Requirement<'_>) -> (BTreeMap<Quantity, Kind>, Vec<String>) {
         let mut out = (BTreeMap::new(), Vec::new());
-        for (_, formula) in &r.formulas {
+        for (_, formula) in r.formulas.iter().chain(&r.conditions) {
             self.condition(r, formula, &mut out);
         }
         for a in r.decl.attrs.iter().filter(|a| a.type_name.is_none()) {
@@ -352,6 +359,31 @@ impl<'a> Requirements<'a> {
         None
     }
 
+    /// The truth or choice that the design gives to `q`: `true`, `Off`, a text.
+    pub fn choice(&self, q: &Quantity) -> Option<String> {
+        let AttrValue::Expr(value) = &self.declared_value(q)?.value else {
+            return None;
+        };
+        match parse_expr(value).ok()? {
+            Expr::Bool(b) => Some(b.to_string()),
+            Expr::Str(text) => Some(format!("\"{text}\"")),
+            Expr::Ref(path) => owner_and_name(&path[0]).map(|(_, name)| name.to_string()),
+            _ => None,
+        }
+    }
+
+    /// "`Drone.mass` is 50.0 [kg]"
+    pub fn told(&self, q: &Quantity) -> String {
+        let value = self.declared_value(q);
+        let text = value.map_or(String::new(), |a| match &a.value {
+            AttrValue::Expr(v) => v.clone(),
+            _ => String::new(),
+        });
+        let unit = value.and_then(unit_text).filter(|u| u != "1");
+        let unit = unit.map_or(String::new(), |u| format!(" [{u}]"));
+        format!("`{q}` is {text}{unit}")
+    }
+
     fn items_of(&self, r: &Requirement<'_>, named: &BTreeMap<Quantity, Kind>) -> Vec<String> {
         let subject = r.decl.subject.as_deref().map(last);
         let owners = self.satisfied(&r.decl.name).map(|(p, _)| p.name.as_str());
@@ -374,7 +406,7 @@ impl<'a> Requirements<'a> {
             text: r.text(),
             items: r.items.clone(),
             is_testable: r.is_testable(),
-            is_compared: !r.formulas.is_empty() && super::limits::statements(self, r).1,
+            is_compared: !r.formulas.is_empty() && super::limits::statements(self, r).is_all,
         })
         .collect()
     }

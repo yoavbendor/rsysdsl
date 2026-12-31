@@ -261,6 +261,188 @@ fn a_modelled_item_has_the_value_or_not() {
 }
 
 #[test]
+fn the_design_can_be_beyond_a_limit() {
+    let battery =
+        "part Battery { attr n = 3.0 [1]; attr cell = 2000.0 [g]; attr mass = n * cell [kg] }";
+    let review = finds(&[battery, MASS], &[("req_not_met", 3)]);
+    let problem = &review.findings[0].diagnostic.problem;
+    assert!(problem.contains("`Battery.mass` is n * cell"), "{problem}");
+    finds(&[&battery.replace("3.0", "2.0"), MASS], &[]);
+    // A wish may be missed, and a value that is open is not judged.
+    let wish = MASS.replace("on Battery", "on Battery @strength(goal)");
+    finds(&[battery, &wish], &[]);
+    let open = "part Battery { attr mass = TBD(\"weigh it\") [kg] }";
+    assert!(!codes(&self::review(&[open, MASS]).findings).contains(&("req_not_met", 3)));
+}
+
+#[test]
+fn the_design_can_have_the_wrong_truth() {
+    let door = "part Door { attr isLocked: Boolean = false }";
+    let req = r#"req A "R-1" on Door { require isLocked }"#;
+    finds(&[door, req], &[("req_not_met", 3)]);
+    finds(&[door, &req.replace("isLocked }", "not isLocked }")], &[]);
+}
+
+/// One in rain and one when it is dry do not contradict each other.
+#[test]
+fn requirements_under_conditions_that_exclude_each_other_agree() {
+    let slow = r#"req Slow "R-1" on Drone { assume isRaining; require speed <= 1.0 [m/s] }"#;
+    let fast =
+        |when: &str| format!("req Fast \"R-2\" on Drone {{ {when} require speed >= 2.0 [m/s] }}");
+    finds(&[slow, &fast("assume not isRaining;")], &[]);
+    finds(
+        &[slow, &fast("assume isRaining;")],
+        &[("req_contradiction", 3)],
+    );
+    finds(
+        &[slow, &fast("assume wind > 3.0 [m/s];")],
+        &[("req_contradiction", 3)],
+    );
+    let review = finds(&[slow, &fast("")], &[("req_contradiction", 3)]);
+    let problem = &review.findings[0].diagnostic.problem;
+    assert!(
+        problem.ends_with("can fulfil both when `isRaining`"),
+        "{problem}"
+    );
+    let windy = |least: &str| format!("assume wind {least} [m/s];");
+    let calm = slow.replace("isRaining", "wind <= 3.0 [m/s]");
+    finds(&[&calm, &fast(&windy("> 3.0"))], &[]);
+    finds(
+        &[&calm, &fast(&windy(">= 3.0"))],
+        &[("req_contradiction", 3)],
+    );
+}
+
+#[test]
+fn a_requirement_that_never_applies() {
+    let req = r#"req A "R-1" on Drone { assume wind < 1.0 [m/s]; assume wind > 5.0 [m/s]; require speed <= 1.0 [m/s] }"#;
+    finds(&[req], &[("req_never_applies", 2)]);
+}
+
+/// `Again` says less than `Mass` only if it applies no more often.
+#[test]
+fn a_copy_under_a_condition() {
+    let when = |a: &str, b: &str| {
+        let req = |name: &str, id: &str, when: &str| {
+            format!("req {name} \"{id}\" on Battery {{ {when} require mass <= 5.0 [kg] }}")
+        };
+        [req("Mass", "R-1", a), req("Again", "R-2", b)]
+    };
+    let found = |a: &str, b: &str| {
+        let [a, b] = when(a, b);
+        let review = review(&[&a, &b]);
+        let found = codes(&review.findings).into_iter();
+        found.map(|(c, l)| (c.to_string(), l)).collect::<Vec<_>>()
+    };
+    let hot = "assume isHot;";
+    assert_eq!(found(hot, hot), [("req_copy".to_string(), 3)]);
+    assert_eq!(found("", hot), [("req_covered".to_string(), 3)]);
+    assert_eq!(found(hot, ""), [("req_covered".to_string(), 2)]);
+    assert_eq!(found(hot, "assume isWet;"), []);
+}
+
+#[test]
+fn a_sum_that_is_too_small_only_under_a_condition() {
+    let a = r#"req A "R-1" on Battery { assume isBig; require mass >= 5.0 [kg] }"#;
+    let b = r#"req B "R-2" on Motor { require mass >= 5.0 [kg] }"#;
+    let whole = |when: &str| {
+        format!("req C \"R-3\" {{ {when} require Battery.mass + Motor.mass <= 9.0 [kg] }}")
+    };
+    finds(&[a, b, &whole("")], &[]);
+    finds(
+        &[a, b, &whole("assume Battery.isBig;")],
+        &[("req_contradiction", 4)],
+    );
+}
+
+/// The design is only judged where the requirement applies.
+#[test]
+fn a_condition_that_the_design_does_not_meet() {
+    let battery = "part Battery { attr mass = 6.0 [kg]; attr isBig = true }";
+    let req = |when: &str| {
+        format!("req Mass \"R-1\" on Battery {{ assume {when}; require mass <= 5.0 [kg] }}")
+    };
+    finds(&[battery, &req("isBig")], &[("req_not_met", 3)]);
+    finds(&[battery, &req("not isBig")], &[]);
+}
+
+/// The findings of a requirement of `limit` whose text is `text`.
+fn told(text: &str, limit: &str) -> Vec<String> {
+    let review = review_requirements(&format!(
+        "pkg P {{\n  /// Source: letter, 3.4: \"{text}\"\n  req A \"R-1\" on Drone {{ {limit} }}\n}}"
+    ));
+    assert!(review.is_read, "{:#?}", review.findings);
+    let of = |f: Finding| match code(&f) {
+        "req_text_differs" => f.diagnostic.problem,
+        other => other.to_string(),
+    };
+    review.findings.into_iter().map(of).collect()
+}
+
+#[test]
+fn a_text_with_another_number_than_the_limit() {
+    let kg = |limit: &str| format!("require mass <= {limit} [kg]");
+    assert_eq!(
+        told("The drone weighs at most 42 kg.", &kg("45.0")),
+        ["the text says 42 kg, and the requirement asks for `45.0 [kg]`"]
+    );
+    let s = |limit: &str| format!("require flight >= {limit} [s]");
+    for hours in [
+        "2 hours",
+        "two hours",
+        "2h",
+        "120 min",
+        "7,200 seconds",
+        "(2 h)",
+    ] {
+        let text = format!("It flies {hours}.");
+        assert_eq!(told(&text, &s("120.0")).len(), 1, "{hours}");
+        assert_eq!(told(&text, &s("7200.0")), Vec::<String>::new(), "{hours}");
+    }
+    let limit = "attr limit = 45.0 [kg]; require mass <= limit";
+    assert_eq!(told("At most 42 kg.", limit).len(), 1);
+    assert_eq!(told("At most 45 kg.", limit), Vec::<String>::new());
+    let speed = "require speed <= 1.5 [m/s]";
+    for text in ["1.5 m/s", "1.5 metres per second", "5.4 km/h"] {
+        assert_eq!(told(text, speed), Vec::<String>::new(), "{text}");
+    }
+    assert_eq!(told("Below 60 °C.", "require cell <= 65.0 [°C]").len(), 1);
+    assert_eq!(
+        told("Below 60°C.", "require cell <= 60.0 [°C]"),
+        Vec::<String>::new()
+    );
+}
+
+/// Not every number of a text is the limit.
+#[test]
+fn a_text_with_more_numbers_than_the_limit() {
+    let limit = "require mass <= 42.0 [kg]";
+    for text in [
+        "At most 42 kg, down from 45 kg.",
+        "It is light for 3 hours.",
+        "Section 3.4.1 of 12 pages, 5 of them empty.",
+        "It weighs 40-45 kg.",
+    ] {
+        assert_eq!(told(text, limit), Vec::<String>::new(), "{text}");
+    }
+    // It computes with the number.
+    let hours = "require flight >= 2.0 * 3600.0 [s]";
+    assert_eq!(told("It flies 2 hours.", hours), Vec::<String>::new());
+}
+
+#[test]
+fn a_reason_with_one_number_is_that_of_the_limit() {
+    let why = |why: &str| {
+        let text = format!(
+            "pkg P {{ req A \"R-1\" on Drone @rationale(\"{why}\") {{ require power <= 80.0 [W] }} }}"
+        );
+        codes(&review_requirements(&text).findings).len()
+    };
+    assert_eq!(why("the supply gives 90 W"), 1);
+    assert_eq!(why("the supply gives 100 W, and 20 W are kept"), 0);
+}
+
+#[test]
 fn the_checks_of_every_model_run_too() {
     let same_id = r#"req B "R-1" on Motor { require mass <= 5.0 [kg] }"#;
     let review = review(&[MASS, same_id]);

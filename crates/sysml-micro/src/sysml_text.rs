@@ -15,6 +15,7 @@ use crate::infer::CalcSigs;
 use crate::law_of_part;
 use crate::lower::typed_action;
 use crate::safety_labels;
+use crate::subject;
 use crate::units_in_calls;
 use crate::wasm_expr::names_in;
 
@@ -26,6 +27,7 @@ pub(crate) fn in_sysml(mut model: Model, calc_units: &CalcSigs) -> Model {
     safety_labels::rename(&mut model);
     units_in_calls::write_conversions(&mut model, calc_units);
     law_of_part::put_on_parts(&mut model, calc_units);
+    subject::name_the_subjects(&mut model);
     let mut calcs = BTreeSet::new();
     let mut times = BTreeSet::new();
     let mut subjects = Subjects::new();
@@ -235,7 +237,7 @@ fn segment(path: &str) -> usize {
 }
 
 /// `formula` with each name replaced by what `write` gives for it; `true` says that it is called.
-fn rewritten(formula: &str, write: impl Fn(&str, bool) -> String) -> String {
+pub(crate) fn rewritten(formula: &str, write: impl Fn(&str, bool) -> String) -> String {
     const WORDS: [&str; 9] = [
         "and", "or", "not", "if", "then", "else", "true", "false", "new",
     ];

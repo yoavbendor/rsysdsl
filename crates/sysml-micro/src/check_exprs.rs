@@ -10,6 +10,7 @@ use crate::check_types::{unit_said, SymIndex};
 use crate::diag::MicroDiagnostic;
 use crate::infer::{unit_named, CalcSigs, Env, Infer};
 use crate::lower::ProgramMeta;
+use crate::subject::{self, reads_subject};
 use crate::wasm_expr::names_in;
 
 pub(crate) fn check_expressions<'a>(
@@ -53,11 +54,11 @@ fn check_req_constraints<'a>(
         let env = &Env {
             values: r.attributes.iter().filter_map(named).collect(),
             truths: truths("", &r.attributes).collect(),
-            ..Env::default()
+            parts: subject::names_of(&r.subject),
         };
         check_values(idx, calcs, env, elem, &r.attributes, diags);
         let code = "mixed_units_constraint";
-        for c in &r.require_constraints {
+        for c in r.require_constraints.iter().chain(&r.assume_constraints) {
             if let Err(e) = c.tree() {
                 diags.push(MicroDiagnostic::error(
                     "bad_constraint_syntax",
@@ -230,6 +231,9 @@ fn not_linked(
     sat: &sysml_ir::SatisfyStmt,
     req: &sysml_ir::RequirementDef,
 ) -> Option<MicroDiagnostic> {
+    if reads_subject(idx, req) {
+        return None;
+    }
     let trees = req.require_constraints.iter().filter_map(|c| c.tree().ok());
     let mut names = Vec::new();
     trees.for_each(|tree| names_in(tree, &mut names));

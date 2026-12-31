@@ -138,6 +138,12 @@ impl Check<'_, '_> {
                         self.carried(&element(&d.name), &item.name, &item.type_name);
                     }
                 }
+                PackageMember::RequirementDef(d) => {
+                    if let Some(subject) = &d.subject {
+                        let words = ["part", "item", "action", "state", "port", "interface"];
+                        self.declared(&element(&d.name), "it is about", &subject.type_name, &words);
+                    }
+                }
                 PackageMember::ItemDef(d) => {
                     for base in &d.specializes {
                         self.declared(&element(&d.name), "it specializes", base, &["item", "part"]);

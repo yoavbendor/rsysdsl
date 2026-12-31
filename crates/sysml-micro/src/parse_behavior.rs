@@ -41,6 +41,7 @@ pub(crate) fn parse_req_decl(
         doc,
         attrs: Vec::new(),
         requires: Vec::new(),
+        assumes: Vec::new(),
         logic_lines: Vec::new(),
         tbd: None,
     };
@@ -142,6 +143,9 @@ fn parse_req_body(c: &mut Cursor, decl: &mut ReqDecl) -> Result<(), (usize, Stri
             decl.attrs.push(parse_attr_decl(c, None, doc)?);
         } else if c.eat_kw("require") {
             decl.requires.push(parse_calc_let_expr(c, &[';', '}'])?);
+            c.eat_semi();
+        } else if c.eat_kw("assume") {
+            decl.assumes.push(parse_calc_let_expr(c, &[';', '}'])?);
             c.eat_semi();
         } else if c.eat_kw("logic") {
             decl.logic_lines.push(c.expect_str()?);

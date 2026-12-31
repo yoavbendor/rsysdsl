@@ -87,6 +87,20 @@ pub enum Expr {
     New(String, Vec<(String, Expr)>),
 }
 
+impl Expr {
+    /// The expressions that it is made of.
+    pub fn parts(&self) -> Vec<&Expr> {
+        match self {
+            Expr::Num { .. } | Expr::Bool(_) | Expr::Str(_) | Expr::Ref(_) => Vec::new(),
+            Expr::WithUnit(e, _) | Expr::Neg(e) | Expr::Not(e) => vec![e],
+            Expr::Bin(_, a, b) | Expr::Range(a, b) => vec![a, b],
+            Expr::If(c, a, b) => vec![c, a, b],
+            Expr::Call(_, args) => args.iter().collect(),
+            Expr::New(_, args) => args.iter().map(|(_, e)| e).collect(),
+        }
+    }
+}
+
 /// A syntax error, with the byte offset where it was detected.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {

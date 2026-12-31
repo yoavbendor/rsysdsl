@@ -403,6 +403,8 @@ pub(crate) struct ReqDecl {
     pub doc: Option<String>,
     pub attrs: Vec<AttrDecl>,
     pub requires: Vec<String>,
+    /// When it applies: where one of these is not given, it asks for nothing.
+    pub assumes: Vec<String>,
     pub logic_lines: Vec<String>,
     pub tbd: Option<TbdSpec>,
 }

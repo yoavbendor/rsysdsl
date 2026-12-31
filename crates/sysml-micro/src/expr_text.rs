@@ -64,6 +64,10 @@ mod tests {
             "(a or b) == c",
             "-(a + b) + 2.0 [kg]",
             "not (a and b)",
+            "(a and b) == c",
+            "a == b and c",
+            "a <= b + c",
+            "a == b + c and d",
         ] {
             assert_eq!(text_of(&sysml_ir::expr::parse_expr(text).unwrap()), text);
         }

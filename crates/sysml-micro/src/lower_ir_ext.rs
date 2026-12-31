@@ -3,7 +3,7 @@
 use sysml_ir::{
     AnalysisDef, AttributeDef, BindingUsage, ConnectionDef, ConnectionEndDecl, EnumDef, FlowDef,
     FlowUsage, MetadataDef, Package, PackageMember, PartUsage, PortionKind, PortionUsage,
-    SubjectDecl, VerificationDef, VerifyStmt, ViewDef, ViewUsage,
+    VerificationDef, VerifyStmt, ViewDef, ViewUsage,
 };
 
 use crate::ast::{
@@ -12,6 +12,7 @@ use crate::ast::{
 };
 use crate::diag::MicroDiagnostic;
 use crate::lower::{apply_one_pkg_item, lower_attr, new_package, upsert_member, ProgramMeta};
+use crate::subject::subject;
 
 pub(crate) fn apply_ext_pkg_item(
     pkg: &mut Package,
@@ -214,10 +215,7 @@ fn lower_verify(d: &VerifyDecl) -> VerificationDef {
     VerificationDef {
         name: d.name.clone(),
         doc: d.doc.clone(),
-        subject: d.subject.as_ref().map(|ty| SubjectDecl {
-            name: "subject".into(),
-            type_name: ty.clone(),
-        }),
+        subject: d.subject.as_deref().map(subject),
         verifies: d
             .verifies
             .iter()
@@ -234,10 +232,7 @@ fn lower_analysis(d: &AnalysisDecl) -> AnalysisDef {
         name: d.name.clone(),
         doc: d.doc.clone(),
         specializes: d.specializes.clone(),
-        subject: d.subject.as_ref().map(|ty| SubjectDecl {
-            name: "subject".into(),
-            type_name: ty.clone(),
-        }),
+        subject: d.subject.as_deref().map(subject),
         params: Vec::new(),
         assert_constraints: d
             .asserts

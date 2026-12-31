@@ -10,8 +10,8 @@ use sysml_ir::{
     ActionDef, ActionNode, ActionUsage, AllocationUsage, AttributeUsage, BodyStep, CalcDef,
     CalcParam, ConnectionKind, ConnectionUsage, Formula, Import, InterfaceDef, InterfaceEnd,
     ItemDef, Model, Package, PackageMember, PartDef, PartUsage, PerformAction, PortDef, PortUsage,
-    RequirementBinding, RequirementDef, SatisfyStmt, StateDef, StateUsage, SubjectDecl, TbdKind,
-    TbdMark, TimedTrigger, Transition, TriggerKind, ValueKind, VariantPart,
+    RequirementBinding, RequirementDef, SatisfyStmt, StateDef, StateUsage, TbdKind, TbdMark,
+    TimedTrigger, Transition, TriggerKind, ValueKind, VariantPart,
 };
 
 use crate::ast::{
@@ -21,6 +21,8 @@ use crate::ast::{
 };
 use crate::diag::MicroDiagnostic;
 use crate::infer::{CalcSig, CalcSigs};
+use crate::parse_util::normalize_bool_ops;
+use crate::subject::{condition, subject};
 
 /// A recorded Horn clause from `logic_rule`, `logic_fact`, or requirement `logic "..."`.
 #[derive(Debug, Clone)]
@@ -462,6 +464,14 @@ fn lower_attr_unit(
     unit
 }
 
+/// The type of an attribute that says none.
+fn type_of(value: &AttrValue) -> &'static str {
+    match value {
+        AttrValue::Expr(e) if e == "true" || e == "false" => "Boolean",
+        _ => "Real",
+    }
+}
+
 pub(crate) fn lower_attr(
     a: &AttrDecl,
     pkg: &str,
@@ -493,7 +503,11 @@ pub(crate) fn lower_attr(
         name,
         redefines,
         direction: a.direction,
-        type_name: Some(a.type_name.clone().unwrap_or_else(|| "Real".into())),
+        type_name: Some(
+            a.type_name
+                .clone()
+                .unwrap_or_else(|| type_of(&a.value).into()),
+        ),
         value,
         value_kind,
         unit,
@@ -866,14 +880,15 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
             text: line.clone(),
         });
     }
+    let conditions = |list: &[String]| {
+        let read = |e: &String| condition(&normalize_bool_ops(e), d.subject.as_ref());
+        list.iter().map(read).collect()
+    };
     RequirementDef {
         short_name: d.id.clone(),
         name: d.name.clone(),
         specializes: d.specializes.clone(),
-        subject: d.subject.as_ref().map(|ty| SubjectDecl {
-            name: "subject".into(),
-            type_name: ty.clone(),
-        }),
+        subject: d.subject.as_deref().map(subject),
         doc: d.doc.clone(),
         rationale: d.rationale.clone(),
         safety_goal: d.safety_goal.clone(),
@@ -882,11 +897,8 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
             .iter()
             .map(|a| lower_attr(a, pkg, &d.name, meta))
             .collect(),
-        require_constraints: d
-            .requires
-            .iter()
-            .map(|e| Formula::from(crate::parse_util::normalize_bool_ops(e).as_str()))
-            .collect(),
+        require_constraints: conditions(&d.requires),
+        assume_constraints: conditions(&d.assumes),
         tbd: d
             .tbd
             .iter()
@@ -1014,8 +1026,7 @@ fn lower_state_transitions(d: &StateDecl) -> Vec<Transition> {
                 Some(TimedTrigger::new(TriggerKind::After, full))
             } else {
                 t.when_expr.as_deref().map(|w| {
-                    let norm =
-                        crate::parse_util::normalize_bool_ops(w).replace("subject.", "target.");
+                    let norm = normalize_bool_ops(w).replace("subject.", "target.");
                     TimedTrigger::new(TriggerKind::When, norm)
                 })
             };
@@ -1026,8 +1037,7 @@ fn lower_state_transitions(d: &StateDecl) -> Vec<Transition> {
                 trigger_payload_name: t.trigger.as_ref().map(|_| "event".into()),
                 timing,
                 guard: t.guard.as_deref().map(|g| {
-                    let norm =
-                        crate::parse_util::normalize_bool_ops(g).replace("subject.", "target.");
+                    let norm = normalize_bool_ops(g).replace("subject.", "target.");
                     Formula::from(norm.as_str())
                 }),
                 effect: t.effect.clone(),

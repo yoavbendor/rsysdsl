@@ -133,3 +133,130 @@ fn a_frozen_package_is_marked_among_others() {
         (Some(2), Some(3), Some(13))
     );
 }
+
+/// `list` with a comma after the last entry says the same.
+#[track_caller]
+fn may_end_in_a_comma(src: &str, list: &str) {
+    assert_eq!(src.matches(list).count(), 1, "{list}");
+    let with_comma = src.replace(list, &format!("{list},"));
+    assert_eq!(sysml(&with_comma), sysml(src), "{list}");
+}
+
+#[test]
+fn a_list_may_end_in_a_comma() {
+    let line = "pkg P {
+      module Motor { attr power = 1.0 [kW] }
+      module MotorHi (variant_of: Motor) :> Motor {}
+      module Pump { attr power = 1.0 [kW] }
+      module PumpHi (variant_of: Pump) :> Pump {}
+      core Base { part motor : Motor; part pump : Pump }
+      product Pro (core: Base, adapt: { motor = MotorHi, pump = PumpHi }) {}
+    }";
+    may_end_in_a_comma(line, "pump = PumpHi");
+    may_end_in_a_comma(line, "adapt: { motor = MotorHi, pump = PumpHi }");
+    let text = sysml(line);
+    assert!(
+        text.contains("MotorHi") && text.contains("PumpHi"),
+        "{text}"
+    );
+    let safety = "pkg P {
+      pkg Goals { req Stop \"SG-1\" @safety_goal(asil: AsilD, safe_state: \"off\") {} }
+      part A @fmea(mode: \"open\", effect: \"late\", s: 9, o: 3, d: 4) {}
+      part B {}
+      part S @independent(a, b) @asil_decompose(goal: Goals::Stop, left: a(AsilB), right: b(AsilB)) {
+        part a : A
+        part b : B
+      }
+    }";
+    may_end_in_a_comma(safety, "d: 4");
+    may_end_in_a_comma(safety, "right: b(AsilB)");
+}
+
+#[test]
+fn a_part_can_give_a_requirement_several_values_or_none() {
+    let model = |given: &str| {
+        format!(
+            "pkg P {{ req R \"R1\" {{ attr a [kg]; attr b [kg]; require a <= b }}
+               part X {{ attr m = 1.0 [kg]; attr n = 2.0 [kg]; satisfy R id: \"R1\" {given} }} }}"
+        )
+    };
+    let two = model("(bind a = m, bind b = n)");
+    let text = sysml(&two);
+    assert!(
+        text.contains("a = X::m") && text.contains("b = X::n"),
+        "{text}"
+    );
+    may_end_in_a_comma(&two, "bind b = n");
+    assert_eq!(sysml(&model("()")), sysml(&model("")));
+}
+
+#[test]
+fn a_flow_can_have_values_and_no_name() {
+    let text = sysml(
+        "pkg P {
+           item Water {}
+           port Pipe { inout item w : Water }
+           flowdef Stream { attr rate = 1.0 [kg/s]; attr share = 0.5 [1] }
+           part A { port p : Pipe }
+           part B { port p : Pipe }
+           part S { part a : A; part b : B
+             flow of Water from a.p.w to b.p.w
+             flow from a.p.w to b.p.w }
+         }",
+    );
+    for line in [
+        "flow of Water from a.p.w to b.p.w;",
+        "flow from a.p.w to b.p.w;",
+        "attribute rate",
+        "attribute share",
+    ] {
+        assert!(text.contains(line), "`{line}` is not in\n{text}");
+    }
+}
+
+#[test]
+fn a_tag_that_is_given_twice_is_refused() {
+    for tag in [
+        "@rationale(\"a\")",
+        "@strength(goal)",
+        "@safety_goal(asil: AsilD, safe_state: \"off\")",
+        "@tbd(\"a\")",
+    ] {
+        let of = |tags: &str| check(&format!("pkg P {{ req A \"R1\" {tags} {{}} }}"));
+        assert!(of(tag).ok, "{tag}: {:#?}", of(tag).diagnostics);
+        let problem = &of(&format!("{tag} {tag}")).diagnostics[0].problem;
+        assert!(problem.contains("is given twice"), "{tag}: {problem}");
+    }
+}
+
+#[test]
+fn a_block_without_its_end_says_so() {
+    for open in ["pkg P { part A {}", "pkg P { enum Mode { on, off"] {
+        let problem = &check(open).diagnostics[0].problem;
+        assert!(problem.contains("expected `}`"), "{open}: {problem}");
+    }
+}
+
+#[test]
+fn an_import_of_a_package_or_of_all_in_it() {
+    let text = |import: &str| {
+        sysml(&format!(
+            "pkg A {{ part X {{}} }} pkg B {{ {import} part Y :> X {{}} }}"
+        ))
+    };
+    assert_eq!(text("import A"), text("import A::*;"));
+    assert_eq!(text("import A::"), text("import A::*;"));
+}
+
+#[test]
+fn a_value_of_a_part_in_the_subject_is_not_one_of_the_subject() {
+    // `power` is in kilograms in `Car`, and in watts in its motor.
+    let model = |limit: &str| {
+        format!(
+            "pkg P {{ part Motor {{ attr power = 1.0 [W] }}
+               part Car {{ attr power = 1.0 [kg]; part motor : Motor; attr twice = motor.power + {limit} }} }}"
+        )
+    };
+    assert!(check(&model("1.0 [W]")).ok);
+    assert!(!check(&model("1.0 [kg]")).ok);
+}
