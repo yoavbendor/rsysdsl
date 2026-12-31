@@ -147,6 +147,69 @@ fn every_ethernet_frame_is_received_and_sent_on_its_own() {
     assert_eq!(pipeline(&r, "detect").emitted, 100);
 }
 
+/// The expected load counts what the run takes: every Ethernet frame by its size, the mean of
+/// a range, only every n-th input of a pipeline, and what other ECUs work out first.
+#[test]
+fn the_expected_load_is_that_of_the_run() {
+    let load = |net: &Network| {
+        let (r, _) = run(net);
+        let c = cpu(&r);
+        let off = (c.utilization - c.expected_load).abs() / c.utilization;
+        assert!(off < 0.03, "{} is not {}", c.expected_load, c.utilization);
+        c.expected_load
+    };
+    let parts = "stream video cam.eth -> ecu.eth { bytes 14000; period 10 ms; phase 1 ms }";
+    let of = "processor receive 5 us copy 800 Mbps";
+    // Ten frames of 1450 B at 100 MB/s, 100 times a second.
+    near(load(&lab(of, parts)), 1000.0 * (5e-6 + 14.5e-6));
+    let range = parts.replace("bytes 14000", "bytes 2000 to 14000; pattern single_burst");
+    // The mean is 8000 B of 14000 B, the largest in ten frames.
+    let (r, _) = run(&lab("processor receive 50 us", &range));
+    near(cpu(&r).expected_load, 1000.0 * 50e-6 * 8.0 / 14.0);
+
+    let mut third = lab("processor receive 1 us send 1 us", VIDEO);
+    third.pipelines[0].decimation = 4;
+    near(load(&third), 100.0 * (1e-6 + (2e-3 + 1e-6) / 4.0));
+
+    // `act` works on what it gets, and `ecu` on what comes from there.
+    let chain = "ecu one [eth: 1 Gbps]
+  bridge sw2 [a b: 1 Gbps]
+  link l4 sw2.a <-> act.eth2
+  link l5 sw2.b <-> one.eth
+  stream back one.eth -> ecu.eth { bytes 1000 }
+  stream video cam.eth -> one.eth { bytes 1000; period 10 ms; phase 1 ms }
+  pipeline far on one in video emit back proc 1 ms
+  pipeline near on ecu in back proc 3 ms";
+    let chain = text("processor receive 1 us", chain)
+        .replace("bridge sw2 [a b: 1 Gbps]", "")
+        .replace("link l4 sw2.a <-> act.eth2", "")
+        .replace("link l5 sw2.b <-> one.eth", "link l4 one.eth <-> sw.d")
+        .replace("[a b c:", "[a b c d:");
+    near(load(&parse(&chain).unwrap()), 100.0 * (1e-6 + 3e-3));
+
+    // Of two cameras on wires, the one that the pipeline looks at.
+    let wired = "sensor left [eth: 1 Gbps]
+  sensor right [eth: 1 Gbps]
+  link l4 left.eth <-> sw.d
+  link l5 right.eth <-> sw.e
+  mipi other from left to ecu.csi0 fps 10 bytes 1000 transfer 1 ms fifo 4
+  mipi front from right to ecu.csi1 fps 50 bytes 800000 transfer 1 ms fifo 4
+  pipeline detect on ecu in front proc 1 ms rate 6400 Mbps";
+    let wired = text("processor", wired).replace("[a b c:", "[a b c d e:");
+    near(load(&parse(&wired).unwrap()), 50.0 * (1e-3 + 1e-3));
+}
+
+/// Only work that was done is listed, and work that goes on at the end counts until then.
+#[test]
+fn the_summary_ends_with_the_run() {
+    let rest = "stream video cam.eth -> ecu.eth { bytes 1000; period 2 s; phase 400 ms }
+  pipeline detect on ecu in video proc 5 s";
+    let (r, _) = run(&lab("processor receive 1 us", rest));
+    let kinds: Vec<&str> = cpu(&r).tasks.iter().map(|t| &*t.kind).collect();
+    assert_eq!(kinds, ["receive"]);
+    assert!((cpu(&r).utilization - 0.6).abs() < 1e-3, "{:?}", cpu(&r));
+}
+
 // ---- what waits for what ----
 
 /// Two pipelines that start together: one core does one after the other, two cores do both.
@@ -362,6 +425,15 @@ fn a_frame_and_its_result_take_ram_until_they_are_used_and_sent() {
     assert_eq!(cpu(&r).memory_b, 64 << 20);
 }
 
+/// The packets of a frame stay in the RAM until the last one is there.
+#[test]
+fn a_frame_in_parts_takes_ram_until_it_is_whole() {
+    let rest = "stream video cam.eth -> ecu.eth { bytes 14000; period 100 ms; phase 1 ms; pattern single_burst }";
+    let (r, obs) = run(&lab("processor receive 1 us", rest));
+    assert_eq!(cpu(&r).max_memory_b, 10 * 1450);
+    assert_eq!(last(&obs, "memoryUsed"), 0.0);
+}
+
 #[test]
 fn a_received_frame_without_room_is_lost() {
     // The CPU takes 100 us per Ethernet frame; they come every 12 us, 1450 B each.
@@ -458,6 +530,8 @@ fn a_copy_for_each_port_takes_ram() {
         .all(|s| stream(&r, s).frames_delivered == 10));
     assert_eq!(cpu(&r).max_memory_b, 2 * 1050);
     assert_eq!(last(&obs, "memoryUsed"), 0.0);
+    // A frame in, a run, and a copy out for each port, every 10 ms.
+    near(cpu(&r).expected_load, 100.0 * (1e-6 + 1e-3 + 2e-6));
 }
 
 /// A result that is dropped at the full queue of its NIC gives its RAM back.
@@ -579,6 +653,16 @@ fn every_frame_has_a_size_of_its_own_within_the_range() {
     assert_eq!(sizes(&run(&net).1, "video"), sizes(&obs, "video"));
     net.sim.seed += 1;
     assert_ne!(sizes(&run(&net).1, "video"), sizes(&obs, "video"));
+}
+
+/// Both ends of the smallest range are drawn.
+#[test]
+fn a_range_of_two_sizes_has_both() {
+    let rest = "stream video cam.eth -> ecu.eth { bytes 100 to 101; period 10 ms }";
+    let sizes = sizes(&run(&lab("", rest)).1, "video");
+    let of = |b: f64| sizes.iter().filter(|x| **x == b).count();
+    assert!(of(100.0) > 10 && of(101.0) > 10);
+    assert_eq!(of(100.0) + of(101.0), sizes.len());
 }
 
 /// The sizes of a stream's frames do not depend on what else is in the network.
