@@ -86,7 +86,7 @@ impl NetSim {
         let why = Note::IngressFrameTooLarge;
         self.count_discard(port);
         self.log(now, EventKind::Drop, at, frame, 0, 0.0, why);
-        self.mark_lost(now, frame, self.ports[port].peer.unwrap_or(port));
+        self.mark_lost(now, frame);
     }
 
     /// A data frame at a port: the switch's decoding, queue, VLAN rewrite and admission, and the

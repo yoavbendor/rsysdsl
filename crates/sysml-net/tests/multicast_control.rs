@@ -8,9 +8,9 @@ use sysml_net::capture::{CaptureRecord, CaptureSink, Direction};
 use sysml_net::check::check_all;
 use sysml_net::net::reference::EcuPart;
 use sysml_net::net::*;
-use sysml_net::observe::Observer;
+use sysml_net::observe::{EventKind, Observer};
 use sysml_net::sim::{
-    simulate, simulate_with_capture, CaptureRequest, LiveSim, ManagementSummary,
+    management_loads, simulate, simulate_with_capture, CaptureRequest, LiveSim, ManagementSummary,
     MulticastControlSummary, RunSummary, StreamSummary,
 };
 use sysml_net::wire;
@@ -218,16 +218,32 @@ fn a_late_listener_gets_and_misses_nothing_before_it_joins() {
     assert_eq!(of_cpu(&r, "sw").leaves, 1);
 }
 
+/// `directed`, where `v2` is left 1 us after its frame number 100 has set out, and when that is.
+fn leaves_with_a_frame_under_way() -> (Network, f64) {
+    let mut net = directed();
+    let released = history(&run(&net).1, "lab.v2.framesReleased");
+    let sent = released.iter().find(|x| x.1 == 100.0).unwrap().0;
+    stream_mut(&mut net, "v2").leave_at_s = Some(Seconds(sent + 1e-6));
+    (net, sent)
+}
+
 #[test]
 fn a_frame_under_way_to_one_who_leaves_is_not_lost() {
-    let mut net = directed();
-    // It leaves 1 us after the frame of 1.001 s has set out.
-    stream_mut(&mut net, "v2").leave_at_s = Some(Seconds(1.001001));
-    net.clock_mut("cam").unwrap().drift_ppm = Some(0.0);
-    let (r, _) = run(&net);
+    let (mut net, sent) = leaves_with_a_frame_under_way();
+    let (r, obs) = run(&net);
     let v2 = stream(&r, "v2");
     assert_eq!((v2.frames_lost, v2.in_flight_at_end), (0, 0));
-    assert_eq!(v2.frames_released, v2.frames_delivered);
+    // The last one does not count as sent to it.
+    assert_eq!(at(&obs, "lab.v2.framesReleased", 4.0), 100.0);
+    assert_eq!((v2.frames_released, v2.frames_delivered), (99, 99));
+    // The same frame is on its way to the other, who stays.
+    let v1 = stream(&r, "v1");
+    assert_eq!((v1.frames_released, v1.frames_delivered), (400, 400));
+
+    // Frames of the time before the results begin do not count, the last one neither.
+    net.sim.warmup_s = Seconds(sent + 0.5e-6);
+    let v2 = stream(&run(&net).0, "v2").clone();
+    assert_eq!((v2.frames_released, v2.frames_delivered), (0, 0));
 }
 
 #[test]
@@ -274,13 +290,53 @@ fn a_group_without_a_table_entry_gets_one_when_another_leaves() {
     }
     let (r, obs) = run(&net);
     assert_eq!(of_cpu(&r, "sw").refused_table, 1);
+    assert_eq!(at(&obs, "lab.sw.management.multicast.refused", 2.0), 1.0);
     assert_eq!(delivered(&obs, "rear", 0.0, 2.5), 0.0);
     assert!(delivered(&obs, "rear", 2.5, 4.0) >= 149.0);
     assert_eq!(delivered(&obs, "v1", 0.0, 2.5), 250.0);
     assert!(r.warnings.iter().any(|w| w.contains("multicast table")));
 }
 
+#[test]
+fn a_ram_for_exactly_two_listeners_takes_two() {
+    let mut net = directed();
+    control(&mut net, "sw").memory_b = Bytes(128.0);
+    let (r, _) = run(&net);
+    let c = of_cpu(&r, "sw");
+    assert_eq!((c.joins, c.refused_memory, c.max_memory_b), (2, 0, 128));
+    // And nothing is said about limits that were not reached.
+    let about = |w: &&String| w.contains("multicast") || w.contains("controller");
+    assert_eq!(r.warnings.iter().find(about), None);
+}
+
+/// Of the groups that stay, one has its entry already: the free place is for the other.
+#[test]
+fn a_free_table_entry_goes_to_the_group_that_has_none() {
+    let mut net = directed();
+    video(&mut net, "rear", "cam", "e3", "rear");
+    video(&mut net, "side", "cam", "e3", "side");
+    bridge(&mut net, "sw").multicast_entries = Some(2);
+    stream_mut(&mut net, "side").join_at_s = Some(Seconds(1.0));
+    stream_mut(&mut net, "rear").leave_at_s = Some(Seconds(2.0));
+    let (_, obs) = run(&net);
+    assert_eq!(delivered(&obs, "side", 0.0, 2.0), 0.0);
+    assert!(delivered(&obs, "side", 2.0, 4.0) >= 199.0);
+    assert_eq!(delivered(&obs, "v1", 0.0, 4.0), 400.0);
+}
+
 // ---- a listener or a switch that goes away ----
+
+#[test]
+fn a_listener_joins_when_its_software_runs() {
+    let mut net = directed();
+    let e2: &mut EcuPart = net.part_mut("e2").unwrap();
+    e2.ecu.station.power.boot_time_s = Seconds(1.0);
+    let (r, obs) = run(&net);
+    let listeners = "lab.sw.management.multicast.listeners";
+    assert_eq!(at(&obs, listeners, 0.99), 1.0);
+    assert_eq!(at(&obs, listeners, 1.01), 2.0);
+    assert_eq!(of_cpu(&r, "sw").joins, 2);
+}
 
 #[test]
 fn a_silent_listener_is_forgotten_after_two_rounds() {
@@ -290,15 +346,17 @@ fn a_silent_listener_is_forgotten_after_two_rounds() {
     e2.ecu.station.power.off_at_s = Some(Seconds(1.55));
     let (r, obs) = run(&net);
     let listeners = "lab.sw.management.multicast.listeners";
-    assert_eq!(at(&obs, listeners, 2.9), 2.0);
-    assert_eq!(at(&obs, listeners, 5.0), 1.0);
+    // Heard of until 1.0 to 1.1 s. At 3 s it may still have missed two rounds and be about to
+    // answer, at 4 s no more.
+    assert_eq!(at(&obs, listeners, 3.9), 2.0);
+    assert_eq!(at(&obs, listeners, 4.1), 1.0);
     let c = of_cpu(&r, "sw");
     assert_eq!((c.expired, c.leaves), (1, 0));
     assert_eq!(delivered(&obs, "v1", 0.0, 6.0), 600.0);
 }
 
-fn reboot(net: &mut Network, resets_switch: bool) {
-    let c = cpu(net, "sw");
+fn reboot(net: &mut Network, switch: &str, resets_switch: bool) {
+    let c = cpu(net, switch);
     c.boot_time_s = ms(200.0);
     c.boot_resets_switch = resets_switch;
     c.events = vec![ManagementEvent {
@@ -313,7 +371,7 @@ fn reboot(net: &mut Network, resets_switch: bool) {
 fn a_reboot_forgets_the_list_and_asks_again() {
     let mut net = directed();
     control(&mut net, "sw").query_interval_s = Seconds(60.0);
-    reboot(&mut net, false);
+    reboot(&mut net, "sw", false);
     let (r, obs) = run(&net);
     let listeners = "lab.sw.management.multicast.listeners";
     assert_eq!(at(&obs, listeners, 1.6), 0.0);
@@ -330,14 +388,16 @@ fn who_left_during_the_reboot_leaves_the_table_after_the_answers() {
     let mut net = directed();
     control(&mut net, "sw").query_interval_s = Seconds(60.0);
     net.sim.duration_s = Seconds(6.0);
-    reboot(&mut net, false);
+    reboot(&mut net, "sw", false);
     // Both its messages come while the CPU boots.
     cpu(&mut net, "sw").boot_time_s = Seconds(1.2);
     stream_mut(&mut net, "v2").leave_at_s = Some(Seconds(1.55));
     let (_, obs) = run(&net);
     let unwanted = "lab.e2.stack.unwantedFrames";
     assert!(at(&obs, unwanted, 3.0) > 100.0);
-    assert_eq!(at(&obs, unwanted, 5.0), at(&obs, unwanted, 6.0));
+    // The CPU runs at 2.7 s; 0.1 s for the answers, and twice 1 s in case one gets lost.
+    assert!(at(&obs, unwanted, 4.79) > at(&obs, unwanted, 4.77));
+    assert_eq!(at(&obs, unwanted, 4.81), at(&obs, unwanted, 6.0));
     assert_eq!(delivered(&obs, "v1", 0.0, 6.0), 600.0);
 }
 
@@ -345,7 +405,7 @@ fn who_left_during_the_reboot_leaves_the_table_after_the_answers() {
 fn a_reboot_that_resets_the_switch_stops_multicast_until_it_is_learnt() {
     let mut net = directed();
     control(&mut net, "sw").query_interval_s = Seconds(60.0);
-    reboot(&mut net, true);
+    reboot(&mut net, "sw", true);
     let (r, obs) = run(&net);
     assert_eq!(at(&obs, ENTRIES, 1.6), 0.0);
     assert_eq!(at(&obs, ENTRIES, 4.0), 1.0);
@@ -356,12 +416,61 @@ fn a_reboot_that_resets_the_switch_stops_multicast_until_it_is_learnt() {
     assert_eq!(delivered(&obs, "v1", 2.0, 4.0), 200.0);
 }
 
+/// While the CPU learns again who listens, what it had planned before the reboot is void: the end
+/// of an earlier round of answers, the next query, a join to be repeated.
+#[test]
+fn a_reboot_ends_what_was_under_way() {
+    let mut net = directed();
+    control(&mut net, "sw").max_response_s = Seconds(1.0);
+    control(&mut net, "sw").query_interval_s = Seconds(60.0);
+    // It starts at 0.1 s, so all have answered by 3.1 s; the second boot ends at 3.0 s.
+    cpu(&mut net, "sw").cold_start = true;
+    reboot(&mut net, "sw", false);
+    let c = cpu(&mut net, "sw");
+    c.boot_time_s = ms(100.0);
+    c.events[0].at_s = Seconds(2.9);
+    let (r, obs) = run(&net);
+    // Both are in the table until they have answered, as late as 4 s.
+    let lost = |v: &str| stream(&r, v).frames_lost;
+    let first = (lost("v1"), lost("v2"));
+    assert!(first.0 <= 110 && first.1 <= 110, "{first:?}");
+    for v in ["v1", "v2"] {
+        assert!(delivered(&obs, v, 2.9, 3.99) >= 109.0, "{v}");
+    }
+
+    let mut net = directed();
+    reboot(&mut net, "sw", false);
+    // At 0 and 1 s, then from the end of the boot at 1.7 s on.
+    let asked = igmp(&net, "lab.e1.eth", Direction::Ingress);
+    let asked: Vec<f64> = asked.iter().map(|m| m.0).collect();
+    assert_eq!(asked.len(), 5, "{asked:?}");
+    for (t, want) in asked.iter().zip([0.0, 1.0, 1.7, 2.7, 3.7]) {
+        assert!((t - want).abs() < 1e-3, "{asked:?}");
+    }
+
+    // The supply fails while it boots, and is back before that boot would have ended at 1.7 s.
+    let power = &mut bridge(&mut net, "sw").power;
+    power.off_at_s = Some(Seconds(1.6));
+    power.on_again_at_s = Some(Seconds(1.65));
+    let asked = igmp(&net, "lab.e1.eth", Direction::Ingress);
+    let asked: Vec<f64> = asked.iter().map(|m| m.0).collect();
+    assert_eq!(asked.len(), 5, "{asked:?}");
+    assert!((asked[2] - 1.85).abs() < 1e-3, "{asked:?}");
+
+    let mut net = two_switches(controller(Some(quick())), controller(Some(quick())));
+    stream_mut(&mut net, "v1").join_at_s = Some(Seconds(1.45));
+    reboot(&mut net, "b", false);
+    cpu(&mut net, "b").boot_time_s = ms(10.0);
+    // Before the reboot, and after it again, twice.
+    assert_eq!(reports(&net, "lab.b.p1", JOIN).len(), 3);
+}
+
 /// Without multicast control the entries are fixed. A reset clears them all the same, and the CPU
 /// writes them again before the switch forwards.
 #[test]
 fn a_reset_clears_the_fixed_entries_too() {
     let mut net = star(controller(None));
-    reboot(&mut net, true);
+    reboot(&mut net, "sw", true);
     cpu(&mut net, "sw").table_write = fixed(ms(50.0));
     let (r, obs) = run(&net);
     let entries = history(&obs, ENTRIES);
@@ -431,6 +540,19 @@ fn a_switch_joins_towards_the_talker_for_its_listeners() {
     assert_eq!(delivered(&obs, "v2", 0.0, 4.0), 400.0);
 }
 
+/// Each CPU is asked for the gPTP of its own ports: three at `a`, two at `b`.
+#[test]
+fn the_expected_load_is_that_of_the_own_ports() {
+    let mut net = two_switches(controller(None), controller(None));
+    net.sim.duration_s = Seconds(10.0);
+    let (r, _) = run(&net);
+    for name in ["a", "b"] {
+        let m = managed(&r, name);
+        let ratio = m.utilization / m.expected_load;
+        assert!((ratio - 1.0).abs() < 0.05, "{name}: {ratio}");
+    }
+}
+
 #[test]
 fn a_plain_switch_passes_the_messages_on() {
     let mut net = two_switches(controller(Some(quick())), None);
@@ -459,6 +581,99 @@ fn a_switch_that_comes_up_late_learns_who_listens() {
     assert!(after >= 180.0, "{after}");
 }
 
+/// Every change is told twice, unless it does not hold any more.
+#[test]
+fn a_change_is_told_twice() {
+    let both = || controller(Some(quick()));
+    let mut net = two_switches(both(), both());
+    stream_mut(&mut net, "v1").join_at_s = Some(Seconds(1.5));
+    for port in ["lab.e1.eth", "lab.b.p1"] {
+        let joins = reports(&net, port, JOIN);
+        assert_eq!(joins.len(), 2, "{port}");
+        // The second one at a random moment of the next second.
+        let after = joins[1] - joins[0];
+        assert!((0.001..0.999).contains(&after), "{port}: {after}");
+        assert_eq!(reports(&net, port, LEAVE).len(), 0);
+    }
+    // It leaves again before it would have said it a second time.
+    stream_mut(&mut net, "v1").leave_at_s = Some(Seconds(1.501));
+    for port in ["lab.e1.eth", "lab.b.p1"] {
+        let told = (reports(&net, port, JOIN), reports(&net, port, LEAVE));
+        assert_eq!((told.0.len(), told.1.len()), (1, 2), "{port}");
+    }
+}
+
+#[test]
+fn every_query_is_answered_once_by_those_it_asks() {
+    let mut net = directed();
+    net.sim.duration_s = Seconds(3.5);
+    // Two groups at e1, the second over IPv6. A join at 1.5 s is no reason to ask again.
+    video(&mut net, "six", "cam", "e1", "six");
+    stream_mut(&mut net, "six").packetization = Some(Packetization {
+        ip_version: IpVersion::Ipv6,
+        ..Packetization::default()
+    });
+    stream_mut(&mut net, "v2").join_at_s = Some(Seconds(1.5));
+    let asked = igmp(&net, "lab.e1.eth", Direction::Ingress);
+    assert_eq!(asked.len(), 4);
+    assert_eq!(reports(&net, "lab.e1.eth", LISTENS).len(), 4);
+    let frames = on_the_wire(&net, "e1");
+    let mld = |kind: u8, record: u8| {
+        let b = frames.iter().map(|(_, b)| b);
+        let b = b.filter(|b| b[12..14] == [0x86, 0xdd] && b[20] == 0);
+        b.filter(|b| b[62] == kind && (kind == 130 || b[70] == record))
+            .count()
+    };
+    assert_eq!((mld(130, 0), mld(143, LISTENS)), (4, 4));
+}
+
+/// A listener with two ports hears the group at the one it listens at.
+#[test]
+fn a_listener_with_two_ports_listens_at_one() {
+    let mut net = two_legs();
+    net.sim.duration_s = Seconds(1.0);
+    net.sim.warmup_s = Seconds(0.0);
+    let (r, obs) = run(&net);
+    let s = stream(&r, "v");
+    assert!(s.frames_delivered >= 99 && s.frames_lost == 0, "{s:?}");
+    assert_eq!(at(&obs, "zone.ecu.stack.unwantedFrames", 1.0), 0.0);
+}
+
+sysml_net::network! {
+    fn two_legs() -> Network = "zone";
+    nodes {
+        sw: Bridge [a, b] {}
+        cam: Sensor [eth] {}
+        ecu: Ecu [left, right] {}
+    }
+    links {
+        one: cam.eth <-> sw.a {}
+        two: ecu.right <-> sw.b {}
+    }
+    streams { v: cam.eth -> ecu.right {
+        group = Some("front".into());
+        bytes_per_frame = Some(Bytes(1000.0));
+        release = Some(Release { period_s: Some(ms(10.0)), ..Release::default() });
+    } }
+    with |net| { net.gptp.grandmaster = Some("ecu".into()); }
+}
+
+/// A cable that is plugged in while the CPU boots is asked with all the others afterwards.
+#[test]
+fn a_cpu_that_boots_does_not_ask_at_a_new_port() {
+    let dropped = |plugged: Seconds| {
+        let mut net = directed();
+        reboot(&mut net, "sw", false);
+        let e3 = net.links.iter_mut().find(|l| l.name == "e3").unwrap();
+        e3.connected_at_s = plugged;
+        let (r, _) = run(&net);
+        let tasks = managed(&r, "sw").tasks.iter();
+        let about = tasks.filter(|t| t.kind == "multicastMessage");
+        about.map(|t| t.dropped).sum::<u64>()
+    };
+    assert_eq!(dropped(Seconds(1.6)), dropped(Seconds(0.0)));
+}
+
 // ---- software forwarding ----
 
 /// The table has no room at all, so every packet goes to the CPU.
@@ -485,6 +700,8 @@ fn the_cpu_forwards_what_the_table_does_not_have() {
     // Its RAM held the packet meanwhile, next to the two listeners.
     let held = of_cpu(&r, "sw").max_memory_b;
     assert!((128 + 1000..128 + 1200).contains(&held), "{held}");
+    let used = "lab.sw.management.multicast.memoryUsed";
+    assert_eq!(at(&obs, used, 4.0), 128.0);
 }
 
 #[test]
@@ -509,7 +726,7 @@ fn a_burst_that_the_ram_cannot_hold_is_lost() {
 fn a_reboot_loses_the_packets_that_wait() {
     let mut net = in_software();
     control(&mut net, "sw").forward_work = fixed(ms(9.0));
-    reboot(&mut net, false);
+    reboot(&mut net, "sw", false);
     let (r, obs) = run(&net);
     let v1 = stream(&r, "v1");
     assert!((20..=32).contains(&v1.frames_lost), "{}", v1.frames_lost);
@@ -543,6 +760,16 @@ fn forwarding_in_software_disturbs_the_clocks_unless_they_go_first() {
         "{together} {alone}"
     );
     assert!(first < together / 2.0, "{first} {together}");
+}
+
+#[test]
+fn the_expected_load_is_that_of_every_packet() {
+    let load = |net: &Network| management_loads(&net.to_spec().unwrap()).unwrap()[0].1;
+    let mut net = in_software();
+    control(&mut net, "sw").forward_work = fixed(ms(2.0));
+    // 100 packets a second.
+    let more = load(&net) - load(&directed());
+    assert!((more - 0.2).abs() < 1e-3, "{more}");
 }
 
 #[test]
@@ -584,6 +811,61 @@ fn on_the_wire(net: &Network, node: &str) -> Vec<(Direction, Vec<u8>)> {
     bytes
         .map(|r| (r.direction, r.packet.bytes().to_vec()))
         .collect()
+}
+
+const LISTENS: u8 = 2;
+const LEAVE: u8 = 3;
+const JOIN: u8 = 4;
+
+/// The IGMP messages of `port` (in or out): when, and for a report its record type.
+fn igmp(net: &Network, port: &str, way: Direction) -> Vec<(f64, Option<u8>)> {
+    let sink = Collect::default();
+    let request = CaptureRequest {
+        ports: vec![port.into()],
+        sink: Box::new(sink.clone()),
+    };
+    simulate_with_capture(net.to_spec().unwrap(), None, Some(request)).unwrap();
+    let records = sink.0.borrow();
+    let mut out = Vec::new();
+    for r in records.iter().filter(|r| r.direction == way) {
+        let b = r.packet.bytes();
+        if b[12..14] == [0x08, 0x00] && b[23] == 2 {
+            let record = (b[38] == 0x22).then(|| b[46]);
+            out.push((r.time.0 as f64 * 1e-9, record));
+        }
+    }
+    out
+}
+
+/// When `port` sent reports with this record.
+fn reports(net: &Network, port: &str, record: u8) -> Vec<f64> {
+    let sent = igmp(net, port, Direction::Egress).into_iter();
+    sent.filter(|m| m.1 == Some(record)).map(|m| m.0).collect()
+}
+
+/// The log names them, each with its own number, and has their size.
+#[test]
+fn the_log_shows_the_messages() {
+    for (version, bytes) in [(IpVersion::Ipv4, [64, 64]), (IpVersion::Ipv6, [94, 94])] {
+        let mut net = directed();
+        net.sim.trace_level = TraceLevel::Full;
+        for s in &mut net.streams {
+            s.packetization = Some(Packetization {
+                ip_version: version,
+                ..Packetization::default()
+            });
+        }
+        let (_, obs) = run(&net);
+        let sent = obs.events.iter();
+        let sent = sent.filter(|e| e.what == "multicast control" && e.at.contains(".e1."));
+        let sent: Vec<_> = sent.filter(|e| e.kind == EventKind::Transmit).collect();
+        assert!(sent.len() >= 6, "two joins, four answers: {}", sent.len());
+        assert!(sent.windows(2).all(|w| w[0].seq < w[1].seq));
+        for e in sent {
+            assert_eq!((e.dgram, e.frag), (0, 0));
+            assert!(bytes.contains(&e.bytes), "{}", e.bytes);
+        }
+    }
 }
 
 #[test]
@@ -681,7 +963,7 @@ fn it_ends_with_the_table_of_a_switch_without_control() {
 fn a_run_repeats_and_nothing_speaks_of_it_without_control() {
     let text = |net: &Network| serde_json::to_string(&run(net).0).unwrap();
     let mut net = directed();
-    reboot(&mut net, true);
+    reboot(&mut net, "sw", true);
     assert_eq!(text(&net), text(&net));
     let plain = star(controller(None));
     let (r, obs) = run(&plain);

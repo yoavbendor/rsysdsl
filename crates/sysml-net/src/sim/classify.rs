@@ -421,8 +421,8 @@ impl NetSim {
         self.count_discard(port);
         let at = self.nodes[self.ports[port].node].loc;
         self.log(now, EventKind::Drop, at, frame, 0, 0.0, reason);
-        if let Some(upstream) = self.ports[port].peer {
-            self.mark_lost(now, frame, upstream);
+        if self.ports[port].peer.is_some() {
+            self.mark_lost(now, frame);
         }
         Ingress::Drop
     }

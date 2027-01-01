@@ -181,6 +181,50 @@ fn the_cpu_does_exactly_the_messages_of_all_ports() {
     assert_eq!((m.node.as_str(), m.port.as_str()), ("sw", "port0"));
 }
 
+/// The servo runs for the Follow_Up of the grandmaster only, not for the answers of neighbors.
+#[test]
+fn a_slow_servo_costs_its_time_once_per_sync() {
+    let slow = SwitchManagement {
+        servo_update: fixed(1e-3),
+        ..SwitchManagement::default()
+    };
+    let (s, _) = run(&star(4, Some(slow)));
+    let m = mcu(&s);
+    let ratio = m.utilization / m.expected_load;
+    assert!((ratio - 1.0).abs() < 0.03, "{ratio}");
+    // Kinds of work that there was none of are not in the list.
+    let kinds: Vec<&str> = m.tasks.iter().map(|t| &*t.kind).collect();
+    assert_eq!(kinds, ["ptpReceive", "ptpTransmit", "timestampRead"]);
+    for t in &m.tasks {
+        let (mean, max) = (t.wait_mean_s, t.wait_max_s);
+        let least = max / t.done as f64;
+        assert!(max > 0.0 && (least..=max).contains(&mean), "{t:?}");
+    }
+}
+
+#[test]
+fn a_task_cut_short_counts_until_then() {
+    let mut net = star(2, Some(SwitchManagement::default()));
+    let m = management(&mut net);
+    m.background_period_s = Some(Seconds(1.0));
+    m.background_work = fixed(0.95);
+    m.boot_time_s = ms(100.0);
+    m.events.push(event(ManagementEventKind::Reboot, 3.0));
+    let (s, obs) = run(&net);
+    let busy = history(&obs, "lab.sw.management.cpuBusy");
+    // One is cut short by the reboot, one by the end of the run.
+    assert_eq!((at(&busy, 2.9999), at(&busy, 3.0001)), (1.0, 0.0));
+    assert_eq!(busy.last().unwrap().1, 1.0);
+    let ends = busy.iter().skip(1).map(|x| x.0).chain([6.0]);
+    let total: f64 = busy
+        .iter()
+        .zip(ends)
+        .map(|((t, v), end)| v * (end - t))
+        .sum();
+    let counted = mcu(&s).utilization * 6.0;
+    assert!((counted - total).abs() < 1e-6, "{counted} {total}");
+}
+
 #[test]
 fn a_quiet_exchange_takes_the_time_of_its_steps() {
     // Only Pdelay, on one cable: no two tasks coincide with the answer to a request.
@@ -616,6 +660,79 @@ fn a_rule_acts_when_the_controller_has_written_it() {
     let mut net = with_stream(star(3, Some(SwitchManagement::default())));
     with_deny(&mut net, false);
     assert_eq!(run(&net).0.streams[0].frames_delivered, 0);
+}
+
+#[test]
+fn rules_are_turned_off_before_others_are_turned_on() {
+    let mut net = with_stream(star(3, Some(SwitchManagement::default())));
+    with_deny(&mut net, true);
+    let b: &mut Bridge = net.part_mut("sw").unwrap();
+    let mut old = b.tcam[0].clone();
+    old.name = "old".into();
+    old.value = vec![0x12, 0x34];
+    b.tcam.push(old);
+    let m = management(&mut net);
+    m.table_write = fixed(0.25);
+    m.events.push(ManagementEvent {
+        enable_rules: vec!["deny".into()],
+        disable_rules: vec!["old".into()],
+        ..event(ManagementEventKind::SettingsUpdate, 2.0)
+    });
+    let (_, obs) = run(&net);
+    let got = delivered(&obs).last().unwrap().1;
+    assert!((249.0..=251.0).contains(&got), "{got}");
+}
+
+#[test]
+fn a_full_queue_does_not_stop_a_settings_update() {
+    let mut net = star(2, Some(SwitchManagement::default()));
+    let m = management(&mut net);
+    m.background_period_s = Some(ms(5.0));
+    m.background_work = fixed(10e-3);
+    m.queue_limit = 2;
+    m.events.push(ManagementEvent {
+        table_writes: 5,
+        ..event(ManagementEventKind::SettingsUpdate, 1.0)
+    });
+    let (s, _) = run(&net);
+    let m = mcu(&s);
+    assert!(task(m, "background").dropped > 100);
+    for (kind, done) in [("tableWrite", 5), ("flashWrite", 1)] {
+        let t = task(m, kind);
+        assert_eq!((t.done, t.dropped), (done, 0), "{kind}");
+    }
+}
+
+/// Flash that writes on its own leaves the CPU free, but the next event waits for it.
+#[test]
+fn flash_that_does_not_block_takes_its_time_all_the_same() {
+    let mut net = with_stream(star(3, Some(SwitchManagement::default())));
+    with_deny(&mut net, true);
+    let m = management(&mut net);
+    m.flash_blocks_cpu = false;
+    m.settings_b = Bytes(10.0 * 4096.0); // 450 ms of flash
+    m.events = vec![
+        event(ManagementEventKind::SettingsUpdate, 1.0),
+        ManagementEvent {
+            enable_rules: vec!["deny".into()],
+            save: false,
+            ..event(ManagementEventKind::SettingsUpdate, 1.1)
+        },
+    ];
+    let (s, obs) = run(&net);
+    let got = delivered(&obs).last().unwrap().1;
+    assert!((144.0..=146.0).contains(&got), "{got}");
+    assert_eq!(task(mcu(&s), "flashWrite").done, 10);
+    assert_eq!(task(mcu(&s), "flashWrite").cpu_s, 0.0);
+
+    // Without power nothing more is written: four sectors of 45 ms are done by 1.2 s.
+    let b: &mut Bridge = net.part_mut("sw").unwrap();
+    b.power.off_at_s = Some(Seconds(1.2));
+    b.power.on_again_at_s = Some(Seconds(1.21));
+    let m = b.management.as_mut().unwrap();
+    m.boot_time_s = ms(1.0);
+    m.events.truncate(1);
+    assert_eq!(task(mcu(&run(&net).0), "flashWrite").done, 4);
 }
 
 #[test]

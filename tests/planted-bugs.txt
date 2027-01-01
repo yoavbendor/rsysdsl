@@ -44,3 +44,6 @@ crates/sysml-micro/src/check_unconnected.rs: replace + with * in check_unconnect
 crates/sysml-net/src/sim/cpu.rs: replace -= with += in CpuRt::sent  # each byte is sent or dropped once, so only an entry stays that nothing reads
 crates/sysml-net/src/sim/sizes.rs: replace - with + in FrameSizes::bytes  # only guards against rounding up to a size past the range
 crates/sysml-net/src/sim/sizes.rs: replace - with / in FrameSizes::bytes  # only guards against rounding up to a size past the range
+crates/sysml-net/src/sim/mcu.rs: replace < with <= in McuRt::next  # no two tasks have the same number
+crates/sysml-net/src/sim/mcu.rs: replace + with * in NetSim::mcu_move  # only against rounding: a time that is due now is due at the next nanosecond
+crates/sysml-net/src/sim/mcu.rs: replace > with >= in warnings  # exactly 10 ms, to the last digit

@@ -317,7 +317,7 @@ impl NetSim {
             self.abandon_shared_enqueue(node, slot);
             let at = self.ports[port].loc;
             self.log(now, EventKind::Drop, at, &frame, 0, 0.0, Note::TcamDrop);
-            return self.mark_lost(now, &frame, port);
+            return self.mark_lost(now, &frame);
         }
         let queue = self.ports[port].queue_of(&frame);
         let is_bridge = self.nodes[node].bridge.is_some();
@@ -390,7 +390,7 @@ impl NetSim {
         let at = self.ports[port].loc;
         self.log(now, EventKind::Drop, at, frame, queue as u8, 0.0, why);
         self.cpu_dropped(now, port, frame);
-        self.mark_lost(now, frame, port);
+        self.mark_lost(now, frame);
     }
 
     /// For the view: a frame a bridge passes on from one of its ports to `port`.
@@ -605,7 +605,7 @@ impl NetSim {
         let at = self.ports[port].loc;
         let why = Note::BitError;
         self.log(now, EventKind::Drop, at, frame, queue as u8, 0.0, why);
-        self.mark_lost(now, frame, port);
+        self.mark_lost(now, frame);
         true
     }
 

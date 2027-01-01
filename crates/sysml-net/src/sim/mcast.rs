@@ -68,12 +68,6 @@ pub(super) struct McastRt {
     pub(super) below: HashMap<u32, Vec<u32>>,
 }
 
-impl McastRt {
-    pub(super) fn below(&self, port: u32) -> Vec<u32> {
-        self.below.get(&port).cloned().unwrap_or_default()
-    }
-}
-
 /// A group being built: the tree so far.
 #[derive(Default)]
 struct Tree {
@@ -617,11 +611,7 @@ impl NetSim {
                 0.0,
                 Note::VlanAdmissionDrop,
             );
-            if self.copies.is_some() {
-                self.settle_copy(now, &frame, None);
-            } else if let Payload::Data { frame: k, .. } = frame.payload {
-                self.lose_frame(now, m, k);
-            }
+            self.settle_copy(now, &frame, None);
             return;
         }
         if let Payload::Data {

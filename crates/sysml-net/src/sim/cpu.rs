@@ -641,11 +641,10 @@ impl NetSim {
                 Task::Receive { frame, .. } => {
                     self.refuse_at_stack(now, node, &frame, Note::NodeNotRunning);
                 }
-                Task::Send { port, frame, .. } => {
-                    let (port, why) = (port as usize, Note::NodeNotRunning);
-                    let at = self.nodes[node].loc_stack;
+                Task::Send { frame, .. } => {
+                    let (at, why) = (self.nodes[node].loc_stack, Note::NodeNotRunning);
                     self.log(now, EventKind::Drop, at, &frame, 0, 0.0, why);
-                    self.mark_lost(now, &frame, port);
+                    self.mark_lost(now, &frame);
                 }
                 Task::Run(run) => self.pipelines.give_up(now, run.pipeline, &mut self.obs),
             }
