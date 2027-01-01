@@ -51,3 +51,19 @@ fn what_is_written_is_sysml() {
         .collect();
     assert!(errors.is_empty(), "{errors:#?}");
 }
+
+/// `docs/MSYSML.md` writes a choice in this way, and in SysML it is `if a > b ? a else b`.
+#[test]
+fn a_choice_between_two_values_passes_the_whole_check() {
+    let text = "pkg P { calc bigger(a: kg, b: kg) -> kg { if a > b then a else if b > 9.0 [kg] then a else b }
+part A { attr m = 1.0 [kg] attr n = bigger(m, 2.0 [kg]) [kg] attr k = if m > n then m else n [kg] } }";
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(text, true);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    let sysml = session.emit_sysml();
+    assert!(
+        sysml.contains("= if a > b ? a else if b > 9.0 [kg] ? a else b;"),
+        "{sysml}"
+    );
+    assert!(sysml.contains("if m > n ? m else n"), "{sysml}");
+}

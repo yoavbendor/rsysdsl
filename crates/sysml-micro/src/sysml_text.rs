@@ -41,10 +41,12 @@ pub(crate) fn in_sysml(mut model: Model, calc_units: &CalcSigs) -> Model {
         durations(package, &times);
         states(package, &subjects);
         package.for_each_formula(&mut |_, f| {
-            *f = Formula::from(rewritten(f, |path, is_call| match is_call {
+            let write = |path: &str, is_call| match is_call {
                 true if !calcs.contains(last(path)) => function(path),
                 _ => quoted(path),
-            }));
+            };
+            // `if a then b else c` is `if a ? b else c`.
+            *f = Formula::from(tokens_rewritten(f, "?", write));
         });
     }
     model
@@ -238,6 +240,11 @@ fn segment(path: &str) -> usize {
 
 /// `formula` with each name replaced by what `write` gives for it; `true` says that it is called.
 pub(crate) fn rewritten(formula: &str, write: impl Fn(&str, bool) -> String) -> String {
+    tokens_rewritten(formula, "then", write)
+}
+
+/// The same, with `then` in the place of that word.
+fn tokens_rewritten(formula: &str, then: &str, write: impl Fn(&str, bool) -> String) -> String {
     const WORDS: [&str; 9] = [
         "and", "or", "not", "if", "then", "else", "true", "false", "new",
     ];
@@ -254,6 +261,7 @@ pub(crate) fn rewritten(formula: &str, write: impl Fn(&str, bool) -> String) -> 
         let is_name = len > 0 && (first == '\'' || first == '_' || first.is_alphabetic());
         out += &match is_name && !WORDS.contains(&token) {
             true => write(token, after.trim_start().starts_with('(')),
+            false if token == "then" => then.to_string(),
             false => token.to_string(),
         };
         rest = after;

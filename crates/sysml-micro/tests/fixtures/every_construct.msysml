@@ -116,6 +116,11 @@ pkg Machine {
 
   /// Twice as much.
   calc twice(m: kg, by: 1) -> kg { let d = m * by; d + m }
+  calc every(x: 1, y: 1) -> 1 {
+    if x > 1.0e-2 and not (y < 2.0) then sqrt(abs(x)) + min(x, y) - max(x, y) * floor(x) / round(y)
+    else sin(x) + cos(x) + tan(x) + pow(x, 2.0) + again(x)
+  }
+  calc again(x: 1) -> 1 { x }
   /// It goes.
   action Go(n: &mut Node) { n.level = 2.0; step look }
   action Halt(n: &mut Node) { n.level = 0.0 }
@@ -144,4 +149,33 @@ pkg Line {
   feature Fancy(requires: [Light], excludes: [Plain]) {}
   feature Plain {}
   product Cheap(core: Base, features: [Light, Plain]) {}
+}
+
+/// Names that are words of SysML.
+pkg Words {
+  item Go { attr to = 1.0 [1] }
+  part Door {
+    attr exit = 1.0 [1]
+    attr hold = 2.0 [s]
+    attr later = 3.0 [s]
+    attr wide : Boolean = exit > 0.5 and not (hold > 9.0 [s])
+    exhibit Swing
+  }
+  part House { part door : Door attr entry = door.exit * 2.0 [1] }
+  action Move(d: &mut Door) { d.exit = d.exit + 1.0 }
+  action Rest(d: &mut Door) { d.exit = 0.0 }
+  state Swing on Door {
+    initial Shut
+    mode Shut entry: Rest do: Move exit: Move
+    mode Open entry: Words::Move exit: Rest
+    on Go from Shut -> Open when event.to > target.exit or subject.hold > 1.0 [s]
+    after hold from Open -> Shut effect: Rest
+    when exit > 5.0 from Open -> Shut
+  }
+  pkg Deep {
+    calc half(x: 1) -> 1 { x / 2.0 }
+    part Lamp { attr wait = 1.0 [s] attr glow = half(3.0) [1] exhibit Blink }
+    action Dim(l: &mut Lamp) { l.glow = 0.0 }
+    state Blink on Lamp { initial On mode On entry: Dim mode Off after wait from On -> Off }
+  }
 }

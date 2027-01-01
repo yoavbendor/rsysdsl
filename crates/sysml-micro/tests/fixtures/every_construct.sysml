@@ -298,6 +298,17 @@ package Machine {
         return result : Real = d + m;
     }
 
+    calc def every {
+        in x : Real;
+        in y : Real;
+        return result : Real = if x > 1.0e-2 and not (y < 2.0) ? RealFunctions::sqrt(RealFunctions::abs(x)) + RealFunctions::min(x, y) - RealFunctions::max(x, y) * RealFunctions::floor(x) / RealFunctions::round(y) else TrigFunctions::sin(x) + TrigFunctions::cos(x) + TrigFunctions::tan(x) + RealFunctions::'^'(x, 2.0) + again(x);
+    }
+
+    calc def again {
+        in x : Real;
+        return result : Real = x;
+    }
+
     action def Go {
         inout n : Node;
         doc /* It goes. */
@@ -385,5 +396,102 @@ package Line {
 
     part def Cheap :> Base, Light, Plain {
         @SysmlStdProductLine::PlElement { role = "product"; }
+    }
+}
+
+package Words {
+    doc /* Names that are words of SysML. */
+    private import ScalarValues::*;
+    private import SI::*;
+
+    item def Go {
+        attribute 'to' : Real default 1.0;
+    }
+
+    part def Door {
+        attribute 'exit' : Real default 1.0;
+        attribute hold : ISQ::DurationValue default 2.0 [s];
+        attribute later : Real default 3.0 [s];
+        attribute wide : Boolean default 'exit' > 0.5 and not (hold > 9.0 [s]);
+        exhibit state swingState : Swing;
+    }
+
+    part def House {
+        attribute 'entry' : Real default door.'exit' * 2.0;
+        part door : Door;
+    }
+
+    action def Move {
+        inout d : Door;
+        assign d.'exit' := d.'exit' + 1.0;
+    }
+
+    action def Rest {
+        inout d : Door;
+        assign d.'exit' := 0.0;
+    }
+
+    state def Swing {
+        ref part target : Door;
+        entry;
+        then Shut;
+        state Shut {
+            entry action rest : Rest {
+                inout d = target;
+            }
+            do action move : Move {
+                inout d = target;
+            }
+            exit action : Move {
+                inout d = target;
+            }
+        }
+        state Open {
+            entry action move : Words::Move {
+                inout d = target;
+            }
+            exit action rest : Rest {
+                inout d = target;
+            }
+        }
+        transition first Shut accept payload : Go if payload.'to' > target.'exit' or target.hold > 1.0 [s] then Open;
+        transition first Open accept after target.hold do action rest : Rest {
+            inout d = target;
+        } then Shut;
+        transition first Open accept when target.'exit' > 5.0 then Shut;
+    }
+
+    package Deep {
+        private import ScalarValues::*;
+        private import SI::*;
+
+        calc def half {
+            in x : Real;
+            return result : Real = x / 2.0;
+        }
+
+        part def Lamp {
+            attribute wait : ISQ::DurationValue default 1.0 [s];
+            attribute glow : Real default half(3.0);
+            exhibit state blinkState : Blink;
+        }
+
+        action def Dim {
+            inout l : Lamp;
+            assign l.glow := 0.0;
+        }
+
+        state def Blink {
+            ref part target : Lamp;
+            entry;
+            then On;
+            state On {
+                entry action dim : Dim {
+                    inout l = target;
+                }
+            }
+            state Off;
+            transition first On accept after target.wait then Off;
+        }
     }
 }
