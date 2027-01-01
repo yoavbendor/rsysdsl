@@ -183,8 +183,8 @@ fn a_finding_is_in_the_package_of_its_requirement() {
     assert_eq!(packages, ["A", "B"], "{found:#?}");
     let warm = of("B").replace("Cold", "Warm");
     let found = of_sysml(&format!("{} {warm}", of("A")), "orphan-requirement");
-    let packages: Vec<_> = found.iter().map(|f| f.1.as_str()).collect();
-    assert_eq!(packages, ["A", "B"], "{found:#?}");
+    let places: Vec<_> = found.iter().map(|f| (&*f.0, &*f.1)).collect();
+    assert_eq!(places, [("A-1 (Cold)", "A"), ("B-1 (Warm)", "B")]);
 }
 
 #[test]
