@@ -430,3 +430,30 @@ fn only_a_number_needs_a_unit() {
         );
     }
 }
+
+#[test]
+fn what_is_said_of_a_package_is_changed_too() {
+    let first = "/// Old.\npkg P { part A {} }";
+    same(
+        first,
+        "/// New.\nin pkg P { part B {} }",
+        "/// New.\npkg P { part A {} part B {} }",
+    );
+    same(
+        first,
+        "/// New.\nupsert pkg P {}",
+        "/// New.\npkg P { part A {} }",
+    );
+    same(
+        first,
+        "in pkg P { part B {} }",
+        "/// Old.\npkg P { part A {} part B {} }",
+    );
+    let library = "/// Old.\nlibrary pkg P { part A {} part B {} }";
+    same(first, "library upsert pkg P { part B {} }", library);
+    same(
+        "/// Old.\nlibrary pkg P { part A {} }",
+        "upsert pkg P { part B {} }",
+        library,
+    );
+}

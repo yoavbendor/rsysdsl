@@ -573,3 +573,100 @@ fn a_value_that_goes_on_after_its_unit_needs_brackets() {
         );
     }
 }
+
+/// Each word that can stand before a definition, before each kind of definition: it is in the
+/// SysML, or it is refused where it stands.
+#[test]
+fn a_word_before_a_definition_has_an_effect_or_is_refused() {
+    const KINDS: [&str; 29] = [
+        "pkg X {}",
+        "import Types",
+        "port X {}",
+        "item X {}",
+        "interface X { end a : Pipe; end b : ~Pipe }",
+        "variation X : Motor { Motor }",
+        "part X {}",
+        "module X {}",
+        "core X {}",
+        "feature X {}",
+        "product X(core: Base, features: []) {}",
+        "enum X { A }",
+        "attrdef X {}",
+        "connection X { end a : Motor }",
+        "flowdef X {}",
+        "usage part x : Motor",
+        "verify X on Motor { verifies Weak }",
+        "analysis X on Motor { assert 1.0 < 2.0 }",
+        "viewdef X {}",
+        "view x : Plan",
+        "metadata X {}",
+        "req X {}",
+        "concern X {}",
+        "calc x(a: 1) -> 1 { a }",
+        "action X(m: &mut Motor) { step go }",
+        "state X on Motor { initial A mode A }",
+        "alloc Motor -> Pump",
+        "logic_fact x \"on(lamp)\"",
+        "set Motor.power = 6.0 [W]",
+    ];
+    let model = |line: &str| {
+        let text = with_pump(&format!(
+            "viewdef Plan {{}} core Base {{}} pkg Types {{}}\n{line}"
+        ));
+        let mut session = MicroSession::new();
+        let found = session.apply_patch(&text, false).diagnostics;
+        let errors = found.into_iter().filter(|d| d.severity == Severity::Error);
+        (session.emit_sysml(), errors.collect::<Vec<_>>())
+    };
+    let mut accepted = Vec::new();
+    for kind in KINDS {
+        let (plain, errors) = model(kind);
+        assert!(errors.is_empty(), "{kind}: {errors:#?}");
+        for word in ["library", "abstract", "symmetric", "individual", "usage"] {
+            let line = format!("{word} {kind}");
+            let (sysml, errors) = model(&line);
+            let name = kind.split_whitespace().next().unwrap();
+            if let [error] = &errors[..] {
+                let problem = &error.problem;
+                let expected = format!("`{word}` has no effect before `{name}`: it can stand");
+                let is_told = problem.contains(&expected)
+                    || word == "usage" && problem.contains("expected `part` after `usage`")
+                    // `usage part x` needs a type.
+                    || line == "usage part X {}" && problem.contains("expected `:`");
+                assert!(is_told, "{line}: {error:#?}");
+                continue;
+            }
+            assert!(errors.is_empty(), "{line}: {errors:#?}");
+            accepted.push(format!("{word} {name}"));
+            // A port that is the same from both sides has no word for it in SysML.
+            assert!(plain != sysml || word == "symmetric", "{line} is lost");
+        }
+    }
+    let expected =
+        "library pkg, abstract port, symmetric port, abstract item, abstract interface, \
+                    abstract part, individual part, abstract module, abstract core, \
+                    abstract feature, abstract product, abstract attrdef, abstract connection, \
+                    abstract flowdef, abstract viewdef, abstract metadata";
+    assert_eq!(accepted.join(", "), expected);
+}
+
+#[test]
+fn a_word_before_a_definition_stands_once_and_in_any_order() {
+    let problem = |line: &str| {
+        let report = check(&format!("pkg P {{\n{line}\n}}"));
+        let found = report.diagnostics.into_iter().next();
+        found.map(|d| (d.line, d.problem))
+    };
+    assert_eq!(problem("individual abstract part X {}"), None);
+    assert_eq!(problem("symmetric abstract port X {}"), None);
+    let twice = problem("abstract\nabstract part X {}").unwrap();
+    assert_eq!(twice.0, Some(3), "{twice:?}");
+    assert!(
+        twice.1.contains("`abstract` stands here twice"),
+        "{twice:?}"
+    );
+    let second = problem("abstract\nindividual port X {}").unwrap();
+    assert_eq!(second.0, Some(3), "{second:?}");
+    let patch = check("library in pkg P {}").diagnostics;
+    assert!(patch[0].problem.contains("write `library upsert pkg Name"));
+}

@@ -117,6 +117,7 @@ pkg Cooler {
 | You want | Write |
 | --- | --- |
 | a part that is a kind of another, with another value | `part BigFan :> Fan { attr :>> rated = 90.0 [W] }` |
+| a definition that is only a base for others | `abstract part Motor {}`, also before `port`, `item`, `interface` and the other kinds of things; not before `req`, `calc`, `action` or `state`, where it has no effect and is refused |
 | a value that is computed | `attr heat = voltage * current [W]` |
 | a value that counts in a sum | `@role(power)` after it (also `mass`, `latency`); `budget(power)` is the sum over the part and all in it, and stands in the `bind` of a `satisfy` |
 | a requirement met by a value of a part inside | inside the part: `satisfy R id: "R-1" by fan (bind actual = fan.speed)` |
