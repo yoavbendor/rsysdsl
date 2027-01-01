@@ -65,6 +65,14 @@ CHECKED = (
         "small_mistakes",
     ],
 )
+READING = (
+    "sysml-micro",
+    [
+        *["planted_errors", "shared_planted_errors", "planted_reading", "guardrail_parity"],
+        *["diagnostic_lines", "small_mistakes", "analyze_via_msysml", "laws_as_text", "codes"],
+        *["review_requirements", "review_formulas", "review_model"],
+    ],
+)
 # What the review of requirements says, and what a requirement is about.
 REVIEW = (
     "sysml-micro",
@@ -136,6 +144,11 @@ CORE = {
     "crates/sysml-micro/src/review/tests_of.rs": REVIEW,
     "crates/sysml-micro/src/review/words.rs": REVIEW,
     "crates/sysml-micro/src/observable.rs": REVIEW,
+    # How a `.msysml` text is read, which unit a formula has, and where a finding stands.
+    "crates/sysml-micro/src/infer.rs": READING,
+    "crates/sysml-micro/src/expr_text.rs": READING,
+    "crates/sysml-micro/src/source_map.rs": READING,
+    "crates/sysml-micro/src/parse_util.rs": READING,
     "crates/sysml-micro/src/subject.rs": REVIEW,
     "crates/sysml-micro/src/safety_labels.rs": REVIEW,
     # A network as text: what is read wrong here is simulated wrong, and passes.

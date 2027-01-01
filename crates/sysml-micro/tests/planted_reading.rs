@@ -260,3 +260,93 @@ fn a_value_of_a_part_in_the_subject_is_not_one_of_the_subject() {
     assert!(check(&model("1.0 [W]")).ok);
     assert!(!check(&model("1.0 [kg]")).ok);
 }
+
+/// A formula ends where something else begins, also without a `;`.
+#[test]
+fn a_value_ends_before_what_follows() {
+    let text = sysml(
+        "pkg P { part A {
+attr x = abs
+(-2.0) [1]
+attr y : Boolean = true
+@evidence
+attr z = 3.0 [1]
+/// What w is.
+attr w : String = \"a\"
+/// What v is.
+attr v : String = \"b\"
+} }",
+    );
+    for doc in ["What w is.", "What v is."] {
+        assert!(text.contains(doc), "no {doc}\n{text}");
+    }
+    assert!(text.contains("abs(- 2.0)"), "{text}");
+}
+
+#[test]
+fn a_bracket_or_an_arrow_too_many_is_named() {
+    for (body, found) in [
+        ("require a <= 3.0 [kg]);", "Sym(')')"),
+        ("require a -> 3.0 [kg];", "Arrow"),
+    ] {
+        let report = check(&format!(
+            "pkg P {{ req A \"R1\" {{ attr a = 1.0 [kg]; {body} }} }}"
+        ));
+        let problem = &report.diagnostics[0].problem;
+        assert!(problem.contains(found), "{body}: {problem}");
+    }
+}
+
+/// `step` begins a step only before a name.
+#[test]
+fn a_value_named_step() {
+    let text = sysml(
+        "pkg P { part A { attr step = 0.0 [1]; attr x = 0.0 [1]; }
+action Go(a: A) {
+step = step + 1.0
+x = (2.0 + step)
+step = abs(x
++ 1.0)
+step Done
+} }",
+    );
+    assert!(text.contains("Done"), "{text}");
+    assert!(text.contains("abs(x + 1.0)"), "{text}");
+}
+
+#[test]
+fn what_is_open_says_so_in_sysml() {
+    for tag in ["@tbd", "@TBD"] {
+        let text = sysml(&format!(
+            "pkg P {{ part A {tag}(\"no supplier yet\") {{}} }}"
+        ));
+        assert!(text.contains("no supplier yet"), "{text}");
+    }
+    let report = check("pkg P { part A @tbd() {} }");
+    let found = report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "bad_tbd_no_reason");
+    assert!(found, "{:#?}", report.diagnostics);
+}
+
+#[test]
+fn a_budget_with_and_without_a_comma() {
+    let with = |tag: &str| check(&format!("pkg P {{ part A {{ attr a = 1.0 [W] {tag} }} }}"));
+    assert!(with("@role(power, aggregate)").ok);
+    let report = with("@role(power aggregate)");
+    assert!(
+        report.diagnostics[0].problem.contains("expected `)`"),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_direction_before_a_value() {
+    for direction in ["in", "out", "inout"] {
+        let text = sysml(&format!(
+            "pkg P {{ part A {{ {direction} attr a = 1.0 [W]; }} }}"
+        ));
+        assert!(text.contains(&format!("{direction} attribute a")), "{text}");
+    }
+}

@@ -70,3 +70,5 @@ crates/sysml-micro/src/review/limits.rs: replace < with <= in value_of  # one ro
 crates/sysml-micro/src/review/compare.rs: replace > with >= in bounds  # a factor is never 0
 crates/sysml-micro/src/review/compare.rs: replace > with >= in least  # a factor is never 0
 crates/sysml-micro/src/review/compare.rs: replace < with <= in repeated  # a requirement is not compared with itself
+crates/sysml-micro/src/parse_util.rs: replace < with <= in Cursor::bump  # behind the last token the last one is read again
+crates/sysml-micro/src/parse_util.rs: replace + with * in Cursor::bump  # behind the last token the last one is read again

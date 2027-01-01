@@ -39,6 +39,19 @@ fn a_problem_has_the_line_of_what_is_wrong() {
     );
 }
 
+/// A value that is set again is marked there and not where it is read, and a comment is never marked.
+#[test]
+fn what_is_wrong_is_marked_and_nothing_before_it() {
+    at_marked_line(
+        "pkg P {\n  part A { attr m = 1.0 [kg] }\n  part B :> A {\n    attr n = m [kg]\n    attr :>> m = 2.0 [foo] // here\n  }\n}",
+        "bad_unit_symbol",
+    );
+    at_marked_line(
+        "pkg P {\n  req R \"R1\" {\n    attr p = 1.0 [W]\n    /// Not more.\n    require q <= p // here\n  }\n}",
+        "bad_constraint_field",
+    );
+}
+
 #[test]
 fn the_right_one_of_two_packages_is_named() {
     at_marked_line(

@@ -157,25 +157,12 @@ pub(crate) fn parse_specializes(c: &mut Cursor) -> Result<Vec<String>, (usize, S
 }
 
 pub(crate) fn parse_ident_list(c: &mut Cursor) -> Result<Vec<String>, (usize, String)> {
-    if let Tok::Bracket(raw) = c.peek().kind.clone() {
-        c.bump();
-        return Ok(raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect());
-    }
-    c.expect_sym('[')?;
-    let mut out = Vec::new();
-    while !c.at_sym(']') && !c.at_eof() {
-        out.push(c.expect_ident()?);
-        if !c.eat_sym(',') {
-            break;
-        }
-    }
-    c.expect_sym(']')?;
-    Ok(out)
+    let Tok::Bracket(raw) = c.peek().kind.clone() else {
+        return c.err(format!("expected `[`, found {:?}", c.peek().kind));
+    };
+    c.bump();
+    let names = raw.split(',').map(str::trim).filter(|s| !s.is_empty());
+    Ok(names.map(String::from).collect())
 }
 
 pub(crate) fn parse_tbd_args(c: &mut Cursor) -> Result<TbdSpec, (usize, String)> {
@@ -265,8 +252,6 @@ fn is_expr_cont(tok: &Tok, is_prev: bool) -> bool {
         Tok::Sym(
             '+' | '-' | '*' | '/' | ',' | '?' | ':' | '<' | '>' | '=' | '!' | '&' | '|' | '.',
         ) => true,
-        Tok::Sym('(') => is_prev,
-        Tok::Sym(')') => !is_prev,
         Tok::Ident(kw) => {
             matches!(kw.as_str(), "and" | "or" | "then" | "else")
                 || is_prev && matches!(kw.as_str(), "not" | "if")
