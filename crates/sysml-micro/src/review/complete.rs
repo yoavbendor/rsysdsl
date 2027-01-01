@@ -95,21 +95,20 @@ fn in_requirement(reqs: &Requirements, r: &Requirement, tokens: &[Token]) -> Vec
     let mut names: BTreeMap<String, &Kind> = BTreeMap::new();
     let mut at = open + 1;
     while at < tokens.len() {
-        if is_word(&tokens[at], "exposes") && !is_declared(&tokens[at - 1]) {
+        if is_word(&tokens[at], "exposes") {
             at += exposed_len(&tokens[at..]);
             continue;
         }
         let path = dotted(&tokens[at..]);
         let len = (path.len() * 2).max(2) - 1;
-        let is_used = !path.is_empty() && !is_declared(&tokens[at - 1]);
-        if let (true, Named::Of(q)) = (is_used, named(reqs, r, &path)) {
+        if let Named::Of(q) = named(reqs, r, &path) {
             let of_actor = r.actor(&path[0]).is_some() && is_there(reqs, &q);
             let can_stay = of_actor || can_stay(reqs, r, &q);
             let kind = r.quantities.get(&q).filter(|_| !can_stay);
             if let Some(kind) = kind {
                 let (first, end) = (&tokens[at], &tokens[at + len - 1]);
                 let name = local_name(r, &q);
-                if path.len() > 1 && first.line == end.line {
+                if first.line == end.line {
                     out.push(Edit {
                         line: first.line,
                         col: first.col_start,
@@ -201,10 +200,6 @@ fn dotted(tokens: &[Token]) -> Vec<String> {
         }
     }
     out
-}
-
-fn is_declared(before: &Token) -> bool {
-    matches!(&before.kind, Tok::Ident(word) if word == "attr") || before.kind == Tok::Sym('@')
 }
 
 fn local_name(r: &Requirement, q: &Quantity) -> String {

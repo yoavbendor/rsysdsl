@@ -121,6 +121,21 @@ req Same "R-5" on Ship { attr plain = 1.0 [1]; require plain <= 2.0 and Ship.siz
     );
 }
 
+/// What is said of it in the line of its package does not change whose it is.
+#[test]
+fn a_requirement_in_the_line_of_its_package() {
+    becomes(
+        r#"pkg P { req A "R-1" { require Box.size <= 3.0 [m] } }"#,
+        r#"pkg P { req A "R-1" {
+    attr Box_size = 0.0 [m];
+    require Box_size <= 3.0 [m] } 
+  abstract part Box @tbd("named by R-1, not designed yet") {
+    attr size = TBD("limited by R-1") [m];
+  }
+}"#,
+    );
+}
+
 /// An item that requirements in several packages name is one item, and all of them find it.
 #[test]
 fn an_item_of_several_packages() {
