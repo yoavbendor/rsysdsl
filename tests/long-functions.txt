@@ -2,7 +2,7 @@
 sysml-analyze/src/audit.rs apply_maturity 95
 sysml-analyze/src/audit.rs audit_report 67
 sysml-analyze/src/blast_radius.rs render_blast_radius_markdown 112
-sysml-analyze/src/budget.rs UsageWalker::instance 135
+sysml-analyze/src/budget.rs UsageWalker::instance 118
 sysml-analyze/src/budget.rs build_rollup 64
 sysml-analyze/src/budget.rs render_budget_markdown 98
 sysml-analyze/src/codependence.rs render_codependence_markdown 87
