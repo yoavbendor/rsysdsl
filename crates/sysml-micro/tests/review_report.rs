@@ -113,6 +113,9 @@ fn what_is_used_once_is_used() {
         "unused_definition",
     );
     assert_eq!((unused[0].0.as_str(), unused[0].1.as_str()), ("Q::It", "Q"));
+    // What others are made from, or for.
+    let base = "package P { abstract item def A; abstract port def B; library package L { item def C; port def D; } }";
+    assert_eq!(of_sysml(base, "unused_definition"), []);
 }
 
 /// A misspelled name is told with the right one, whatever it names.
@@ -165,6 +168,10 @@ fn a_test_counts_for_the_requirement_that_it_names() {
     assert_eq!(open(by_part), ["B::Cold"]);
     let by_req = "package T { requirement r { verify requirement s : B::Cold; } }";
     assert_eq!(open(by_req), ["A::Cold"]);
+    let inside =
+        "package P { requirement def <'P-1'> Hot; part def Box { satisfy requirement a : Hot; }
+        verification def V { objective { verify requirement r : Hot; } } }";
+    assert_eq!(of_sysml(inside, "unverified_requirement"), []);
 }
 
 /// Of two requirements with one name, each finding is about its own.
@@ -172,6 +179,10 @@ fn a_test_counts_for_the_requirement_that_it_names() {
 fn a_finding_is_in_the_package_of_its_requirement() {
     let of = |name: &str| format!("package {name} {{ requirement def <'{name}-1'> Cold; }}");
     let found = of_sysml(&format!("{} {}", of("A"), of("B")), "orphan-requirement");
+    let packages: Vec<_> = found.iter().map(|f| f.1.as_str()).collect();
+    assert_eq!(packages, ["A", "B"], "{found:#?}");
+    let warm = of("B").replace("Cold", "Warm");
+    let found = of_sysml(&format!("{} {warm}", of("A")), "orphan-requirement");
     let packages: Vec<_> = found.iter().map(|f| f.1.as_str()).collect();
     assert_eq!(packages, ["A", "B"], "{found:#?}");
 }
@@ -206,6 +217,10 @@ fn only_what_has_a_budget_or_a_hazard_is_in_the_report() {
         part B {"#;
     let report = of(&format!("attr m = 2.0 [kg] {goal}"));
     let said = "- **Safety (ISO 26262):** 1 safety goal(s), 0 FMEA item(s)\n";
+    assert!(report.contains(said), "{report}");
+    let fault = r#"} part B @fmea(mode: "stuck", effect: "late", s: 1, o: 1, d: 1) {"#;
+    let report = of(fault);
+    let said = "- **Safety (ISO 26262):** 0 safety goal(s), 1 FMEA item(s)\n";
     assert!(report.contains(said), "{report}");
 }
 
