@@ -190,6 +190,9 @@ impl MicroProgram {
                         .pkg_layers
                         .insert(stmt.name.clone(), layer.clone());
                 }
+                if stmt.doc.is_some() {
+                    pkg.doc = stmt.doc.clone();
+                }
                 self.apply_pkg_items(&mut pkg, &stmt.items, true, diags);
                 self.user_packages[idx] = pkg;
                 return;
@@ -223,6 +226,7 @@ impl MicroProgram {
             }
         } else if let Some(idx) = existing {
             let mut pkg = self.user_packages[idx].clone();
+            pkg.is_library |= stmt.is_library;
             if stmt.doc.is_some() {
                 pkg.doc = stmt.doc.clone();
             }

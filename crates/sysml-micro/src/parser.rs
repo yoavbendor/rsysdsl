@@ -12,7 +12,7 @@ use crate::parse_part::{
     parse_dotted, parse_interface_decl, parse_item_decl, parse_part_decl, parse_port_decl,
     parse_variation_decl,
 };
-use crate::parse_util::{parse_attr_value, parse_opt_unit, Cursor};
+use crate::parse_util::{parse_attr_value, parse_opt_unit, tok_text, Cursor};
 
 /// Parse a `.msysml` source string into a [`MicroScript`], returning structured diagnostics on error.
 pub(crate) fn parse_script(input: &str) -> Result<MicroScript, Vec<MicroDiagnostic>> {
@@ -131,6 +131,11 @@ fn parse_top_item(
     } else {
         PkgMode::Declare
     };
+    if is_library && mode == PkgMode::Patch {
+        return c.err(
+            "`library` has no effect before `in pkg`: write `library upsert pkg Name { ... }`",
+        );
+    }
     if !c.eat_kw("pkg") {
         return c.err(format!(
             "expected `pkg`, `library pkg`, `upsert pkg`, `in pkg`, or `use std`, found {:?}",
@@ -162,11 +167,60 @@ fn parse_pkg_layer(c: &mut Cursor) -> Result<Option<String>, (usize, String)> {
     Ok(Some(val))
 }
 
+/// The words that can stand before a definition, and the kinds that each says something about.
+const WORDS_BEFORE: [(&str, &[&str]); 4] = [
+    ("library", &["pkg"]),
+    (
+        "abstract",
+        &[
+            "part",
+            "port",
+            "item",
+            "interface",
+            "connection",
+            "flowdef",
+            "attrdef",
+            "viewdef",
+            "metadata",
+            "module",
+            "core",
+            "feature",
+            "product",
+        ],
+    ),
+    ("symmetric", &["port"]),
+    ("individual", &["part"]),
+];
+
+/// `abstract` of `abstract part`. One that has no meaning there is an error: it would be lost.
+fn parse_words_before(c: &mut Cursor) -> Result<Vec<&'static str>, (usize, String)> {
+    let start = c.pos;
+    let mut found: Vec<(&str, &[&str])> = Vec::new();
+    while let Some(word) = WORDS_BEFORE.into_iter().find(|(word, _)| c.eat_kw(word)) {
+        found.push(word);
+    }
+    for (at, (word, kinds)) in found.iter().enumerate() {
+        let is_second = found[..at].iter().any(|(before, _)| before == word);
+        let problem = if is_second {
+            format!("`{word}` stands here twice")
+        } else if !kinds.iter().any(|kind| c.at_kw(kind)) {
+            let kinds = kinds.join("`, `");
+            let next = tok_text(&c.peek().kind);
+            format!("`{word}` has no effect before `{next}`: it can stand before `{kinds}`")
+        } else {
+            continue;
+        };
+        c.pos = start + at;
+        return c.err(problem);
+    }
+    Ok(found.into_iter().map(|(word, _)| word).collect())
+}
+
 fn parse_pkg_item(c: &mut Cursor, doc: Option<String>) -> Result<PkgItem, (usize, String)> {
-    let is_library = c.eat_kw("library");
-    let is_abstract = c.eat_kw("abstract");
-    let is_symmetric = c.eat_kw("symmetric");
-    let is_individual = c.eat_kw("individual");
+    let words = parse_words_before(c)?;
+    let has = |word: &str| words.contains(&word);
+    let (is_library, is_abstract) = (has("library"), has("abstract"));
+    let (is_symmetric, is_individual) = (has("symmetric"), has("individual"));
     if c.eat_kw("pkg") {
         return Ok(PkgItem::SubPkg(parse_pkg_stmt(
             c,
@@ -270,7 +324,10 @@ fn parse_pkg_item_ext(
     if c.eat_kw("flow") {
         return Ok(PkgItem::FlowUsage(parse_flow_usage_decl(c)?));
     }
-    if c.eat_kw("usage") && c.eat_kw("part") {
+    if c.eat_kw("usage") {
+        if !c.eat_kw("part") {
+            return c.err("expected `part` after `usage`");
+        }
         return Ok(PkgItem::PkgPartUsage(crate::parse_part::parse_part_usage(
             c, doc,
         )?));
