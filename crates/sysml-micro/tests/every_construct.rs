@@ -84,3 +84,41 @@ fn the_model_has_the_units_of_a_calculation() {
     assert_eq!(units(0), (vec![Some("kg"), Some("1")], Some("kg")));
     assert_eq!(units(1), (vec![Some("1")], Some("1")));
 }
+
+/// The words of the model, without its notes: where each starts and ends.
+fn words() -> Vec<(usize, usize)> {
+    let place = |part: &str| part.as_ptr() as usize - MODEL.as_ptr() as usize;
+    let code = |line: &'static str| line.split("//").next().unwrap_or(line);
+    let words = MODEL.lines().flat_map(|line| {
+        let words = code(line).split(|c: char| !c.is_alphanumeric() && c != '_');
+        words.filter(|word| !word.is_empty())
+    });
+    words.map(|w| (place(w), place(w) + w.len())).collect()
+}
+
+/// Without any of its words, the model is refused or is another one: none is read and ignored.
+#[test]
+fn no_word_is_ignored() {
+    let whole = own_sysml(MODEL);
+    // `symmetric` is in no SysML, and a value is bound without `bind` too.
+    let may_go = ["symmetric", "bind"];
+    let ignored = |&(start, end): &(usize, usize)| {
+        let word = &MODEL[start..end];
+        let mut session = MicroSession::new();
+        let text = format!("{}{}", &MODEL[..start], &MODEL[end..]);
+        let is_accepted = session.apply_patch(&text, false).ok;
+        let is_same = || session.emit_sysml().contains(whole.trim_end());
+        let line = MODEL[..start].lines().count();
+        (is_accepted && is_same() && !may_go.contains(&word)).then(|| format!("{line}: {word}"))
+    };
+    let words = words();
+    assert!(words.len() > 800, "{}", words.len());
+    let halves = words.split_at(words.len() / 2);
+    let found: Vec<String> = std::thread::scope(|scope| {
+        let first = scope.spawn(|| halves.0.iter().filter_map(ignored).collect::<Vec<_>>());
+        let mut all: Vec<_> = halves.1.iter().filter_map(ignored).collect();
+        all.extend(first.join().unwrap());
+        all
+    });
+    assert_eq!(found, Vec::<String>::new());
+}
