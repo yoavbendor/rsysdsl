@@ -155,6 +155,8 @@ fn a_number_without_a_unit() {
         "dB : Real = 3.0",
         "pH : Real = 7.0",
         "waterPH : Real = 7.0",
+        "'gear ratio' : Real = 7.0",
+        "'gear-ratio' : Real = 7.0",
     ] {
         assert_eq!(of(fine), NONE, "{fine}");
     }
@@ -185,6 +187,7 @@ fn an_inherited_value_under_a_longer_name() {
     assert_eq!(supply("", "thingMass : Real = 2.0 [kg]").len(), 1);
     assert_eq!(supply("", "powerSupplyMass : Real = 2.0 [g]"), NONE);
     assert_eq!(supply("", "fuelMass : Real = 2.0 [kg]"), NONE);
+    assert_eq!(supply("", "Mass : Real = 2.0 [kg]"), NONE);
     assert_eq!(
         supply(
             "attribute :>> mass = 3.0 [kg];",
@@ -301,6 +304,8 @@ fn a_number_of_parts_as_a_value() {
         ("numberOfBlades", "b : Blade"),
         ("num_blades", "blades"),
         ("qtyGearBoxes", "box : GearBox"),
+        ("numberOfSwitches", "switch"),
+        ("numberOfBrushes", "brush"),
     ] {
         assert_eq!(fan(wrong.0, wrong.1).len(), 1, "{wrong:?}");
     }
@@ -555,5 +560,236 @@ fn a_name_that_can_mean_two_things() {
     assert!(
         !report.clean && report.summary.error_count == 1,
         "{report:#?}"
+    );
+}
+
+/// What to do about a finding of `code`.
+fn advice(sysml: &str, code: &str) -> String {
+    let mut found = lint(sysml).findings.into_iter().filter(|f| f.code == code);
+    found.next().expect("it is told").suggestion
+}
+
+#[test]
+fn what_to_do_about_it() {
+    let link = "port def Q; interface def I { end a : Q; end b : ~Q; }";
+    let plain =
+        "part def L { port q : Q; } part def A { part a : L; part b : L; connect a.q to b.q; }";
+    let three = "attribute x; attribute y; attribute z;";
+    let both = "part coldFan : M;";
+    let kinds = |c: &str| {
+        format!("part def M; part def Fan; part def A :> Fan {{ {both} }} part def B :> Fan {{ {both} }} part def C :> Fan {{ {c} }}")
+    };
+    for (code, model, words) in [
+        (
+            "duplicate_part_shape",
+            format!("part def L {{ {three} }} part def R {{ {three} }}"),
+            "holding (attr:x, attr:y, attr:z)",
+        ),
+        (
+            "unclassified_interfaces",
+            format!("{link} interface def J; interface def K;"),
+            "Keep the interfaces and classify them",
+        ),
+        (
+            "untyped_connections",
+            format!("{link} {plain}"),
+            "Type every arrow",
+        ),
+        (
+            "flat_god_assembly",
+            format!("part def L; part def A {{ {} }}", leaves(11)),
+            "Group cohesive components",
+        ),
+        (
+            "missing_physical_unit",
+            "part def A { attribute x : Real = 1.0; }".into(),
+            "Add `unit = ",
+        ),
+        (
+            "repeated_sibling_part",
+            kinds(both),
+            "`#[sysml::part] pub cold_fan: M`",
+        ),
+        ("repeated_sibling_part", kinds(""), "Check the source"),
+    ] {
+        let told = advice(&format!("package P {{ {model} }}"), code);
+        assert!(told.contains(words), "{code}: {told}");
+    }
+}
+
+#[test]
+fn a_connection_by_its_name_or_still_open() {
+    let code = "untyped_connections";
+    let model = |link: &str| {
+        let cable = "interface def Cable { end a : Q; end b : ~Q; }";
+        told(&format!("package P {{ port def Q; {cable} part def L {{ port q : Q; }} part def A {{ part a : L; part b : L; {link} }} }}"), code)
+    };
+    assert!(model("connection power connect a.q to b.q;")[0].contains("type (power) while"));
+    let open = |kind: &str| {
+        format!("connect a.q to b.q {{ @TbdMetadata::TBD {{ category = \"{kind}\"; reason = \"r\"; }} }}")
+    };
+    assert_eq!(model(&open("channel")), NONE);
+    assert_eq!(model(&open("value")).len(), 1);
+}
+
+#[test]
+fn a_flow_is_a_connection_too() {
+    let model = |flow: &str| {
+        let parts = "part a : A; part b : A;";
+        told(
+            &format!(
+                "package P {{ port def Q {{ out item d; }} part def A {{ port q : Q; }} {} }}",
+                flow.replace("PARTS", parts)
+            ),
+            "unconnected_port",
+        )
+    };
+    assert_eq!(model("part def B { PARTS }").len(), 1);
+    assert_eq!(model("part def B { PARTS flow a.q.d to b.q.d; }"), NONE);
+    assert_eq!(
+        model("part def B { PARTS } part c { PARTS flow a.q.d to b.q.d; }"),
+        NONE
+    );
+}
+
+#[test]
+fn a_base_from_the_library_is_not_to_be_changed() {
+    let twice = "part m : M; attribute v;";
+    let model = format!("package SysmlStdParts {{ part def Fan; }} package P {{ part def M; part def A :> Fan {{ {twice} }} part def B :> Fan {{ {twice} }} }}");
+    assert_eq!(told(&model, "repeated_sibling_part"), NONE);
+    assert_eq!(told(&model, "repeated_sibling_attribute"), NONE);
+}
+
+#[test]
+fn a_start_that_is_no_state_says_nothing_about_the_others() {
+    let text = "package P { state def S { entry; then gone; state off; state on; } }";
+    let report = lint_model("m", &sysml_lift::lift_sysml_source("m.sysml", text).model);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.code != "unreachable_state"),
+        "{report:#?}"
+    );
+}
+
+const LIMIT: &str = "requirement def <'R-1'> Limit { attribute x : Real = 1.0 [W]; attribute most : Real = 2.0 [W]; require constraint { x <= most } }";
+
+/// A requirement whose `satisfy` says nothing of the design, wherever that stands.
+#[test]
+fn a_satisfy_without_a_value() {
+    for place in [
+        "part def A { satisfy Limit; }",
+        "part a { satisfy Limit; }",
+        "part a { part b { satisfy Limit; } }",
+        "part a { snapshot now { part b { satisfy Limit; } } }",
+        "part a; satisfy Limit by a;",
+        "part a; requirement lim : Limit; satisfy lim by a;",
+        "part a; requirement both { requirement lim : Limit; satisfy lim by a; }",
+        "part a { requirement lim : Limit; satisfy lim; }",
+        "package In { part def A { satisfy Limit; } }",
+        "package In { requirement lim : Limit; } package Other { part def A { satisfy lim; } }",
+    ] {
+        let model = format!("package P {{ {LIMIT} {place} }}");
+        let found = told(&model, "paper_satisfy");
+        assert!(
+            found.len() == 1 && found[0].starts_with("info P Limit:"),
+            "{place}: {found:?}"
+        );
+    }
+    let inner = format!("package P {{ package In {{ {LIMIT} part def A {{ satisfy Limit; }} }} }}");
+    assert_eq!(told(&inner, "paper_satisfy").len(), 1);
+    for fine in [
+        "part def A;",
+        "part def A { attribute w : Real = 1.0 [W]; satisfy Limit { :>> x = w; } }",
+        "part def A { satisfy Limit; } verification def V { objective { verify Limit; } }",
+    ] {
+        let model = format!("package P {{ {LIMIT} {fine} }}");
+        assert_eq!(told(&model, "paper_satisfy"), NONE, "{fine}");
+    }
+}
+
+#[test]
+fn actions_and_calculations_that_nothing_uses() {
+    let action = "unperformed_action";
+    let model = |more: &str| {
+        told(
+            &format!("package P {{ package In {{ action def Boil; }} {more} }}"),
+            action,
+        )
+    };
+    assert_eq!(
+        model(""),
+        ["info In Boil: `action def Boil` is never performed by any part or state machine."]
+    );
+    for used in [
+        "part def A { perform action b : Boil; }",
+        "part a { perform action b : Boil; }",
+        "part a { part b { perform action b : Boil; } }",
+        "part a { snapshot now { perform action b : Boil; } }",
+        "part a { snapshot now { part b { perform action b : Boil; } } }",
+        "abstract action def All { action b : Boil; }",
+        "state def S { state off { entry Boil; } }",
+        "package Other { part def A { perform action b : Boil; } }",
+    ] {
+        assert_eq!(model(used), NONE, "{used}");
+    }
+    let calc = "calc def heat { in t : Real; return : Real; t }";
+    let model = |more: &str| {
+        told(
+            &format!("package P {{ package In {{ {calc} }} {more} }}"),
+            "unused_calc",
+        )
+    };
+    assert_eq!(model("").len(), 1);
+    assert_eq!(
+        model("part def A { attribute x : Real = heat(2.0); }"),
+        NONE
+    );
+}
+
+/// The products of a product line are all roots.
+#[test]
+fn several_products_are_no_orphans() {
+    let text = "package P { part def A; part def B; }";
+    let mut model = sysml_lift::lift_sysml_source("m.sysml", text).model;
+    let orphans = |model: &sysml_ir::Model| {
+        let report = lint_model("m", model);
+        report
+            .findings
+            .iter()
+            .filter(|f| f.code == "orphan_part_def")
+            .count()
+    };
+    assert_eq!(orphans(&model), 1);
+    for member in &mut model.packages[0].members {
+        if let sysml_ir::PackageMember::PartDef(p) = member {
+            p.pl = Some(sysml_ir::PlMark::new(sysml_ir::PlRole::Product));
+        }
+    }
+    assert_eq!(orphans(&model), 0);
+}
+
+#[test]
+fn what_the_summary_counts() {
+    let wires = "abstract interface def W; interface def A :> W; interface def B :> W;";
+    let library = "package SysmlStdX { part def Cell { attribute u : Real = 1.0 [V]; } }";
+    let report = lint(&format!("{library} package P {{ {wires} part def L; part def C :> Cell {{ part a : L; }} part def D {{ part a : L; }} }}"));
+    let s = &report.summary;
+    assert_eq!(
+        (
+            s.total_interfaces,
+            s.classified_interfaces,
+            s.inherited_std_default_count
+        ),
+        (3, 2, 1)
+    );
+    // The first of the widest.
+    assert_eq!(
+        (
+            s.readability.max_fanout,
+            s.readability.max_fanout_part.as_str()
+        ),
+        (1, "C")
     );
 }

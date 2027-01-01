@@ -222,3 +222,35 @@ fn a_part_that_says_itself_what_it_satisfies() {
         assert_eq!(satisfied(text), expected, "{text}");
     }
 }
+
+#[test]
+fn a_hollow_limit_is_told_also_after_its_test() {
+    let model = read("package P { requirement def <'R-1'> A { attribute a : Real = 1.0 [W]; require constraint { a <= a } } }");
+    let report =
+        VerificationReport::from_verdicts("m", vec![verdict("R-1", "A", Verdict::Pass, "")]);
+    let text = render_trace_matrix_markdown(&build_trace_matrix("m", &model, Some(&report)));
+    assert!(text.contains("**Evidence:** 0 constrained requirement(s) rely only on model values (not verification evidence) | 1 hollow"), "{text}");
+}
+
+/// A field with one of the signs that divide the fields of a CSV file stands in quotes.
+#[test]
+fn the_fields_of_the_csv_file() {
+    let model = read("package P { requirement def <'R-1'> A; }");
+    for (scenario, field) in [
+        ("a b", "a b"),
+        ("a,b", "\"a,b\""),
+        ("a\"b", "\"a\"\"b\""),
+        ("a\nb", "\"a\nb\""),
+        ("a\rb", "\"a\rb\""),
+    ] {
+        let report = VerificationReport::from_verdicts(
+            "m",
+            vec![verdict("R-1", "A", Verdict::Pass, scenario)],
+        );
+        let text = render_trace_matrix_csv(&build_trace_matrix("m", &model, Some(&report)));
+        assert!(
+            text.ends_with(&format!(",pass,{field},verification,\n")),
+            "{text}"
+        );
+    }
+}
