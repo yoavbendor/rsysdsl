@@ -226,3 +226,81 @@ fn a_requirement_names_its_tests() {
     let review = finds(text, &[]);
     assert_eq!(review.requirements[0].verified_by, ["Measure"]);
 }
+
+/// A test can also look at what no requirement names.
+#[test]
+fn a_test_sees_more_than_the_requirements() {
+    let text = "req E \"B-1\" on A { require D <= 9.0 [V]; }
+      part A { out attr D = 3.0 [V]; out attr F = 3.0 [V]; }
+      verify Measure on A { verifies E; pass if D <= 9.0 [V] and F <= 9.0 [V]; }";
+    finds(text, &[]);
+    let hidden = text.replace("out attr D", "private attr D");
+    finds(&hidden, &[("req_value_hidden", 3)]);
+}
+
+fn open_question(text: &str) -> Option<String> {
+    let mut found = review(text).findings.into_iter().map(|f| f.diagnostic);
+    let question = found.find(|d| d.code == "req_seen_or_hidden");
+    question.map(|d| d.problem)
+}
+
+/// What a requirement asks for already is no open question, and the question names six at most.
+#[test]
+fn the_open_question() {
+    let asked = "part A { attr C = 1.0 [V]; }\nreq R \"R-1\" on A { exposes C; }";
+    assert_eq!(open_question(asked), None);
+    let values = |count: usize| {
+        let all = (0..count).map(|i| format!("v{i} <= 1.0 [V]"));
+        let all = all.collect::<Vec<_>>().join(" and ");
+        open_question(&format!("req R \"R-1\" on A {{ require {all}; }}")).unwrap()
+    };
+    assert!(values(6).ends_with("`A.v4`, `A.v5`"), "{}", values(6));
+    assert!(values(7).ends_with("`A.v5`, 1 more"), "{}", values(7));
+}
+
+/// Only a port leads outside: not another part, and not what the port has besides.
+#[test]
+fn what_is_at_no_port() {
+    let hidden = |body: &str, value: &str| {
+        let text = format!(
+            "req R \"R-1\" on A {{ require {value} <= 9.0 [V]; }}
+             part Cell {{ private attr C = 1.0 [V]; attr shown = 1.0 [V]; }}
+             port Diag {{ out attr shown = 1.0 [V] }}
+             part A {{ private attr C = 3.0 [V]; attr D = 3.0 [V]; part cell : Cell; port diag : Diag; {body} }}"
+        );
+        is_seen(&review(&text), "C") == Some(false)
+    };
+    assert!(hidden("", "C"));
+    assert!(hidden("", "cell.C"));
+    assert!(hidden("bind cell.shown = C;", "C"));
+    assert!(hidden("bind C = cell.shown;", "C"));
+    assert!(hidden("bind diag.shown = D;", "C"));
+    assert!(hidden("bind D = diag.shown;", "C"));
+    assert!(!hidden("bind diag.shown = C;", "C"));
+    assert!(!hidden("bind C = diag.shown;", "C"));
+}
+
+#[test]
+fn how_a_design_does_not_show_it() {
+    let told = |text: &str| {
+        let report = MicroSession::new().apply_patch(text, false);
+        let found = report.diagnostics.into_iter();
+        let found = found.filter(|d| d.code.contains("expose"));
+        found.map(|d| d.problem).collect::<Vec<_>>()
+    };
+    let of = |attr: &str| {
+        told(&format!(
+            "pkg P {{ part A {{ {attr} }} req R \"R-1\" on A {{ exposes C; }} }}"
+        ))
+    };
+    assert!(of("private attr C = 1.0 [V];")[0].ends_with("`A` keeps it `private`"));
+    assert!(of("attr C = 1.0 [V];")[0].ends_with("`A` does not show it"));
+    // A port of the part is none of the part inside.
+    let inner = "pkg P { part Cell { private attr C = 1.0 [V]; } port Diag { out attr E = 1.0 [V] }
+      part A { part cell : Cell; port diag : Diag; } req R \"R-1\" on A { exposes cell.C; } }";
+    assert!(told(inner)[0].ends_with("`A` keeps it `private`"));
+    // Each package has a requirement `R` of its own.
+    let two = "pkg P { part A { out attr C = 1.0 [V]; } req R \"R-1\" on A { exposes C; } }
+      pkg Q { part B { out attr D = 1.0 [V]; } req S \"R-3\" on B { exposes D; } req R \"R-2\" on B { exposes D; } }";
+    assert_eq!(told(two), Vec::<String>::new());
+}

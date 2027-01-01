@@ -61,3 +61,12 @@ crates/sysml-net/src/net/packet.rs: replace <= with > in Window::from_vec  # spe
 crates/sysml-net/src/net/packet.rs: replace match guard to <= b.len() with false in Window::pad_tail_zeros  # speed only: whether the bytes are on the heap
 crates/sysml-net/src/sim/classify.rs: replace has_egress_rules -> bool with true  # speed only: no rule is found then
 crates/sysml-net/src/sim/classify.rs: replace match guard outputs .iter() .chain(mirror.iter()) .any(|o| matches!(o.tag, VlanEdit::PushService { .. })) with true in NetSim::rewrite_ingress_vlan  # speed only: keeps a frame that nothing reads
+crates/sysml-micro/src/review/complete.rs: replace + with - in in_requirement  # starts to read before the bracket, where no value of an item is named
+crates/sysml-micro/src/review/complete.rs: replace + with * in in_requirement  # starts to read at the bracket, which is no name
+crates/sysml-micro/src/review/complete.rs: replace < with <= in Complete::in_the_source  # right behind a change both ways to count give the same column
+crates/sysml-micro/src/review/complete.rs: replace + with - in Complete::in_the_source  # a finding begins inside of a change only where nothing was replaced (0)
+crates/sysml-micro/src/review/limits.rs: replace < with <= in Reader<'_, 'a>::local  # one round more for a value that is computed from itself
+crates/sysml-micro/src/review/limits.rs: replace < with <= in value_of  # one round more for a value that is computed from itself
+crates/sysml-micro/src/review/compare.rs: replace > with >= in bounds  # a factor is never 0
+crates/sysml-micro/src/review/compare.rs: replace > with >= in least  # a factor is never 0
+crates/sysml-micro/src/review/compare.rs: replace < with <= in repeated  # a requirement is not compared with itself

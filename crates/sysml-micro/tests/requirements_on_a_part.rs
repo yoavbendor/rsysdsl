@@ -126,3 +126,115 @@ fn the_subject_does_not_hide_a_part_of_the_same_name() {
     ));
     assert!(report.ok, "{:#?}", report.diagnostics);
 }
+
+/// The lines of SysML of `text` that are conditions.
+fn conditions(text: &str) -> Vec<String> {
+    let (session, report) = session(text);
+    assert!(report.ok, "{text}: {:#?}", report.diagnostics);
+    let sysml = session.emit_sysml();
+    let inside = sysml.lines().filter_map(|l| {
+        let (before, rest) = l.split_once('{')?;
+        let is_one = before.contains("constraint") || before.contains("return");
+        let text = rest.trim().trim_end_matches('}').trim();
+        is_one.then(|| text.to_string())
+    });
+    inside.collect()
+}
+
+const WHOLE: &str = "part Cell { attr temp = 300.0 [K] }
+    part Base { attr length = 2.0 [m] }
+    part Drone :> Base { attr mass = 50.0 [kg]; part cell : Cell; }
+    part Weather { attr wind = 3.0 [m/s]; attr mass = 1.0 [kg] }";
+
+/// Each name in a condition is written as the value that it means.
+#[test]
+fn sysml_names_the_owner_of_each_value() {
+    let of = |more: &str, formula: &str| {
+        let req = format!("req Light \"R-1\" on Drone {{ {more} require {formula} }}");
+        // In a package of its own, and one inside of it.
+        let plain = conditions(&format!("{WHOLE} {req}"));
+        let inner = conditions(&format!("pkg Q {{ {WHOLE} {req} }}"));
+        assert_eq!(plain, inner);
+        assert_eq!(plain.len(), 1, "{plain:?}");
+        plain[0].clone()
+    };
+    for (formula, sysml) in [
+        ("mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
+        ("Drone.mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
+        ("subject.mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
+        ("drone.mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
+        ("theDrone.mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
+        ("length <= 42.0 [m]", "theDrone.length <= 42.0 [m]"),
+        ("cell.temp <= 400.0 [K]", "theDrone.cell.temp <= 400.0 [K]"),
+        (
+            "max(mass, 1.0 [kg]) <= 42.0 [kg]",
+            "RealFunctions::max(theDrone.mass, 1.0 [kg]) <= 42.0 [kg]",
+        ),
+    ] {
+        assert_eq!(of("", formula), sysml, "{formula}");
+    }
+    // A function can be called as a value of the drone.
+    let called = format!(
+        "{WHOLE} calc mass(x: kg) -> kg {{ x }}
+         req Light \"R-1\" on Drone {{ require mass(length * 1.0 [kg/m]) <= 42.0 [kg] }}"
+    );
+    let called = conditions(&called);
+    let expected = "mass(theDrone.length * 1.0 [kg/m]) [kg] <= 42.0 [kg]";
+    assert!(called.iter().any(|c| c == expected), "{called:?}");
+    // What the requirement has itself, and what its actors have, is not of the drone.
+    let own = "attr mass = 0.0 [kg];";
+    assert_eq!(of(own, "mass <= 42.0 [kg]"), "mass <= 42.0 [kg]");
+    let wind = "actor env : Weather;";
+    assert_eq!(
+        of(wind, "env.mass <= mass"),
+        "env.mass <= theDrone.mass",
+        "{wind}"
+    );
+    let cell = "actor cell : Weather;";
+    assert_eq!(of(cell, "cell.mass <= mass"), "cell.mass <= theDrone.mass");
+}
+
+#[test]
+fn sysml_names_the_owner_in_a_test_too() {
+    let text = format!(
+        "{WHOLE} req Light \"R-1\" on Drone {{ require mass <= 42.0 [kg] }}
+         verify Weigh on Drone {{ verifies Light; pass if mass <= 41.0 [kg]; }}"
+    );
+    let (session, report) = session(&text);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    let sysml = session.emit_sysml();
+    assert!(sysml.contains("theDrone.mass <= 41.0 [kg]"), "{sysml}");
+}
+
+/// A condition that only the requirement's own values are in says nothing of a design.
+#[test]
+fn a_limit_that_no_value_reaches() {
+    let is_linked = |body: &str| {
+        let text = format!(
+            "{WHOLE} part Small :> Drone {{ satisfy Light id: \"R-1\" }}
+             req Light \"R-1\" on Drone {{ {body} }}"
+        );
+        let (_, report) = session(&text);
+        !report.diagnostics.iter().any(|d| d.code == "not_linked")
+    };
+    assert!(is_linked("require mass <= 60.0 [kg]"));
+    assert!(is_linked("require drone.mass <= 60.0 [kg]"));
+    assert!(is_linked("require cell.temp <= 400.0 [K]"));
+    assert!(!is_linked(
+        "attr load = 0.0 [kg]; require load <= 60.0 [kg]"
+    ));
+    assert!(!is_linked(
+        "attr mass = 0.0 [kg]; require mass <= 60.0 [kg]"
+    ));
+    assert!(is_linked("attr load = 0.0 [kg]; require mass <= 60.0 [kg]"));
+}
+
+#[test]
+fn a_value_of_a_part_inside_of_the_subject() {
+    let hot = |limit: &str| {
+        holds(&format!(
+            "{WHOLE} req Light \"R-1\" on Drone {{ require cell.temp <= {limit} [K] }}"
+        ))
+    };
+    assert!(hot("400.0") && !hot("200.0"));
+}

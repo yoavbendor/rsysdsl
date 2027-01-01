@@ -286,6 +286,8 @@ const MAX_CALL_DEPTH: usize = 64;
 /// Evaluates parsed expressions; `calc def`s of the model are callable by name.
 pub struct Evaluator<'m> {
     calcs: BTreeMap<String, &'m CalcDef>,
+    /// Each enumeration with its values.
+    enums: BTreeMap<&'m str, &'m [String]>,
     depth: RefCell<usize>,
 }
 
@@ -302,31 +304,39 @@ fn merge(a: &[String], b: &[String]) -> Vec<String> {
 impl<'m> Evaluator<'m> {
     /// An evaluator whose callable calcs are every `calc def` in `model` (library included).
     pub fn new(model: &'m Model) -> Self {
-        fn walk<'m>(pkg: &'m Package, out: &mut BTreeMap<String, &'m CalcDef>) {
+        fn walk<'m>(pkg: &'m Package, out: &mut Evaluator<'m>) {
             for m in &pkg.members {
                 match m {
                     PackageMember::Package(sub) => walk(sub, out),
                     PackageMember::CalcDef(c) => {
-                        out.entry(c.name.clone()).or_insert(c);
+                        out.calcs.entry(c.name.clone()).or_insert(c);
+                    }
+                    PackageMember::EnumDef(e) => {
+                        out.enums.entry(&e.name).or_insert(&e.variants);
                     }
                     _ => {}
                 }
             }
         }
-        let mut calcs = BTreeMap::new();
-        for p in &model.packages {
-            walk(p, &mut calcs);
-        }
-        Evaluator {
-            calcs,
-            depth: RefCell::new(0),
-        }
+        let mut out = Self::empty();
+        model.packages.iter().for_each(|p| walk(p, &mut out));
+        out
+    }
+
+    /// `Mode::Off`, if `Mode` is an enumeration that has it.
+    fn choice(&self, path: &[String]) -> Option<Value> {
+        let [name] = path else { return None };
+        let (of, value) = owner_and_name(name)?;
+        let of = last(of);
+        let is_one = self.enums.get(of)?.iter().any(|v| v == value);
+        is_one.then(|| Value::Str(format!("{of}::{value}")))
     }
 
     /// An evaluator without calcs.
     pub fn empty() -> Self {
         Evaluator {
             calcs: BTreeMap::new(),
+            enums: BTreeMap::new(),
             depth: RefCell::new(0),
         }
     }
@@ -353,7 +363,7 @@ impl<'m> Evaluator<'m> {
             Expr::Str(s) => Ok(Value::Str(s.clone())),
             Expr::Ref(path) => match scope.lookup(path, self) {
                 Some(r) => r,
-                None => Err(EvalError::Unresolved(path.join("."))),
+                None => (self.choice(path)).ok_or_else(|| EvalError::Unresolved(path.join("."))),
             },
             Expr::WithUnit(inner, unit) => {
                 let v = self.eval(inner, scope)?;
@@ -551,6 +561,39 @@ impl<'m> Evaluator<'m> {
         }
     }
 
+    /// Whether both are the same. `None`: one of them is not known yet.
+    fn equal(
+        &self,
+        op: BinOp,
+        lv: &Value,
+        rv: &Value,
+        l: &Expr,
+        r: &Expr,
+    ) -> Result<Option<bool>, EvalError> {
+        Ok(match (lv, rv) {
+            (Value::Str(a), Value::Str(b)) => Some(a == b),
+            (Value::Bool(a, _), Value::Bool(b, _)) => a.zip(*b).map(|(x, y)| x == y),
+            // What has no value yet can be a text.
+            (Value::Num(n), Value::Str(_)) | (Value::Str(_), Value::Num(n))
+                if n.value.is_none() =>
+            {
+                None
+            }
+            (Value::Num(_), _) | (_, Value::Num(_)) | (Value::Unknown(_), Value::Unknown(_)) => {
+                let a = self.num(lv.clone(), op.symbol())?;
+                let b = self.num(rv.clone(), op.symbol())?;
+                self.in_one_unit(op, &a, &b, l, r)?.map(|(x, y)| x == y)
+            }
+            (Value::Unknown(_), _) | (_, Value::Unknown(_)) => None,
+            _ => {
+                return Err(EvalError::Type(format!(
+                    "`{}` compares values of different kinds",
+                    op.symbol()
+                )))
+            }
+        })
+    }
+
     fn binary(
         &self,
         op: BinOp,
@@ -563,43 +606,19 @@ impl<'m> Evaluator<'m> {
             BinOp::And | BinOp::Or => {
                 let (a, aw) = self.truth(lv, op.symbol())?;
                 let (b, bw) = self.truth(rv, op.symbol())?;
-                let (dominant, v) = if op == BinOp::And {
-                    (false, a.zip(b).map(|(x, y)| x && y))
+                // One side alone decides: `false and …`, `true or …`.
+                let dominant = op == BinOp::Or;
+                let (v, why) = if a == Some(dominant) || b == Some(dominant) {
+                    (Some(dominant), Vec::new())
+                } else if a.is_some() && b.is_some() {
+                    (Some(!dominant), Vec::new())
                 } else {
-                    (true, a.zip(b).map(|(x, y)| x || y))
+                    (None, merge(&aw, &bw))
                 };
-                Ok(if a == Some(dominant) || b == Some(dominant) {
-                    Value::Bool(Some(dominant), Vec::new())
-                } else {
-                    Value::Bool(
-                        v,
-                        if v.is_some() {
-                            Vec::new()
-                        } else {
-                            merge(&aw, &bw)
-                        },
-                    )
-                })
+                Ok(Value::Bool(v, why))
             }
             BinOp::Eq | BinOp::Ne => {
-                let eq = match (&lv, &rv) {
-                    (Value::Str(a), Value::Str(b)) => Some(a == b),
-                    (Value::Bool(a, _), Value::Bool(b, _)) => a.zip(*b).map(|(x, y)| x == y),
-                    (Value::Num(_), _)
-                    | (_, Value::Num(_))
-                    | (Value::Unknown(_), Value::Unknown(_)) => {
-                        let a = self.num(lv.clone(), op.symbol())?;
-                        let b = self.num(rv.clone(), op.symbol())?;
-                        self.in_one_unit(op, &a, &b, l, r)?.map(|(x, y)| x == y)
-                    }
-                    (Value::Unknown(_), _) | (_, Value::Unknown(_)) => None,
-                    _ => {
-                        return Err(EvalError::Type(format!(
-                            "`{}` compares values of different kinds",
-                            op.symbol()
-                        )))
-                    }
-                };
+                let eq = self.equal(op, &lv, &rv, l, r)?;
                 let why = merge(&lv.reasons(), &rv.reasons());
                 Ok(Value::Bool(
                     eq.map(|x| if op == BinOp::Eq { x } else { !x }),
@@ -812,12 +831,6 @@ impl<'m> RequirementScope<'m> {
             actors: actors.collect(),
             ..self
         }
-    }
-
-    /// Whether `formula` is about a value of the subject.
-    pub fn reads_subject(&self, formula: &Formula) -> bool {
-        let read = self.subject.map(|s| formula.features_of(s));
-        read.is_some_and(|features| !features.is_empty())
     }
 
     /// Replace an attribute's value (in its declared unit) for this evaluation.

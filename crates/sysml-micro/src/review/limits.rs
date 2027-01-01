@@ -310,8 +310,10 @@ fn quotient(a: Sum, b: Sum) -> Option<Sum> {
     })
 }
 
-/// `sum` with its number in SI. `None`: no factor converts the unit, as with `°C`.
+/// `sum` with its number in SI. `None`: no factor converts the unit, as with `°C`. A share `[1]` is a
+/// plain number: `0.5 [1] * 10.0` can still be of any unit.
 fn in_unit(mut sum: Sum, unit: Option<&str>) -> Option<Sum> {
+    let unit = unit.filter(|unit| *unit != "1");
     if let (Some(unit), true) = (unit, sum.is_bare) {
         sum = sum.times(DimVal::from_unit(unit).unit.scale?);
         sum.is_bare = false;

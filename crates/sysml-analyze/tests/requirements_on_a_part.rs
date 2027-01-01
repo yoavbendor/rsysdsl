@@ -109,3 +109,21 @@ fn a_requirement_on_its_subject_is_linked_to_the_design() {
         assert!(findings.iter().all(|f| f.code != code), "{code}");
     }
 }
+
+/// `Drone::mass` is the value of the part that has it, and not of one that only has the same name.
+#[test]
+fn a_value_named_with_its_owner() {
+    let design = |value: &str| {
+        format!(
+            "part def Small :> Drone {{
+        attribute base : Real default 40.0 [kg];
+        attribute :>> mass = {value};
+        satisfy Light;
+    }}"
+        )
+    };
+    passes(LIMIT, &design("Small::base"));
+    passes(LIMIT, &design("Drone::base"));
+    let found = audited(LIMIT, &design("Battery::base"));
+    assert!(found[0].contains("unresolved reference"), "{found:#?}");
+}
