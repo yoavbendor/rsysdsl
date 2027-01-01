@@ -433,6 +433,17 @@ fn goes_on(token: &Tok) -> bool {
     }
 }
 
+/// The unit of the value of `name`, which ends with it.
+fn parse_last_unit(c: &mut Cursor, name: &str) -> Result<Option<UnitSpec>, (usize, String)> {
+    let unit = parse_opt_unit(c)?;
+    if unit.is_some() && goes_on(&c.peek().kind) {
+        return c.err(format!(
+            "the value of `{name}` goes on after its unit: write `attr {name} = (1.0 [kg] + 2.0 [kg]) [kg]`"
+        ));
+    }
+    Ok(unit)
+}
+
 pub(crate) fn parse_attr_decl(
     c: &mut Cursor,
     direction: Option<Direction>,
@@ -455,12 +466,7 @@ pub(crate) fn parse_attr_decl(
             _ => parse_attr_value(c)?,
         };
     }
-    let unit = parse_opt_unit(c)?;
-    if unit.is_some() && goes_on(&c.peek().kind) {
-        return c.err(format!(
-            "the value of `{name}` goes on after its unit: write `attr {name} = (1.0 [kg] + 2.0 [kg]) [kg]`"
-        ));
-    }
+    let unit = parse_last_unit(c, &name)?;
     let (mut custom_unit, mut budget_role, mut budget_aggregate, mut is_evidence) =
         (None, None, false, false);
     parse_attr_tags(
