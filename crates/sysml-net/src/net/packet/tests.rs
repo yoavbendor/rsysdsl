@@ -215,3 +215,16 @@ fn what_was_in_an_envelope_comes_out_again() {
         assert_eq!(packet.bytes(), refused);
     }
 }
+
+/// Where the bytes are in the buffer, and in which kind of buffer, makes no difference.
+#[test]
+fn windows_are_equal_if_their_bytes_are() {
+    let window = Window::from_slice(&[1; 60]);
+    let mut moved = Window::from_slice(&[1; 64]);
+    moved.splice_at_12(4, &[]);
+    let mut heap = window.clone();
+    heap.move_to_heap();
+    assert!(window == moved && window == heap);
+    heap[59] = 2;
+    assert!(window != heap && window != Window::from_slice(&[1; 59]));
+}

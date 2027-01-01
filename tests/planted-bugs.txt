@@ -47,3 +47,17 @@ crates/sysml-net/src/sim/sizes.rs: replace - with / in FrameSizes::bytes  # only
 crates/sysml-net/src/sim/mcu.rs: replace < with <= in McuRt::next  # no two tasks have the same number
 crates/sysml-net/src/sim/mcu.rs: replace + with * in NetSim::mcu_move  # only against rounding: a time that is due now is due at the next nanosecond
 crates/sysml-net/src/sim/mcu.rs: replace > with >= in warnings  # exactly 10 ms, to the last digit
+crates/sysml-net/src/net/packet.rs: replace < with <= in min_header_len  # a frame of 14 bytes is all header either way
+crates/sysml-net/src/net/packet.rs: replace | with ^ in layout  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace | with ^ in layout  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace | with ^ in layout  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace | with ^ in sum_words  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace | with ^ in fill_pair  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace | with ^ in Packet::set_pcp  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace | with ^ in Packet::set_vlan_id  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace | with ^ in Packet::insert_vlan  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace | with ^ in Packet::write  # the two sides have no bit in common
+crates/sysml-net/src/net/packet.rs: replace <= with > in Window::from_vec  # speed only: whether the bytes are on the heap
+crates/sysml-net/src/net/packet.rs: replace match guard to <= b.len() with false in Window::pad_tail_zeros  # speed only: whether the bytes are on the heap
+crates/sysml-net/src/sim/classify.rs: replace has_egress_rules -> bool with true  # speed only: no rule is found then
+crates/sysml-net/src/sim/classify.rs: replace match guard outputs .iter() .chain(mirror.iter()) .any(|o| matches!(o.tag, VlanEdit::PushService { .. })) with true in NetSim::rewrite_ingress_vlan  # speed only: keeps a frame that nothing reads

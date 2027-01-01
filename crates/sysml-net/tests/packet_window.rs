@@ -6,8 +6,9 @@ use sysml_net::sim::fragment_sizes;
 use sysml_net::spec::IpVersion;
 use sysml_net::wire::{self, ipv4_of, ipv6_of, port_mac, Datagram, ETH_IPV4, ETH_IPV6};
 
-const PAYLOADS: [u32; 16] = [
-    1, 2, 3, 23, 24, 25, 100, 1471, 1472, 1473, 2000, 8192, 9000, 30001, 64000, 65000,
+/// Also the largest that fit in one IPv6 packet of 1500 B and one IPv4 packet of 9000 B.
+const PAYLOADS: [u32; 18] = [
+    1, 2, 3, 23, 24, 25, 100, 1452, 1471, 1472, 1473, 2000, 8192, 8972, 9000, 30001, 64000, 65000,
 ];
 const SRC_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x04, 0x00, 0x01];
 
