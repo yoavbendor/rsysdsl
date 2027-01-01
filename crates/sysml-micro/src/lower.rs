@@ -23,7 +23,7 @@ use crate::ast::{
 use crate::check_types::usage_name;
 use crate::diag::MicroDiagnostic;
 use crate::infer::{CalcSig, CalcSigs};
-use crate::parse_util::normalize_bool_ops;
+use crate::parse_util::{is_truth, normalize_bool_ops};
 use crate::subject::{condition, subject};
 
 /// What a requirement has for those who plan with it: numbers without a unit that no `require` uses.
@@ -161,6 +161,7 @@ impl MicroProgram {
             pkgs.push(sysml_ir::iso26262_metadata_package());
         }
         pkgs.extend(self.user_packages.iter().cloned());
+        crate::inherit_types::inherit_types(&mut pkgs);
         Model::new(pkgs)
     }
 
@@ -508,11 +509,13 @@ fn lower_attr_unit(
     unit
 }
 
-/// The type of an attribute that says none.
-fn type_of(value: &AttrValue) -> &'static str {
-    match value {
-        AttrValue::Expr(e) if e == "true" || e == "false" => "Boolean",
-        _ => "Real",
+/// The type of an attribute that says none, and nothing if it is that of what it redefines.
+fn type_of(a: &AttrDecl) -> Option<&'static str> {
+    match &a.value {
+        AttrValue::Expr(e) if is_truth(e) => Some("Boolean"),
+        _ if a.redefines => None,
+        AttrValue::Expr(e) if e.starts_with('"') => Some("String"),
+        _ => Some("Real"),
     }
 }
 
@@ -548,11 +551,10 @@ pub(crate) fn lower_attr(
         redefines,
         direction: a.direction,
         is_private: a.is_private,
-        type_name: Some(
-            a.type_name
-                .clone()
-                .unwrap_or_else(|| type_of(&a.value).into()),
-        ),
+        type_name: a
+            .type_name
+            .clone()
+            .or_else(|| type_of(a).map(str::to_string)),
         value,
         value_kind,
         unit,

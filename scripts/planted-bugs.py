@@ -210,6 +210,7 @@ CORE = {
     "crates/sysml-micro/src/check_exprs.rs": KINDS,
     "crates/sysml-micro/src/check_types.rs": KINDS,
     "crates/sysml-micro/src/check_pl_safety.rs": KINDS,
+    "crates/sysml-micro/src/inherit_types.rs": KINDS,
     "crates/sysml-micro/src/logic_solver.rs": KINDS,
     "crates/sysml-micro/src/parser.rs": KINDS,
 }

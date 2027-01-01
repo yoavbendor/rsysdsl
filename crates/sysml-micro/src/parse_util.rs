@@ -1,5 +1,6 @@
 //! Shared parser cursor and helper parsers for attributes, TBDs, units, and raw expressions.
 
+use sysml_ir::expr::{parse_expr, BinOp, Expr};
 use sysml_ir::{BudgetRole, Direction, TbdPhase};
 
 use crate::ast::{AttrDecl, AttrValue, TbdSpec, UnitSpec};
@@ -463,7 +464,8 @@ pub(crate) fn parse_attr_decl(
     if c.eat_sym('=') {
         value = match type_name.as_deref() {
             Some("Boolean") => parse_truth(c)?,
-            _ => parse_attr_value(c)?,
+            Some(_) => parse_attr_value(c)?,
+            None => parse_untyped(c)?,
         };
     }
     let unit = parse_last_unit(c, &name)?;
@@ -521,6 +523,31 @@ pub(crate) fn parse_opt_attr(
     let mut attr = parse_attr_decl(c, direction, doc.clone())?;
     attr.is_private = is_private;
     Ok(Some(attr))
+}
+
+/// The value of an attribute that says no type: a comparison is true or false.
+fn parse_untyped(c: &mut Cursor) -> Result<AttrValue, (usize, String)> {
+    let start = c.pos;
+    if let Ok(AttrValue::Expr(e)) = parse_truth(c) {
+        if is_truth(&e) {
+            return Ok(AttrValue::Expr(e));
+        }
+    }
+    c.pos = start;
+    parse_attr_value(c)
+}
+
+/// Whether `value` can only be true or false: `m > 2.0 [kg]`, `not ready`.
+pub(crate) fn is_truth(value: &str) -> bool {
+    fn is(e: &Expr) -> bool {
+        match e {
+            Expr::Bool(_) | Expr::Not(_) => true,
+            Expr::Bin(op, ..) => !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div),
+            Expr::If(_, a, b) => is(a) && is(b),
+            _ => false,
+        }
+    }
+    parse_expr(value).is_ok_and(|e| is(&e))
 }
 
 /// What is true or false has no unit: in `mass > 2.0 [kg]` it is that of the number.

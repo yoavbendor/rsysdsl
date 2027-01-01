@@ -15,6 +15,7 @@ mod check_unused;
 mod diag;
 mod expr_text;
 mod infer;
+mod inherit_types;
 mod late_errors;
 mod law_of_part;
 mod lexer;

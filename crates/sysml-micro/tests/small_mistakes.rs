@@ -551,10 +551,8 @@ fn a_value_that_is_no_number_is_read_too() {
 fn a_value_that_goes_on_after_its_unit_needs_brackets() {
     for value in [
         "1.0 [W] + 2.0 [W] [W]",
-        "1.0 [W] < 2.0 [W]",
+        "1.0 [W] < 2.0 [W] [W]",
         "if true then 1.0 [W] else 2.0 [W] [W]",
-        "1.0 [W] and true",
-        "1.0 [W] && true",
     ] {
         let found = in_value(&format!("x = {value}"));
         assert_eq!(found.len(), 1, "{value}");
@@ -565,6 +563,7 @@ fn a_value_that_goes_on_after_its_unit_needs_brackets() {
         "(1.0 [kg] + 2.0 [kg]) [kg]",
         "(if isOn then 1.0 [kg] else m) [kg]",
         "1.0 [kg]; attr y = 2.0 [kg]",
+        "1.0 [W] < 2.0 [W]",
     ] {
         assert_eq!(
             in_value(&format!("x = {good}")),
@@ -716,4 +715,93 @@ fn a_package_ends_where_it_does() {
             "{open}: {found:#?}"
         );
     }
+}
+
+#[test]
+fn a_comparison_says_itself_that_it_is_true_or_false() {
+    for (value, words) in [
+        (
+            "1.0 [W] and true",
+            "`1.0 [W] and true` is a value, not true or false",
+        ),
+        (
+            "1.0 [W] && true",
+            "`1.0 [W] && true` is a value, not true or false",
+        ),
+        ("m > 2.0 [W]", "dimension mismatch in `>`"),
+        (
+            "(m > 2.0 [kg]) [kg]",
+            "is no number, but it has the unit `[kg]`",
+        ),
+    ] {
+        let found = in_value(&format!("x = {value}"));
+        assert_eq!(found.len(), 1, "{value}: {found:?}");
+        assert!(found[0].contains(words), "{value}: {found:?}");
+    }
+}
+
+/// What redefines a mode, a text, or what is true or false need not say its type again.
+#[test]
+fn a_redefined_attribute_has_the_type_of_the_first() {
+    let base = "pkg P { enum Mode { Off, On }
+         part Lamp { attr mode : Mode = Mode::Off attr label : String = \"a\" attr count : Integer = 1 [1]
+                     attr lit : Boolean = true attr hot : Boolean = false attr mass = 1.0 [kg] }
+         part Named :> Lamp {} part Big :> Named {";
+    for (value, sysml) in [
+        (
+            "attr :>> mode = Mode::On",
+            "attribute : Mode :>> mode default Mode::On;",
+        ),
+        (
+            "attr :>> mode = TBD(\"which one\")",
+            "attribute : Mode :>> mode {",
+        ),
+        (
+            "attr :>> label = \"b\"",
+            "attribute : String :>> label default \"b\";",
+        ),
+        (
+            "attr :>> lit = hot",
+            "attribute : Boolean :>> lit default hot;",
+        ),
+        (
+            "attr :>> lit = not hot",
+            "attribute : Boolean :>> lit default not hot;",
+        ),
+        (
+            "attr :>> lit = mass > 2.0 [kg]",
+            "attribute : Boolean :>> lit default mass > 2.0 [kg];",
+        ),
+        (
+            "attr :>> lit = if hot then false else true",
+            "attribute : Boolean :>> lit default if hot ? false else true;",
+        ),
+        (
+            "attr heavy = mass > 2.0 [kg] and not hot",
+            "attribute heavy : Boolean default mass > 2.0 [kg] and not hot;",
+        ),
+        (
+            "attr other = \"b\"",
+            "attribute other : String default \"b\";",
+        ),
+        (
+            "attr :>> count = 2.5 [1]",
+            "attribute : Real :>> count default 2.5;",
+        ),
+        (
+            "attr :>> mass = (if hot then 2.0 [kg] else 3.0 [kg]) [kg]",
+            "attribute : Real :>> mass default (if hot ? 2.0 [kg] else 3.0 [kg]) [kg];",
+        ),
+    ] {
+        let mut session = MicroSession::new();
+        let report = session.apply_patch(&format!("{base} {value} }} }}"), true);
+        assert!(report.ok, "{value}: {:#?}", report.diagnostics);
+        let text = session.emit_sysml();
+        let mut of = text
+            .lines()
+            .filter(|l| l.contains(":>>") || l.contains("other") || l.contains("heavy"));
+        assert!(of.any(|l| l.trim().starts_with(sysml)), "{value}: {text}");
+    }
+    let report = check(&format!("{base} attr :>> mass = TBD(\"why\") }} }}"));
+    assert_eq!(report.diagnostics[0].code, "missing_unit", "{report:#?}");
 }
