@@ -52,6 +52,10 @@ pkg Design { part A {} }
 pkg P { part F { attr a = 1.0 [W] } part F1 :> F { attr a = 2.0 [W] } }
 -- right
 pkg P { part F { attr a = 1.0 [W] } part F1 :> F { attr :>> a = 2.0 [W] } }
+== unit_of_no_number
+pkg P { part Door { attr isOpen = true [kg] } }
+-- right
+pkg P { part Door { attr isOpen = true } }
 == missing_unit
 pkg P { part A { attr m = 1.0 } }
 -- right

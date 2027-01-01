@@ -96,10 +96,8 @@ impl<'a> Lexer<'a> {
                     *out_doc = Some((text, col_start, col_end));
                     return;
                 }
-                self.pos += 2;
                 let _ = self.read_to_eol();
             } else if b == b'#' {
-                self.pos += 1;
                 let _ = self.read_to_eol();
             } else {
                 break;
@@ -169,20 +167,16 @@ impl<'a> Lexer<'a> {
         let start_line = self.line;
         self.pos += 1;
         let mut out = String::new();
-        while let Some(b) = self.peek(0) {
-            self.pos += 1;
-            match b {
-                b'"' => return Ok(out),
-                b'\\' => out.push(self.read_escape(start_line)?),
-                b'\n' => {
+        while self.peek(0).is_some() {
+            match self.read_char() {
+                '"' => return Ok(out),
+                '\\' => out.push(self.read_escape(start_line)?),
+                '\n' => {
                     self.line += 1;
                     self.line_start = self.pos;
                     out.push('\n');
                 }
-                _ => {
-                    self.pos -= 1;
-                    out.push(self.read_char());
-                }
+                other => out.push(other),
             }
         }
         Err((start_line, "unterminated string literal".into()))
@@ -305,5 +299,64 @@ mod tests {
             (Tok::Eof, 18),
         ];
         assert_eq!(kinds, expected);
+    }
+
+    /// What follows a text or a bracket over more lines is where it is said to be.
+    #[test]
+    fn places_are_counted_over_line_ends() {
+        let text = "\"a\nbc\" d // e\n  [f\n g] h # i\n/// j k \n\"l\\\"m\\n\" ->";
+        let tokens = tokenize(text).unwrap().into_iter();
+        let places: Vec<_> = tokens
+            .map(|t| (t.kind, t.line, t.col_start, t.col_end))
+            .collect();
+        let expected = [
+            (Tok::Str("a\nbc".into()), 1, 1, 2),
+            (Tok::Ident("d".into()), 2, 5, 6),
+            (Tok::Bracket("f\n g".into()), 3, 3, 4),
+            (Tok::Ident("h".into()), 4, 5, 6),
+            (Tok::Doc("j k".into()), 5, 1, 9),
+            (Tok::Str("l\"m\n".into()), 6, 1, 9),
+            (Tok::Arrow, 6, 10, 12),
+            (Tok::Eof, 6, 12, 12),
+        ];
+        assert_eq!(places, expected);
+    }
+
+    #[test]
+    fn numbers_signs_and_brackets_end_where_they_should() {
+        let read = |text: &str| -> String {
+            let words = tokenize(text).unwrap().into_iter().map(|t| match t.kind {
+                Tok::Num(n) => format!("n{n}"),
+                Tok::Ident(i) => format!("i{i}"),
+                Tok::Bracket(b) => format!("[{b}]"),
+                Tok::Sym(c) => c.to_string(),
+                Tok::Redefines => "redefines".into(),
+                Tok::Subsets => "subsets".into(),
+                Tok::Arrow => "arrow".into(),
+                other => format!("{other:?}"),
+            });
+            words.collect::<Vec<_>>().join(" ")
+        };
+        for (text, expected) in [
+            ("1_000.2_5e+1_0", "n1000.25e+1 i_0 Eof"),
+            ("2E-34*3e5+4e6", "n2E-34 * n3e5 + n4e6 Eof"),
+            ("1.5-2", "n1.5 - n2 Eof"),
+            ("1..2", "n1 . . n2 Eof"),
+            ("7.x", "n7 . ix Eof"),
+            ("1:2", "n1 : n2 Eof"),
+            ("[a [b] \"]\" \"[\" c]d", "[a [b] \"]\" \"[\" c] id Eof"),
+            ("a::b_1::_c:d", "ia::b_1::_c : id Eof"),
+            (":>>:>:-->->", "redefines subsets : - arrow arrow Eof"),
+            ("a/b", "ia / ib Eof"),
+        ] {
+            assert_eq!(read(text), expected, "{text}");
+        }
+        for (text, line, problem) in [
+            ("a\n\"b\nc", 2, "unterminated string literal"),
+            ("a\n[b\nc", 2, "unterminated `[...]` unit bracket"),
+            ("\"a\n\\", 1, "unterminated escape sequence"),
+        ] {
+            assert_eq!(tokenize(text), Err((line, problem.into())), "{text}");
+        }
     }
 }

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use sysml_core::units::DimVal;
-use sysml_ir::names::last;
+use sysml_ir::names::{last, path_names};
 use sysml_ir::{
     ActionDef, ActionNode, ActionUsage, BodyStep, Formula, StateDef, StateUsage, Transition,
     TriggerKind,
@@ -317,7 +317,8 @@ impl<'a> Machines<'_, '_, 'a> {
         value: Option<&'a Formula>,
         b: &mut Body,
     ) {
-        let path: Vec<String> = target.split('.').map(|s| s.trim().into()).collect();
+        let names = path_names(target.as_str());
+        let path: Vec<String> = names.iter().map(|s| s.trim().into()).collect();
         let Some(Place::Slot(slot)) = self.gen.place(scope, &path) else {
             let problem = format!("`{}` is no value of the part", target.as_str());
             return self.gen.problem(scope, problem);

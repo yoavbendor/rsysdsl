@@ -230,11 +230,12 @@ impl<'a> Infer<'_, 'a> {
             return unit;
         }
         let name = path.join(".");
-        self.error(
-            "bad_constraint_field",
-            format!("unknown field `{name}` referenced in expression"),
-            "declare the attribute on the requirement/subject or fix the spelling",
-        );
+        let fix = match self.idx.choice_meant(&name) {
+            Some(choice) => format!("did you mean `{choice}`?"),
+            None => "declare the attribute on the requirement/subject or fix the spelling".into(),
+        };
+        let problem = format!("unknown field `{name}` referenced in expression");
+        self.error("bad_constraint_field", problem, fix);
         DimVal::UNKNOWN
     }
 

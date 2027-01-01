@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sysml_core::units::{check_unit, DimVal, UnitCheck};
-use sysml_ir::names::{last, owner_and_name};
+use sysml_ir::names::{closest, last, owner_and_name};
 use sysml_ir::{
     ActionDef, AttributeUsage, BudgetRole, CalcDef, InterfaceDef, ItemDef, Model, Package,
     PackageMember, PartDef, PartUsage, PortDef, RequirementDef, StateDef, VerificationDef,
@@ -170,6 +170,19 @@ impl<'a> SymIndex<'a> {
             let values = self.enums.get(last(of));
             values.is_some_and(|values| values.iter().any(|v| v == value))
         })
+    }
+
+    /// The value of an enumeration that `name` most likely stands for: `Mode::Off` for `Off`.
+    pub fn choice_meant(&self, name: &str) -> Option<String> {
+        let name = last(name);
+        let all = || {
+            let of = self.enums.iter();
+            of.flat_map(|(of, values)| values.iter().map(move |v| (*of, v.as_str())))
+        };
+        let near = closest(name, all().map(|(_, value)| value));
+        let named = |wanted: &str| all().find(|(_, value)| *value == wanted);
+        let (of, value) = named(name).or_else(|| named(near?))?;
+        Some(format!("{of}::{value}"))
     }
 
     pub fn kind_of(&self, name: &str) -> Option<DefKind> {

@@ -270,10 +270,8 @@ fn run_stdlib_audit(model: &Model, diags: &mut Vec<MicroDiagnostic>) -> (u64, us
     }
     let matrix = sysml_analyze::product_matrix(model);
     let product_count = matrix.products.len();
-    if product_count > 0 {
-        for p in product_problems(model, &[]) {
-            diags.push(MicroDiagnostic::error("product_audit", FILE, p.what, p.fix));
-        }
+    for p in product_problems(model, &[]) {
+        diags.push(MicroDiagnostic::error("product_audit", FILE, p.what, p.fix));
     }
     (t4.elapsed_us(), product_count)
 }

@@ -1,7 +1,7 @@
 //! Lowering `.msysml` AST declarations and incremental patch ops into [`sysml_ir::Model`]
 //! plus lightweight side tables for static guardrail checking.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sysml_ir::names::last;
 use sysml_ir::product_line::{PlMark, PlRole};
@@ -20,6 +20,7 @@ use crate::ast::{
     MicroScript, PartDecl, PkgItem, PkgMode, PkgStmt, PortDecl, RemovePatch, ReqDecl, SatisfyDecl,
     SetAttrPatch, StateDecl, TbdSpec, UnitSpec, VariationDecl,
 };
+use crate::check_types::usage_name;
 use crate::diag::MicroDiagnostic;
 use crate::infer::{CalcSig, CalcSigs};
 use crate::parse_util::normalize_bool_ops;
@@ -32,6 +33,8 @@ pub(crate) const RANKS: [&str; 4] = ["priority", "risk", "effort", "stability"];
 #[derive(Debug, Clone)]
 pub(crate) struct LogicEntry {
     pub pkg: String,
+    /// What a patch calls it; `id` is what a finding calls it.
+    pub name: String,
     pub id: String,
     pub kind: &'static str,
     pub strength: String,
@@ -77,7 +80,7 @@ impl ProgramMeta {
                 .unwrap_or("");
             !is_gone(pkg, name)
         };
-        self.logic.retain(|l| keep(&l.pkg, &l.id));
+        self.logic.retain(|l| keep(&l.pkg, &l.name));
         self.exposed.retain(|e| keep(&e.pkg, &e.req));
         self.satisfy_ids.retain(|(p, n, ..)| keep(p, n));
         self.tbd_with_default.retain(|(p, n, _)| keep(p, n));
@@ -89,6 +92,15 @@ impl ProgramMeta {
         self.calc_sigs.retain(|path, _| keep_path(path));
         self.pl_cores.retain(|path, _| keep_path(path));
         self.part_indep.retain(|path, _| keep_path(path));
+    }
+
+    /// Forgets `member` of `package`: a package inside it goes with everything in it.
+    fn forget_member(&mut self, package: &str, member: &str) {
+        let path = format!("{package}::{member}");
+        let inside = format!("{path}::");
+        self.forget(|p, name| {
+            p == package && name == member || p == path || p.starts_with(&inside)
+        });
     }
 
     /// The same with the names that the definitions have in `scoped`, where each has its own.
@@ -153,15 +165,7 @@ impl MicroProgram {
     }
 
     fn needs_iso26262(&self) -> bool {
-        self.user_packages.iter().any(|pkg| {
-            pkg.members.iter().any(|m| match m {
-                PackageMember::RequirementDef(r) => r.safety_goal.is_some(),
-                PackageMember::PartDef(p) => {
-                    !p.fmea.is_empty() || !p.asil_decompositions.is_empty()
-                }
-                _ => false,
-            })
-        })
+        self.user_packages.iter().any(|p| has(p, &is_about_safety))
     }
 
     /// Apply a parsed `.msysml` script (full declaration or incremental patch).
@@ -241,21 +245,20 @@ impl MicroProgram {
         for item in items {
             apply_one_pkg_item(pkg, &pkg_name, item, &mut self.meta, diags);
         }
-        ensure_needed_imports(pkg, self.use_std);
+        ensure_needed_imports(pkg);
     }
 
+    /// What is declared again is no longer what it was.
     fn clear_pkg_meta_for_items(&mut self, pkg_name: &str, items: &[PkgItem]) {
-        let removed = |item: &PkgItem| match item {
-            PkgItem::Remove(r) if r.member.is_none() => Some(r.target_def.clone()),
-            other => other.name().map(String::from),
-        };
-        let names: BTreeSet<String> = items.iter().filter_map(removed).collect();
-        self.meta.forget(|p, name| {
-            // A package inside this one goes with everything in it.
-            let inner = p.strip_prefix(pkg_name).and_then(|p| p.strip_prefix("::"));
-            let sub = inner.and_then(|p| p.split("::").next());
-            p == pkg_name && names.contains(name) || sub.is_some_and(|s| names.contains(s))
-        });
+        for item in items {
+            let logic = match item {
+                PkgItem::LogicClause(c) => Some(c.id.as_str()),
+                _ => None,
+            };
+            if let Some(name) = logic.or_else(|| item.name()) {
+                self.meta.forget_member(pkg_name, name);
+            }
+        }
     }
 }
 
@@ -325,6 +328,7 @@ fn apply_behavior_or_patch(
         PkgItem::LogicClause(c) => {
             meta.logic.push(LogicEntry {
                 pkg: pkg_name.into(),
+                name: c.id.clone(),
                 id: c.id.clone(),
                 kind: if c.is_rule { "rule" } else { "fact" },
                 strength: "required".into(),
@@ -332,7 +336,7 @@ fn apply_behavior_or_patch(
             });
         }
         PkgItem::SetAttr(patch) => apply_set_attr(pkg, patch, meta, diags),
-        PkgItem::Remove(rem) => apply_remove(pkg, rem, diags),
+        PkgItem::Remove(rem) => apply_remove(pkg, rem, meta, diags),
         _ => {}
     }
 }
@@ -363,13 +367,26 @@ pub(crate) fn new_package(stmt: &PkgStmt, use_std: bool) -> Package {
     }
 }
 
-fn ensure_needed_imports(pkg: &mut Package, use_std: bool) {
-    let has_safety = pkg.members.iter().any(|m| match m {
+/// Whether there is such a member in the package, or in one inside it.
+fn has(pkg: &Package, is_it: &dyn Fn(&PackageMember) -> bool) -> bool {
+    pkg.members.iter().any(|m| match m {
+        PackageMember::Package(inner) => has(inner, is_it),
+        other => is_it(other),
+    })
+}
+
+/// Whether SysML writes it with the words of ISO 26262.
+fn is_about_safety(m: &PackageMember) -> bool {
+    match m {
         PackageMember::RequirementDef(r) => r.safety_goal.is_some(),
         PackageMember::PartDef(p) => !p.fmea.is_empty() || !p.asil_decompositions.is_empty(),
         _ => false,
-    });
-    let has_rationale = pkg.members.iter().any(|m| match m {
+    }
+}
+
+fn ensure_needed_imports(pkg: &mut Package) {
+    let has_safety = has(pkg, &is_about_safety);
+    let has_rationale = has(pkg, &|m| match m {
         PackageMember::RequirementDef(r) => r.rationale.is_some() || !r.refinements.is_empty(),
         _ => false,
     });
@@ -378,9 +395,6 @@ fn ensure_needed_imports(pkg: &mut Package, use_std: bool) {
     }
     if has_rationale && pkg.imports.iter().all(|i| i.target != "ModelingMetadata") {
         pkg.imports.push(Import::private_star("ModelingMetadata"));
-    }
-    if use_std && pkg.imports.iter().all(|i| i.target != "SI") {
-        pkg.imports.push(Import::private_star("SI"));
     }
 }
 
@@ -404,10 +418,13 @@ fn member_name(m: &PackageMember) -> Option<&str> {
         PackageMember::ViewDef(x) => Some(&x.name),
         PackageMember::ViewUsage(x) => Some(&x.name),
         PackageMember::MetadataDef(x) => Some(&x.name),
+        PackageMember::PartUsage(x) => x.name.as_deref(),
+        PackageMember::FlowUsage(x) => x.name.as_deref(),
         _ => None,
     }
 }
 
+/// Puts `member` in the place of the one with its name. What has no name is there once.
 pub(crate) fn upsert_member(pkg: &mut Package, member: PackageMember) {
     if let Some(name) = member_name(&member) {
         if let Some(pos) = pkg
@@ -419,7 +436,9 @@ pub(crate) fn upsert_member(pkg: &mut Package, member: PackageMember) {
             return;
         }
     }
-    pkg.members.push(member);
+    if !pkg.members.contains(&member) {
+        pkg.members.push(member);
+    }
 }
 
 fn lower_tbd(
@@ -626,6 +645,16 @@ fn lower_interface(d: &InterfaceDecl, pkg: &str, meta: &mut ProgramMeta) -> Inte
     }
 }
 
+/// `FanA` alone is a variant `fanA : FanA`: with the name of its type, SysML would take it for its
+/// own type.
+fn variant_name(name: &str, type_name: &str) -> String {
+    let mut letters = name.chars();
+    match letters.next() {
+        Some(first) if name == type_name => first.to_lowercase().chain(letters).collect(),
+        _ => name.to_string(),
+    }
+}
+
 fn lower_variation(d: &VariationDecl) -> PartDef {
     PartDef {
         name: d.name.clone(),
@@ -636,7 +665,7 @@ fn lower_variation(d: &VariationDecl) -> PartDef {
             .variants
             .iter()
             .map(|(n, ty)| VariantPart {
-                name: n.clone(),
+                name: variant_name(n, ty),
                 type_name: ty.clone(),
                 doc: None,
             })
@@ -678,7 +707,6 @@ fn lower_ports(d: &PartDecl) -> Vec<PortUsage> {
         .map(|p| PortUsage {
             name: p.name.clone(),
             type_name: p.type_name.clone().unwrap_or_default(),
-            type_is_inherited: p.type_name.is_none() && p.redefines,
             conjugated: p.conjugated,
             redefines: if p.redefines {
                 vec![p.name.clone()]
@@ -716,7 +744,6 @@ fn populate_part_extras(part: &mut PartDef, d: &PartDecl, pkg: &str, meta: &mut 
         .performs
         .iter()
         .map(|a| PerformAction {
-            name: None,
             action_type: Some(a.clone()),
             ..Default::default()
         })
@@ -820,7 +847,6 @@ fn lower_part_usages(d: &PartDecl) -> Vec<PartUsage> {
         .collect();
     for (usage, variant) in &d.adapts {
         parts.push(PartUsage {
-            name: None,
             type_names: vec![variant.clone()],
             redefines: vec![usage.clone()],
             ..Default::default()
@@ -947,6 +973,7 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
     for line in &d.logic_lines {
         meta.logic.push(LogicEntry {
             pkg: pkg.into(),
+            name: d.name.clone(),
             id: d.id.clone().unwrap_or_else(|| d.name.clone()),
             kind: "requirement",
             strength: d.strength.clone().unwrap_or_else(|| "required".into()),
@@ -1007,7 +1034,7 @@ fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
             .map(|(n, u)| CalcParam {
                 name: n.clone(),
                 type_name: "Real".into(),
-                unit: (!u.is_empty()).then(|| u.clone()),
+                unit: Some(u.clone()),
                 ..Default::default()
             })
             .collect(),
@@ -1021,7 +1048,7 @@ fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
             .collect(),
         return_name: "result".into(),
         return_type: "Real".into(),
-        return_unit: (!d.return_unit.is_empty()).then(|| d.return_unit.clone()),
+        return_unit: Some(d.return_unit.clone()),
         result_expr: Formula::from(d.body.as_str()),
         rate_of: d.rate_of.clone(),
         ..Default::default()
@@ -1118,7 +1145,6 @@ fn lower_state_transitions(d: &StateDecl) -> Vec<Transition> {
                 source: t.from.clone(),
                 target: t.to.clone(),
                 trigger: t.trigger.clone(),
-                trigger_payload_name: t.trigger.as_ref().map(|_| "event".into()),
                 timing,
                 guard: t.guard.as_deref().map(|g| {
                     let norm = normalize_bool_ops(g).replace("subject.", "target.");
@@ -1200,22 +1226,8 @@ fn apply_attr_patch_value(
                 meta,
             ));
         }
-        AttrValue::TbdWithDefault(spec, def) => {
-            meta.tbd_with_default.push((
-                pkg_name.into(),
-                patch.target_def.clone(),
-                patch.attr_name.clone(),
-            ));
-            attr.value = Some(Formula::from(def.as_str()));
-            attr.tbd.push(lower_tbd(
-                spec,
-                TbdKind::Value,
-                pkg_name,
-                &patch.target_def,
-                meta,
-            ));
-        }
-        AttrValue::None => {}
+        // `set` takes no `default`.
+        AttrValue::TbdWithDefault(..) | AttrValue::None => {}
     }
 }
 
@@ -1255,6 +1267,8 @@ fn apply_set_attr(
     };
     apply_attr_patch_value(attr, patch, &pkg_name, meta);
     if let Some(unit) = &patch.unit {
+        let is_about_unit = |kind| matches!(kind, TbdKind::Unit | TbdKind::CustomUnit);
+        attr.tbd.retain(|t| !is_about_unit(t.kind));
         attr.unit = match unit {
             UnitSpec::Symbol(s) => Some(s.clone()),
             UnitSpec::Dimensionless => None,
@@ -1272,32 +1286,55 @@ fn apply_set_attr(
     }
 }
 
-fn apply_remove(pkg: &mut Package, rem: &RemovePatch, diags: &mut Vec<MicroDiagnostic>) {
+fn apply_remove(
+    pkg: &mut Package,
+    rem: &RemovePatch,
+    meta: &mut ProgramMeta,
+    diags: &mut Vec<MicroDiagnostic>,
+) {
+    let target = rem.target_def.as_str();
     let Some(member) = &rem.member else {
-        let before = pkg.members.len();
-        pkg.members
-            .retain(|m| member_name(m) != Some(rem.target_def.as_str()));
-        if pkg.members.len() == before {
+        let is_it = |m: &PackageMember| member_name(m) == Some(target);
+        let is_logic = |l: &LogicEntry| l.pkg == pkg.name && l.name == target;
+        if !pkg.members.iter().any(is_it) && !meta.logic.iter().any(is_logic) {
             diags.push(MicroDiagnostic::error(
                 "unknown_target",
-                format!("{}::{}", pkg.name, rem.target_def),
-                format!("cannot `remove`: `{}` not found", rem.target_def),
+                format!("{}::{target}", pkg.name),
+                format!("cannot `remove`: `{target}` not found"),
                 "check the definition name",
             ));
         }
+        pkg.members.retain(|m| !is_it(m));
+        meta.forget_member(&pkg.name, target);
         return;
     };
-    if let Some(PackageMember::PartDef(p)) = pkg
-        .members
-        .iter_mut()
-        .find(|m| member_name(m) == Some(rem.target_def.as_str()))
-    {
-        p.attributes
-            .retain(|a| a.known_as() != Some(member.as_str()));
-        p.parts
-            .retain(|c| c.name.as_deref() != Some(member.as_str()));
-        p.ports.retain(|pt| pt.name != *member);
-        p.connections
-            .retain(|c| c.name.as_deref() != Some(member.as_str()));
+    if !remove_member(pkg, &rem.target_def, member) {
+        let path = format!("{}.{member}", rem.target_def);
+        diags.push(MicroDiagnostic::error(
+            "unknown_target",
+            format!("{}::{}", pkg.name, rem.target_def),
+            format!("cannot `remove`: `{path}` not found"),
+            "check the name; of a requirement or an item, only an attribute can be removed",
+        ));
     }
+}
+
+/// False if there is no such member.
+fn remove_member(pkg: &mut Package, owner: &str, member: &str) -> bool {
+    let is_owner = |m: &&mut PackageMember| member_name(m) == Some(owner);
+    let mut found = false;
+    let mut keep = |name: Option<&str>| {
+        let is_it = name == Some(member);
+        found |= is_it;
+        !is_it
+    };
+    if let Some(PackageMember::PartDef(p)) = pkg.members.iter_mut().find(is_owner) {
+        p.parts.retain(|c| keep(usage_name(c)));
+        p.ports.retain(|port| keep(Some(&port.name)));
+        p.connections.retain(|c| keep(c.name.as_deref()));
+    }
+    if let Some(attributes) = find_def_attrs_mut(pkg, owner) {
+        attributes.retain(|a| keep(a.known_as()));
+    }
+    found
 }

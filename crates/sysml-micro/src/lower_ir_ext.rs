@@ -49,12 +49,9 @@ pub(crate) fn apply_ext_pkg_item(
                 PackageMember::FlowDef(lower_flow_def(d, pkg_name, meta)),
             );
         }
-        PkgItem::FlowUsage(d) => pkg
-            .members
-            .push(PackageMember::FlowUsage(lower_flow_usage(d))),
+        PkgItem::FlowUsage(d) => upsert_member(pkg, PackageMember::FlowUsage(lower_flow_usage(d))),
         PkgItem::PkgPartUsage(u) => {
-            pkg.members
-                .push(PackageMember::PartUsage(lower_one_part_usage(u)));
+            upsert_member(pkg, PackageMember::PartUsage(lower_one_part_usage(u)));
         }
         other => return apply_ext_spec_item(pkg, pkg_name, other, meta),
     }
@@ -79,13 +76,13 @@ fn apply_ext_spec_item(
             );
         }
         PkgItem::Alloc(from, to) => {
-            pkg.members
-                .push(PackageMember::Allocation(sysml_ir::AllocationUsage {
-                    name: None,
-                    from: from.clone(),
-                    to: to.clone(),
-                    doc: None,
-                }))
+            let allocation = sysml_ir::AllocationUsage {
+                name: None,
+                from: from.clone(),
+                to: to.clone(),
+                doc: None,
+            };
+            upsert_member(pkg, PackageMember::Allocation(allocation));
         }
         _ => return false,
     }

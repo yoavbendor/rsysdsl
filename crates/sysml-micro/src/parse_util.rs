@@ -157,25 +157,12 @@ pub(crate) fn parse_specializes(c: &mut Cursor) -> Result<Vec<String>, (usize, S
 }
 
 pub(crate) fn parse_ident_list(c: &mut Cursor) -> Result<Vec<String>, (usize, String)> {
-    if let Tok::Bracket(raw) = c.peek().kind.clone() {
-        c.bump();
-        return Ok(raw
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect());
-    }
-    c.expect_sym('[')?;
-    let mut out = Vec::new();
-    while !c.at_sym(']') && !c.at_eof() {
-        out.push(c.expect_ident()?);
-        if !c.eat_sym(',') {
-            break;
-        }
-    }
-    c.expect_sym(']')?;
-    Ok(out)
+    let Tok::Bracket(raw) = c.peek().kind.clone() else {
+        return c.err(format!("expected `[`, found {:?}", c.peek().kind));
+    };
+    c.bump();
+    let names = raw.split(',').map(str::trim).filter(|s| !s.is_empty());
+    Ok(names.map(String::from).collect())
 }
 
 pub(crate) fn parse_tbd_args(c: &mut Cursor) -> Result<TbdSpec, (usize, String)> {
@@ -265,8 +252,6 @@ fn is_expr_cont(tok: &Tok, is_prev: bool) -> bool {
         Tok::Sym(
             '+' | '-' | '*' | '/' | ',' | '?' | ':' | '<' | '>' | '=' | '!' | '&' | '|' | '.',
         ) => true,
-        Tok::Sym('(') => is_prev,
-        Tok::Sym(')') => !is_prev,
         Tok::Ident(kw) => {
             matches!(kw.as_str(), "and" | "or" | "then" | "else")
                 || is_prev && matches!(kw.as_str(), "not" | "if")
@@ -439,6 +424,26 @@ fn join_expr_tokens(parts: &[String]) -> String {
     out
 }
 
+/// Whether a formula does not end before `token`.
+fn goes_on(token: &Tok) -> bool {
+    match token {
+        Tok::Sym(sign) => "+-*/<>=!&|?".contains(*sign),
+        Tok::Ident(word) => matches!(word.as_str(), "and" | "or" | "then" | "else"),
+        _ => false,
+    }
+}
+
+/// The unit of the value of `name`, which ends with it.
+fn parse_last_unit(c: &mut Cursor, name: &str) -> Result<Option<UnitSpec>, (usize, String)> {
+    let unit = parse_opt_unit(c)?;
+    if unit.is_some() && goes_on(&c.peek().kind) {
+        return c.err(format!(
+            "the value of `{name}` goes on after its unit: write `attr {name} = (1.0 [kg] + 2.0 [kg]) [kg]`"
+        ));
+    }
+    Ok(unit)
+}
+
 pub(crate) fn parse_attr_decl(
     c: &mut Cursor,
     direction: Option<Direction>,
@@ -456,9 +461,12 @@ pub(crate) fn parse_attr_decl(
     };
     let mut value = AttrValue::None;
     if c.eat_sym('=') {
-        value = parse_attr_value(c)?;
+        value = match type_name.as_deref() {
+            Some("Boolean") => parse_truth(c)?,
+            _ => parse_attr_value(c)?,
+        };
     }
-    let unit = parse_opt_unit(c)?;
+    let unit = parse_last_unit(c, &name)?;
     let (mut custom_unit, mut budget_role, mut budget_aggregate, mut is_evidence) =
         (None, None, false, false);
     parse_attr_tags(
@@ -513,6 +521,20 @@ pub(crate) fn parse_opt_attr(
     let mut attr = parse_attr_decl(c, direction, doc.clone())?;
     attr.is_private = is_private;
     Ok(Some(attr))
+}
+
+/// What is true or false has no unit: in `mass > 2.0 [kg]` it is that of the number.
+fn parse_truth(c: &mut Cursor) -> Result<AttrValue, (usize, String)> {
+    let start = c.pos;
+    if c.eat_kw("TBD") {
+        c.pos = start;
+        return parse_attr_value(c);
+    }
+    let expr = parse_calc_expr(c, &[';', '}', ','])?;
+    if expr.trim().is_empty() {
+        return c.err("no value after `=`: write `true`, `false`, or a comparison");
+    }
+    Ok(AttrValue::Expr(expr))
 }
 
 pub(crate) fn parse_attr_value(c: &mut Cursor) -> Result<AttrValue, (usize, String)> {
