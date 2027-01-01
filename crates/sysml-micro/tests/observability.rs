@@ -295,6 +295,10 @@ fn how_a_design_does_not_show_it() {
     };
     assert!(of("private attr C = 1.0 [V];")[0].ends_with("`A` keeps it `private`"));
     assert!(of("attr C = 1.0 [V];")[0].ends_with("`A` does not show it"));
+    // A port of the part is none of the part inside.
+    let inner = "pkg P { part Cell { private attr C = 1.0 [V]; } port Diag { out attr E = 1.0 [V] }
+      part A { part cell : Cell; port diag : Diag; } req R \"R-1\" on A { exposes cell.C; } }";
+    assert!(told(inner)[0].ends_with("`A` keeps it `private`"));
     // Each package has a requirement `R` of its own.
     let two = "pkg P { part A { out attr C = 1.0 [V]; } req R \"R-1\" on A { exposes C; } }
       pkg Q { part B { out attr D = 1.0 [V]; } req S \"R-3\" on B { exposes D; } req R \"R-2\" on B { exposes D; } }";

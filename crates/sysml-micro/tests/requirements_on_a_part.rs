@@ -163,6 +163,7 @@ fn sysml_names_the_owner_of_each_value() {
         ("Drone.mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
         ("subject.mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
         ("drone.mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
+        ("theDrone.mass <= 42.0 [kg]", "theDrone.mass <= 42.0 [kg]"),
         ("length <= 42.0 [m]", "theDrone.length <= 42.0 [m]"),
         ("cell.temp <= 400.0 [K]", "theDrone.cell.temp <= 400.0 [K]"),
         (
@@ -172,6 +173,14 @@ fn sysml_names_the_owner_of_each_value() {
     ] {
         assert_eq!(of("", formula), sysml, "{formula}");
     }
+    // A function can be called as a value of the drone.
+    let called = format!(
+        "{WHOLE} calc mass(x: kg) -> kg {{ x }}
+         req Light \"R-1\" on Drone {{ require mass(length * 1.0 [kg/m]) <= 42.0 [kg] }}"
+    );
+    let called = conditions(&called);
+    let expected = "mass(theDrone.length * 1.0 [kg/m]) [kg] <= 42.0 [kg]";
+    assert!(called.iter().any(|c| c == expected), "{called:?}");
     // What the requirement has itself, and what its actors have, is not of the drone.
     let own = "attr mass = 0.0 [kg];";
     assert_eq!(of(own, "mass <= 42.0 [kg]"), "mass <= 42.0 [kg]");

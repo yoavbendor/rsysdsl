@@ -115,7 +115,7 @@ fn in_formula(e: &Expr, out: &mut Vec<Amount>) -> Option<()> {
             Some(())
         }
         // `-20.0 [°C]` is the opposite of `20.0 [°C]`.
-        Expr::Neg(inner) if matches!(**inner, Expr::WithUnit(..)) => {
+        Expr::Neg(inner) => {
             let first = out.len();
             in_formula(inner, out)?;
             for amount in &mut out[first..] {

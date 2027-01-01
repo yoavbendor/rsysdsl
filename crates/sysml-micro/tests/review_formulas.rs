@@ -203,15 +203,15 @@ fn limits_at_zero_and_with_rounding() {
     ] {
         assert_eq!(two(a, b), ["req_covered"], "{a}, {b}");
     }
-    // 100000000.1 + 200000000.2 is not 300000000.3 to the last digit.
-    let sum = "(100000000.1 + 200000000.2) [W]";
+    // 100000000.4 + 200000000.3 is not 300000000.7 to the last digit.
+    let sum = "(100000000.4 + 200000000.3) [W]";
     assert_eq!(
-        two("flow <= 300000000.3 [W]", &format!("flow >= {sum}")),
+        two("flow <= 300000000.7 [W]", &format!("flow >= {sum}")),
         none
     );
     for side in ["<=", ">="] {
         let (a, b) = (
-            format!("flow {side} 300000000.3 [W]"),
+            format!("flow {side} 300000000.7 [W]"),
             format!("flow {side} {sum}"),
         );
         assert_eq!(two(&a, &b), ["req_copy"]);
@@ -290,9 +290,10 @@ fn a_whole_that_its_parts_cannot_make() {
     assert!(whole("<= 2.0", "<= 2.0", "== 9.0"));
     assert!(!whole("<= 2.0", ">= 2.0", "== 9.0"));
     assert!(!whole(">= 0.0", ">= 0.0", "<= 0.0"));
+    assert!(!whole(">= 2.0", ">= 3.0", "<= 5.0"));
     // Large numbers, with and without rounding.
     assert!(whole(">= 500000000.0", ">= 500000000.0", "<= 900000000.0"));
-    assert!(!whole(">= 100000000.1", ">= 200000000.2", "<= 300000000.3"));
+    assert!(!whole(">= 100000000.4", ">= 200000000.3", "<= 300000000.7"));
 }
 
 // ---- a design ----
@@ -320,8 +321,8 @@ fn a_design_meets_a_limit_or_not() {
         ("5.0 [kg]", "== 5.0 [kg]", true),
         ("6.0 [kg]", "== 5.0 [kg]", false),
         (
-            "100000000.1 + 200000000.2 [kg]",
-            "<= 300000000.3 [kg]",
+            "100000000.4 + 200000000.3 [kg]",
+            "<= 300000000.7 [kg]",
             true,
         ),
         // It is computed.

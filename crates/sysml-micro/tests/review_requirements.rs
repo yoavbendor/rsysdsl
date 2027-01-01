@@ -818,6 +818,7 @@ fn amounts_in_a_text_and_in_a_limit() {
     for (text, limit) in [
         ("It gives 2.02 MW.", "require power <= 2010000.0 [W]"),
         ("It works from 20 °C on.", "require temp >= -20.0 [°C]"),
+        ("It works from 20 °C on.", "require temp >= (-20.0) [°C]"),
         ("At most 5 metres per second.", "require speed <= 3.0 [m/s]"),
     ] {
         assert_eq!(told(text, limit).len(), 1, "{text}");
