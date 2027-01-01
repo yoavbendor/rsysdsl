@@ -87,3 +87,42 @@ fn a_requirement_has_the_values_of_the_one_it_specializes_in_an_inner_package() 
     assert_eq!(open.verdict, Verdict::Unknown);
     assert!(open.reasons[0].contains("tbd_value"), "{:?}", open.reasons);
 }
+
+/// `mode == Mode::Off` is true or false, or unknown as long as nothing says the mode.
+#[test]
+fn a_value_of_an_enumeration() {
+    let text = r#"package P {
+        package Inner { enum def Mode { enum Off; enum On; } }
+        requirement def R {
+            attribute mode : Inner::Mode = Inner::Mode::On;
+            attribute open : Inner::Mode;
+            attribute color : ScalarValues::String;
+            attribute size : Real = 3.0;
+        }
+    }"#;
+    let lifted = sysml_lift::lift_sysml_source("m.sysml", text);
+    assert!(lifted.parse_errors.is_empty(), "{:?}", lifted.parse_errors);
+    let model = lifted.model;
+    let mut members = model.packages.iter().flat_map(|p| &p.members);
+    let req = members.find_map(|m| match m {
+        PackageMember::RequirementDef(r) => Some(r),
+        _ => None,
+    });
+    let scope = RequirementScope::new(&model, req.unwrap());
+    let evaluator = Evaluator::new(&model);
+    for (constraint, verdict) in [
+        ("mode == Mode::On", Verdict::Pass),
+        ("mode == Inner::Mode::On", Verdict::Pass),
+        ("mode == Mode::Off", Verdict::Fail),
+        ("mode != Mode::Off", Verdict::Pass),
+        ("open == Mode::Off", Verdict::Unknown),
+        ("Mode::Off != open", Verdict::Unknown),
+        ("color == \"red\"", Verdict::Unknown),
+        ("mode == Mode::Idle", Verdict::Error),
+        ("mode == Made::On", Verdict::Error),
+        ("size == Mode::On", Verdict::Error),
+    ] {
+        let outcome = evaluate_constraint(&evaluator, &constraint.into(), &scope);
+        assert_eq!(outcome.verdict, verdict, "{constraint}: {outcome:?}");
+    }
+}

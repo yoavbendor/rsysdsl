@@ -120,6 +120,7 @@ pkg Cooler {
 | a value that counts in a sum | `@role(power)` after it (also `mass`, `latency`); `budget(power)` is the sum over the part and all in it, and stands in the `bind` of a `satisfy` |
 | a requirement met by a value of a part inside | inside the part: `satisfy R id: "R-1" by fan (bind actual = fan.speed)` |
 | a requirement on a value of the part itself | `req Light "R-2" on Fan { require mass <= 2.0 [kg] }`: the `mass` of every `Fan` that satisfies it, with no `bind`; also `fan.mass` |
+| a value out of a list | `enum Mode { Off, On }`, `attr mode : Mode = Mode::On`, and in a requirement `require mode == Mode::Off`. A `run` does not compute with it |
 | a requirement that holds only sometimes | `req Slow "R-3" on Drone { assume isRaining; require speed <= 1.0 [m/s] }` |
 | a value that is seen from outside, or hidden inside | `out attr speed = 1.0 [m/s]`, `private attr speed = 1.0 [m/s]`; a port that has it shows it too |
 | a requirement that a value can be measured | `req Access "R-4" on Fan { exposes speed; }`: a `Fan` with neither `out attr speed` nor a port for it is reported |
