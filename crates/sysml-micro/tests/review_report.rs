@@ -2,8 +2,7 @@
 //!
 //! `REGENERATE=1 cargo test -p sysml-micro --test review_report` writes it again; then read what changed.
 
-use sysml_analyze::advice::in_msysml;
-use sysml_analyze::review::audit_rule_fix;
+use sysml_analyze::advice::{audit_rule_fix, in_msysml};
 use sysml_analyze::{
     render_review_markdown, review_model, review_units, ReviewOptions, ReviewReport, ReviewVerdict,
 };

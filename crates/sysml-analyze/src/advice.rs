@@ -4,7 +4,6 @@
 use sysml_ir::Severity;
 
 use crate::finding::AuditFinding;
-use crate::review::audit_rule_fix;
 
 /// What to do about one finding of the audit.
 pub fn audit_fix(f: &AuditFinding) -> String {
@@ -21,6 +20,68 @@ pub fn audit_fix(f: &AuditFinding) -> String {
     hint(&f.message).unwrap_or_else(|| match f.severity {
         Severity::Error => "check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into(),
         _ => "resolve OMG stdlib warning (use `#[sysml::port(redefines)]` when reusing inherited ports).".into(),
+    })
+}
+
+/// Category and fix of an audit rule that has one fix.
+pub fn audit_rule_fix(rule: &str) -> Option<(&'static str, &'static str)> {
+    Some(match rule {
+        "orphan-requirement" => ("traceability",
+            "Add `#[sysml::satisfy(req = ReqType, id = \"...\")]` on a realizing `#[sysml::part]`.",
+        ),
+        "requirement-not-satisfied" => (
+            "traceability",
+            "Change the design until it meets the requirement and write `satisfy`, or agree with its stakeholder on what it can meet.",
+        ),
+        "tbd-overdue" | "overdue-tbd" => (
+            "tbd",
+            "Replace the overdue `tbd_value` / `#[sysml::tbd]` with the verified source value or update `resolve_by` if deferred.",
+        ),
+        "hollow-requirement" | "hollow-requirement-strict" => (
+            "traceability",
+            "Mark the measured attribute `#[sysml::attr(unit = \"...\", evidence)]` (with no default) instead of copying the limit value.",
+        ),
+        "uncoupled-requirement" => (
+            "traceability",
+            "Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`.",
+        ),
+        "prose-only-requirement" => (
+            "traceability",
+            "Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic(\"...\")]`, refine with child requirements, or mark `#[sysml::tbd(reason = \"...\")]`.",
+        ),
+        "no-requirements" => (
+            "traceability",
+            "Add `#[sysml::requirement(id = \"...\")]` definitions and `#[sysml::satisfy]` links on realizing parts.",
+        ),
+        "tautological-requirement" => (
+            "traceability",
+            "Mark measured attributes `#[sysml::attr(..., evidence)]` (without a default) or bind them via `#[sysml::satisfy(..., bind(...))]`.",
+        ),
+        "missing-safe-state" => (
+            "safety",
+            "Add a matching state variant to the relevant `#[sysml::state]` enum or align `safe_state = \"...\"` with the modeled safe state name.",
+        ),
+        "unverified-release-requirement" => (
+            "traceability",
+            "Supply a `VerificationReport` with passing verdicts covering every constrained requirement (`--verify`).",
+        ),
+        "duplicate-requirement-id" => (
+            "traceability",
+            "Assign a unique `id = \"...\"` to each `#[sysml::requirement(id = \"...\")]` across the model.",
+        ),
+        "requirement-evaluation-error" => (
+            "validity",
+            "Align attribute names and SI unit dimensions in `#[sysml::require_constraint(...)]`.",
+        ),
+        "requirement-not-judged" => (
+            "validity",
+            "Correct the value that the part supplies (`bind(...)`): name an attribute that the part has, in a unit of the same kind.",
+        ),
+        "requirement-fails" => (
+            "traceability",
+            "Compare both values with the source document. Correct the one that was copied wrongly; if both are right, report the conflict. Never adjust a value to make the requirement pass.",
+        ),
+        _ => return None,
     })
 }
 
