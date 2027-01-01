@@ -51,6 +51,11 @@ impl Source {
         [&self.paths[..], &self.files[..]].concat()
     }
 
+    /// Whether the model is written as `.msysml`, so that what to do is told in its words.
+    pub(crate) fn is_msysml(&self) -> bool {
+        self.model.is_none() && self.files().iter().any(|f| is_msysml(f))
+    }
+
     /// The text of the files, with the library packages that they use; `None` for a built-in model.
     pub(crate) fn units(&self) -> Result<Option<Units>, String> {
         match &self.model {

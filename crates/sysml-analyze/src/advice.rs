@@ -28,6 +28,46 @@ pub fn audit_fix(f: &AuditFinding) -> String {
     })
 }
 
+/// `fix` for who writes `.msysml`: many of a `rule` are written for the Rust form.
+pub fn in_msysml(rule: &str, fix: &str) -> String {
+    let satisfy = fix
+        .split_once("`#[sysml::satisfy(req = ")
+        .and_then(|(_, rest)| {
+            let (name, rest) = rest.split_once(", id = \"")?;
+            Some((name, rest.split_once("\")]`")?.0))
+        });
+    if let Some((name, id)) = satisfy {
+        return format!("write `satisfy {name} id: \"{id}\"` in the part that meets it");
+    }
+    let fix = without_rust_in_brackets(fix);
+    match sysml_ir::codes::find(rule) {
+        Some(code) if is_rust(&fix) => code.fix.to_string(),
+        _ => fix,
+    }
+}
+
+fn is_rust(text: &str) -> bool {
+    let signs = ["#[", "`pub ", "unit = \"", "redefines = \""];
+    signs.iter().any(|sign| text.contains(sign))
+}
+
+/// `check imports (#[sysml::import("SI::*")]) and layers` is `check imports and layers`.
+fn without_rust_in_brackets(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(start) = rest.find(" (") {
+        let mut depth = 0;
+        let end = rest[start..].char_indices().find_map(|(i, c)| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            (c == ')' && depth == 0).then_some(start + i + 1)
+        });
+        let Some(end) = end else { break };
+        let is_dropped = is_rust(&rest[start..end]);
+        out.push_str(&rest[..if is_dropped { start } else { end }]);
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
 /// `redefines = "hull_thickness"` passes the compile-time ancestor check (which accepts both the
 /// Rust and the SysML field name) but is emitted verbatim, so the strict audit reports an
 /// unresolved reference. Point at the emitted camelCase name instead of imports.

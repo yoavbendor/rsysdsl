@@ -215,23 +215,9 @@ fn review_model_inner(
     // 4. Merge findings from audit, lint, and cross-view checks
     let mut findings: Vec<ReviewFinding> = Vec::new();
 
+    let packages = package_names(model);
     for af in &audit.findings {
-        let (category, fix) = audit_finding_category_and_fix(&af.rule, &af.message, &model_symbols);
-        findings.push(ReviewFinding {
-            id: String::new(),
-            severity: af.severity,
-            code: af.rule.clone(),
-            category: category.to_string(),
-            package: af
-                .element
-                .split("::")
-                .next()
-                .unwrap_or(&model_name)
-                .to_string(),
-            element: af.element.clone(),
-            issue: af.message.clone(),
-            fix,
-        });
+        findings.push(audit_finding(af, &trace, &packages, &model_symbols));
     }
 
     for lf in &lint.findings {
@@ -538,12 +524,12 @@ pub fn audit_rule_fix(rule: &str) -> Option<(&'static str, &'static str)> {
 }
 
 fn audit_finding_category_and_fix(
-    code: &str,
-    message: &str,
+    f: &crate::finding::AuditFinding,
     symbols: &BTreeSet<String>,
 ) -> (&'static str, String) {
-    if let Some((category, fix)) = audit_rule_fix(code) {
-        return (category, fix.to_string());
+    let message = &f.message;
+    if let Some((category, _)) = audit_rule_fix(&f.rule) {
+        return (category, crate::advice::audit_fix(f));
     }
     if let Some(hint) = fuzzy_unresolved_hint(message, symbols) {
         ("validity", hint)
@@ -559,6 +545,55 @@ fn audit_finding_category_and_fix(
                 .to_string(),
         )
     }
+}
+
+fn audit_finding(
+    f: &crate::finding::AuditFinding,
+    trace: &crate::trace::TraceMatrix,
+    packages: &BTreeSet<&str>,
+    symbols: &BTreeSet<String>,
+) -> ReviewFinding {
+    let (category, fix) = audit_finding_category_and_fix(f, symbols);
+    // That of a requirement is `<id> (<name>)`.
+    let name = f.element.trim_end_matches(')').split_once(" (");
+    let row = name.and_then(|(_, name)| trace.rows.iter().find(|r| r.req_name == name));
+    let package = match row {
+        Some(row) => row.package.as_str(),
+        None if f.element.contains("::") => package_of(&f.element, packages),
+        None => "",
+    };
+    ReviewFinding {
+        id: String::new(),
+        severity: f.severity,
+        code: f.rule.clone(),
+        category: category.to_string(),
+        package: package.to_string(),
+        element: f.element.clone(),
+        issue: f.message.clone(),
+        fix,
+    }
+}
+
+fn package_names(model: &Model) -> BTreeSet<&str> {
+    fn walk<'a>(pkg: &'a Package, out: &mut BTreeSet<&'a str>) {
+        out.insert(&pkg.name);
+        for m in &pkg.members {
+            if let PackageMember::Package(sub) = m {
+                walk(sub, out);
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    model.packages.iter().for_each(|p| walk(p, &mut out));
+    out
+}
+
+/// The innermost package of `Plant::Rules::Open::limit`: `Rules`.
+fn package_of<'a>(path: &'a str, packages: &BTreeSet<&str>) -> &'a str {
+    let parts = path.split("::");
+    let inside = parts.take_while(|part| packages.contains(part));
+    let first = path.split("::").next().unwrap_or_default();
+    inside.last().unwrap_or(first)
 }
 
 /// Extract an unresolved identifier from an Open-MBEE diagnostic and suggest the closest symbol.
@@ -721,17 +756,23 @@ fn cross_view_and_hygiene_findings(
     findings
 }
 
+fn tbds_by_package(model: &Model, tbds: &[sysml_ir::tbd::TbdEntry]) -> BTreeMap<String, usize> {
+    let packages = package_names(model);
+    let mut out = BTreeMap::new();
+    for t in tbds {
+        let package = package_of(&t.element, &packages).to_string();
+        *out.entry(package).or_default() += 1;
+    }
+    out
+}
+
 fn build_model_atlas(
     model: &Model,
     trace: &crate::trace::TraceMatrix,
     tbds: &[sysml_ir::tbd::TbdEntry],
     verified_in_ir: &BTreeSet<String>,
 ) -> Vec<PackageAtlasRow> {
-    let mut tbd_by_pkg: BTreeMap<String, usize> = BTreeMap::new();
-    for t in tbds {
-        let pkg = t.element.split("::").next().unwrap_or("").to_string();
-        *tbd_by_pkg.entry(pkg).or_default() += 1;
-    }
+    let tbd_by_pkg = tbds_by_package(model, tbds);
     let mut sat_by_pkg: BTreeMap<String, usize> = BTreeMap::new();
     let mut ver_by_pkg: BTreeMap<String, usize> = BTreeMap::new();
     for r in &trace.rows {

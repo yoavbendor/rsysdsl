@@ -31,6 +31,7 @@ impl Clock {
     }
 }
 
+use sysml_analyze::advice::in_msysml;
 use sysml_analyze::lint_model;
 use sysml_analyze::model_checks::{audit_problems, gap_problems, lint_problems, product_problems};
 use sysml_emit::emit_model;
@@ -256,6 +257,7 @@ fn run_lint_and_gaps(model: &Model, diags: &mut Vec<MicroDiagnostic>) {
             "`#[sysml::transition(on = Evt, to = ThisState)]` on a source variant",
             "`on Evt from <Src> -> <ThisMode>` inside the `state` block",
         );
+        let fix = in_msysml(rule_of(&p.what), &fix);
         diags.push(MicroDiagnostic::warning("lint", FILE, p.what, fix));
     }
     for p in gap_problems(model) {
@@ -263,15 +265,23 @@ fn run_lint_and_gaps(model: &Model, diags: &mut Vec<MicroDiagnostic>) {
     }
 }
 
+/// The rule of a problem: `[wide_part] Site: ..`, or after the name of the product.
+fn rule_of(what: &str) -> &str {
+    let rest = what.split_once('[').map_or("", |(_, rest)| rest);
+    rest.split_once(']').map_or("", |(rule, _)| rule)
+}
+
 fn run_stdlib_audit(model: &Model, diags: &mut Vec<MicroDiagnostic>) -> (u64, usize) {
     let t4 = Clock::now();
     for p in audit_problems(FILE, model, &[]) {
-        diags.push(MicroDiagnostic::error("audit", FILE, p.what, p.fix));
+        let fix = in_msysml(rule_of(&p.what), &p.fix);
+        diags.push(MicroDiagnostic::error("audit", FILE, p.what, fix));
     }
     let matrix = sysml_analyze::product_matrix(model);
     let product_count = matrix.products.len();
     for p in product_problems(model, &[]) {
-        diags.push(MicroDiagnostic::error("product_audit", FILE, p.what, p.fix));
+        let fix = in_msysml(rule_of(&p.what), &p.fix);
+        diags.push(MicroDiagnostic::error("product_audit", FILE, p.what, fix));
     }
     (t4.elapsed_us(), product_count)
 }

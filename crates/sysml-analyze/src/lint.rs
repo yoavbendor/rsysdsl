@@ -1208,13 +1208,11 @@ fn is_dimensionless_name(name: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
+/// A requirement as its package and its name: `Rules::Cold` for `Plant::Rules::'Cold'`.
 fn normalize_req_ref(raw: &str) -> String {
-    raw.trim()
-        .split("::")
-        .map(|s| s.trim().trim_matches('\''))
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("::")
+    let parts = raw.split("::").map(|s| s.trim().trim_matches('\''));
+    let parts: Vec<_> = parts.filter(|s| !s.is_empty()).collect();
+    parts[parts.len().saturating_sub(2)..].join("::")
 }
 
 fn collect_nonlib_reqs<'a>(

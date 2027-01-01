@@ -1,0 +1,28 @@
+/// The design.
+pkg Plant {
+  /// What the pump moves.
+  item Water { attr temp = 300.0 [K] }
+  item Steam :> Water {}
+  item Alarm {}
+  item Forgotten {}
+  abstract port Base {}
+  port Pipe :> Base { out water : Water }
+  port Lonely {}
+  interface Hose { end source : Pipe; end sink : ~Pipe }
+  /// Moves the water.
+  part Pump { attr mass = 2.0 [kg] @role(mass) attr power = 5.0 [W] @role(power) attr price = 9.5 [1] @role(cost)
+    port outlet : Pipe satisfy Weak id: "R-1" exhibit Life }
+  part Tank { attr level = TBD("no sensor yet", by: concept) [m] port inlet : ~Pipe }
+  abstract part Machine {}
+  /// All of it.
+  part Site { part pump : Pump part tank : Tank connect pump.outlet -> tank.inlet via Hose satisfy Cold id: "R-2" }
+  action Prime(p: &mut Pump) { p.power = 6.0 }
+  action Idle(p: &mut Pump) { p.power = 1.0 }
+  state Life on Pump { initial Off mode Off mode Running entry: Prime on Alarm from Off -> Running after 5.0 [s] from Running -> Off }
+  pkg Rules {
+    req Weak "R-1" on Pump @rationale("fuse") { require power <= 9.0 [W] }
+    req Cold "R-2" on Site @rationale("ice") { attr t = 3.0 [K] require t <= 9.0 [K] }
+    req Open "R-3" on Tank @rationale("why") { attr h = TBD("open", by: release) [m] require h <= 9.0 [m] }
+    verify Measured on Pump { verifies Weak; pass if power <= 9.0 [W] }
+  }
+}

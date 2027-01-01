@@ -31,9 +31,9 @@ sysml-analyze/src/refactor.rs slice 91
 sysml-analyze/src/refute.rs boundaries 74
 sysml-analyze/src/refute.rs refute 129
 sysml-analyze/src/refute.rs render_refute_markdown 106
-sysml-analyze/src/review.rs build_model_atlas 75
+sysml-analyze/src/review.rs build_model_atlas 71
 sysml-analyze/src/review.rs render_review_markdown 112
-sysml-analyze/src/review.rs review_model_inner 157
+sysml-analyze/src/review.rs review_model_inner 143
 sysml-analyze/src/safety_report.rs collect_pkg 71
 sysml-analyze/src/safety_report.rs render_safety_report_markdown 103
 sysml-analyze/src/safety_report.rs safety_report 115
