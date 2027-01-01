@@ -37,6 +37,7 @@ REQUIREMENTS = ("sysml-analyze", ["audit_gates", "satisfied_requirements", "chan
 SIMULATED = ("sysml-micro", ["simulation_truth", "hybrid_rust_msysml", "wasm_execution"])
 CALCULATED = ("sysml-micro", [*SIMULATED[1], "math_oracle"])
 NETWORK_TEXT = ("sysml-net", ["text_network"])
+PROCESSOR = ("sysml-net", ["processor", "tcam_egress"])
 # What is refused in a `.msysml` model.
 CHECKED = (
     "sysml-micro",
@@ -98,6 +99,9 @@ CORE = {
         "sysml-net",
         ["external_injection_coverage", "feed_and_control"],
     ),
+    # What a processor and its RAM do with the frames, and how large those are.
+    "crates/sysml-net/src/sim/cpu.rs": PROCESSOR,
+    "crates/sysml-net/src/sim/sizes.rs": PROCESSOR,
     "crates/sysml-micro/src/wasm_jit.rs": SIMULATED,
     "crates/sysml-micro/src/wasm_machine.rs": SIMULATED,
     "crates/sysml-micro/src/parse_behavior.rs": (

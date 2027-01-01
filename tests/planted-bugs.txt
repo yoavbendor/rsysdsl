@@ -41,3 +41,6 @@ crates/sysml-micro/src/wasm_math.rs: replace > with >= in body_whole_power  # on
 crates/sysml-micro/src/wasm_objects.rs: delete match arm (Some(n), _) in start  # a number is a formula too, with the same value
 crates/sysml-micro/src/wasm_objects.rs: delete match arm (_, Ok(Expr::Bool(b))) in start  # `true` is a formula too, with the same value
 crates/sysml-micro/src/check_unconnected.rs: replace + with * in check_unconnected  # looks at the port itself too, which does not fit itself
+crates/sysml-net/src/sim/cpu.rs: replace -= with += in CpuRt::sent  # each byte is sent or dropped once, so only an entry stays that nothing reads
+crates/sysml-net/src/sim/sizes.rs: replace - with + in FrameSizes::bytes  # only guards against rounding up to a size past the range
+crates/sysml-net/src/sim/sizes.rs: replace - with / in FrameSizes::bytes  # only guards against rounding up to a size past the range
