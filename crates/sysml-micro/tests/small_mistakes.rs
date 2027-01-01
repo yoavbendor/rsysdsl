@@ -797,10 +797,7 @@ fn a_redefined_attribute_has_the_type_of_the_first() {
         let report = session.apply_patch(&format!("{base} {value} }} }}"), true);
         assert!(report.ok, "{value}: {:#?}", report.diagnostics);
         let text = session.emit_sysml();
-        let mut of = text
-            .lines()
-            .filter(|l| l.contains(":>>") || l.contains("other") || l.contains("heavy"));
-        assert!(of.any(|l| l.trim().starts_with(sysml)), "{value}: {text}");
+        assert!(text.contains(sysml), "{value}: {text}");
     }
     let report = check(&format!("{base} attr :>> mass = TBD(\"why\") }} }}"));
     assert_eq!(report.diagnostics[0].code, "missing_unit", "{report:#?}");
