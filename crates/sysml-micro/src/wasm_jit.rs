@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sysml_core::units::DimVal;
 use sysml_ir::expr::Expr;
-use sysml_ir::names::last;
+use sysml_ir::names::{last, path_names};
 use sysml_ir::scope::{unique_names, Scoped};
 use sysml_ir::{ActionNode, BodyStep, CalcDef, Formula, Model, RequirementDef, SatisfyStmt};
 
@@ -544,7 +544,7 @@ fn changed_by_behavior(gen: &Gen<'_, '_>) -> BTreeSet<usize> {
             let ActionNode::Assign { target, .. } = &step.node else {
                 continue;
             };
-            let path: Vec<&str> = target.split('.').map(str::trim).collect();
+            let path = path_names(target.as_str());
             let path = path.strip_prefix(&[name]).unwrap_or(&path);
             let parts = objects.that_are(def).into_iter();
             out.extend(parts.filter_map(|o| objects.slot(o, path)));
@@ -713,7 +713,7 @@ fn values_of_actors<'a>(gen: &Gen<'_, 'a>, req: &RequirementDef) -> Vec<(String,
             .iter()
             .chain(&req.assume_constraints);
         for feature in conditions.flat_map(|c| c.features_of(&actor.name)) {
-            let path: Vec<&str> = feature.split('.').collect();
+            let path = path_names(&feature);
             let slot = match all[..] {
                 [one] => gen.objects.slot(one, &path),
                 _ => None,
@@ -749,7 +749,7 @@ fn requirement_scopes<'a>(gen: &Gen<'_, 'a>, req: &'a RequirementDef) -> Vec<Sco
     let mut out: Vec<Scope<'a>> = Vec::new();
     for (object, satisfies) in satisfied_by(gen, req) {
         for satisfy in satisfies {
-            let by = satisfy.by.iter().flat_map(|by| by.split('.'));
+            let by = satisfy.by.iter().flat_map(|by| path_names(by));
             let mut by = by.filter(|name| *name != "self");
             let part = by.try_fold(object, |part, name| gen.objects.child(part, name));
             let mut scope = new_scope(part);
@@ -778,7 +778,7 @@ fn bind<'a>(gen: &Gen<'_, 'a>, object: usize, satisfy: &'a SatisfyStmt, scope: &
         let place = match (&binding.value, binding.total) {
             (_, Some(role)) => gen.objects.total(object, role).map(Place::Total),
             (Some(value), None) => {
-                let path: Vec<&str> = value.split('.').map(str::trim).collect();
+                let path = path_names(value.as_str());
                 let slot = gen.objects.slot(object, &path).map(Place::Slot);
                 slot.ok_or_else(|| format!("`{}` has no value", value.as_str()))
             }
