@@ -128,6 +128,21 @@ pub mod demo {
         #[sysml::reference(ty = Rule)]
         pub off: Vec<String>,
     }
+
+    /// Has rules by default.
+    #[sysml::part(values)]
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Ruled {
+        #[sysml::part(default = vec![Rule { name: "drop".into(), ..Rule::default() }])]
+        pub rules: Vec<Rule>,
+    }
+
+    #[sysml::part(values)]
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Rack {
+        #[sysml::part]
+        pub ruled: Ruled,
+    }
 }
 use demo::*;
 
@@ -136,12 +151,12 @@ fn text(model: &Model) -> String {
 }
 
 /// `v` as `part x : T { .. }` in SysML text, and what the text gives when read again.
-fn round_trip(v: &Switch) -> (String, Switch, Vec<String>) {
+fn round_trip<T: SysmlStruct>(v: &T) -> (String, T, Vec<String>) {
     let mut b = Body::default();
-    v.write_features(&Switch::default(), &mut b);
+    v.write_features(&T::default(), &mut b);
     let mut part = PartUsage {
         name: Some("x".into()),
-        type_names: vec!["Switch".into()],
+        type_names: vec![T::TYPE.into()],
         ..Default::default()
     };
     assert_eq!(b.extend_part(&mut part), Vec::<String>::new());
@@ -165,7 +180,7 @@ fn round_trip(v: &Switch) -> (String, Switch, Vec<String>) {
     let tree: Feature = ix.part_tree(ix.system_parts[0]);
     let is_a = |a: &str, b: &str| ix.is_a(a, b);
     let mut r = Reader::new(&is_a, "x");
-    let mut out = Switch::default();
+    let mut out = T::default();
     out.read_features(&tree, &mut r);
     (sysml, out, r.warnings)
 }
@@ -260,6 +275,24 @@ fn a_changed_object_goes_to_sysml_and_back() {
         sysml.find("second : Rule").unwrap() < sysml.find("'first' : Rule").unwrap(),
         "{sysml}"
     );
+}
+
+/// The definition says `rules[0..*]`, so an object gives its rules also when they are the default.
+#[test]
+fn members_a_list_has_by_default_are_not_lost() {
+    let other = Rule {
+        name: "count".into(),
+        offset: 3,
+        ..Rule::default()
+    };
+    for rules in [Ruled::default().rules, vec![other], Vec::new()] {
+        let ruled = Ruled { rules };
+        let (sysml, back, warnings) = round_trip(&ruled);
+        assert_eq!((back, warnings), (ruled.clone(), Vec::new()), "{sysml}");
+        let rack = Rack { ruled };
+        let (sysml, back, _) = round_trip(&rack);
+        assert_eq!(back, rack, "{sysml}");
+    }
 }
 
 #[test]

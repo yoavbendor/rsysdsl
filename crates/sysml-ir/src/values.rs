@@ -240,6 +240,21 @@ impl Body {
         self.problems.extend(other.problems);
     }
 
+    /// Leaves out the members of lists: a model could not take one away that the definition has,
+    /// so each object names its own.
+    fn drop_members(&mut self) {
+        fn below(p: &mut PartUsage) {
+            p.attributes.retain(|a| a.subsets.is_empty());
+            p.ports.retain(|x| x.subsets.is_empty());
+            p.nested_parts.retain(|x| x.subsets.is_empty());
+            p.nested_parts.iter_mut().for_each(below);
+        }
+        self.attributes.retain(|a| a.subsets.is_empty());
+        self.ports.retain(|p| p.subsets.is_empty());
+        self.parts.retain(|p| p.subsets.is_empty());
+        self.parts.iter_mut().for_each(below);
+    }
+
     /// Adds the features to a part definition, after those it has.
     pub fn extend_part_def(self, def: &mut PartDef) {
         def.attributes.extend(self.attributes);
@@ -904,30 +919,35 @@ impl SysmlLiteral for IpAddr {
 }
 sysml_literal_value!(IpAddr);
 
-impl SysmlLiteral for crate::Quantity<f64> {
-    const TYPE: &'static str = "Real";
-    fn blank() -> Self {
-        crate::Quantity::new(0.0, "")
+/// The number of a quantity in the unit of its field. One that is no such value is a problem.
+fn in_field_unit(q: &crate::Quantity<f64>, d: &Decl, out: &mut Body) -> Option<f64> {
+    let Some(want) = d.unit.filter(|_| !q.unit.is_empty()) else {
+        return Some(q.value);
+    };
+    let value = convert(q.value, q.unit, want);
+    if value.is_none() {
+        out.problems
+            .push(format!("{}: {q} is not a value in [{want}]", d.name));
     }
-    fn literal(&self) -> Result<String, String> {
-        self.value.literal()
-    }
-    fn parse_literal(raw: &str, unit: Option<&str>, want: Option<&str>) -> Result<Self, String> {
-        Err(format!("`{raw}` {unit:?} {want:?}: read through its field"))
-    }
+    value
 }
 
-/// `Quantity` keeps its unit when read, so it goes through the plain number.
+/// `Quantity` takes the unit of its field when read, so it goes through the plain number.
 impl SysmlValue for crate::Quantity<f64> {
     const TYPE: &'static str = "Real";
     fn blank() -> Self {
-        SysmlLiteral::blank()
+        Self::default()
     }
     fn declare(default: Option<&Self>, d: &Decl, out: &mut Body) {
-        literal::declare(default.map(|q| &q.value), d, out)
+        let value = default.and_then(|q| in_field_unit(q, d, out));
+        literal::declare(value.as_ref(), d, out)
     }
     fn write(&self, base: Option<&Self>, d: &Decl, out: &mut Body) {
-        literal::write(&self.value, base.map(|q| &q.value), d, out)
+        // That a default has no such value is said where it is declared.
+        let base = base.and_then(|q| in_field_unit(q, d, &mut Body::default()));
+        if let Some(value) = in_field_unit(self, d, out) {
+            literal::write(&value, base.as_ref(), d, out)
+        }
     }
     fn read(&mut self, owner: &Feature, d: &Decl, _: &[&str], r: &mut Reader) {
         literal::read(&mut self.value, owner, d, r);
@@ -935,12 +955,19 @@ impl SysmlValue for crate::Quantity<f64> {
             self.unit = u;
         }
     }
-    fn declare_list(_: &[Self], d: &Decl, out: &mut Body) {
-        literal::declare_list::<f64>(&[], d, out)
+    fn declare_list(default: &[Self], d: &Decl, out: &mut Body) {
+        let values: Vec<f64> = default
+            .iter()
+            .filter_map(|q| in_field_unit(q, d, out))
+            .collect();
+        literal::declare_list(&values, d, out)
     }
     fn write_list(items: &[Self], base: &[Self], d: &Decl, out: &mut Body) {
-        let plain = |xs: &[Self]| xs.iter().map(|q| q.value).collect::<Vec<_>>();
-        literal::write_list(&plain(items), &plain(base), d, out)
+        let plain = |xs: &[Self], out: &mut Body| -> Vec<f64> {
+            xs.iter().filter_map(|q| in_field_unit(q, d, out)).collect()
+        };
+        let base = plain(base, &mut Body::default());
+        literal::write_list(&plain(items, out), &base, d, out)
     }
     fn read_list(owner: &Feature, d: &Decl, _: &[&str], r: &mut Reader) -> Option<Vec<Self>> {
         let xs: Vec<f64> = literal::read_list(owner, d, r)?;
@@ -1192,6 +1219,7 @@ pub mod structured {
         let mut inner = Body::default();
         if let Some(v) = default {
             v.write_features(&T::default(), &mut inner);
+            inner.drop_members();
             // What a definition gives its features is a default a model may change.
             inner.attributes.iter_mut().for_each(as_default);
         }
@@ -1324,15 +1352,14 @@ macro_rules! sysml_struct_value {
             fn declare_list(_: &[Self], d: &$crate::values::Decl, out: &mut $crate::values::Body) {
                 $crate::values::structured::declare_list::<Self>(d, out)
             }
+            /// Also when they are the default ones: the definition does not declare members.
             fn write_list(
                 items: &[Self],
-                base: &[Self],
+                _: &[Self],
                 d: &$crate::values::Decl,
                 out: &mut $crate::values::Body,
             ) {
-                if items != base {
-                    $crate::values::structured::write_list(items, d, out)
-                }
+                $crate::values::structured::write_list(items, d, out)
             }
             fn read_list(
                 owner: &$crate::values::Feature,
