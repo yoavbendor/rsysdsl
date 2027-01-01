@@ -194,6 +194,28 @@ fn a_requirement_in_the_line_of_its_package() {
     );
 }
 
+/// Two in one line: each gets its own values.
+#[test]
+fn two_requirements_in_one_line() {
+    let text = "pkg P { req A \"R-1\" { require Box.size <= 3.0 [m] } req B \"R-2\" { require Lid.mass <= 3.0 [kg] } }";
+    let model = review(text).model;
+    let (a, b) = model.split_once("req B").unwrap();
+    assert!(a.contains("require Box_size <= 3.0 [m]"), "{model}");
+    assert!(b.contains("require Lid_mass <= 3.0 [kg]"), "{model}");
+}
+
+/// Only the value with two units that do not fit gets a name of its own.
+#[test]
+fn a_value_beside_one_with_another_unit() {
+    let text = "pkg P {
+req A \"R-1\" on Box { require x <= 3.0 [kg] }
+req B \"R-2\" on Box { require x <= 3.0 [V] and y <= 1.0 [m] }
+}";
+    let model = review(text).model;
+    assert!(model.contains("attr x = 0.0 [V];"), "{model}");
+    assert!(!model.contains("attr y = 0.0"), "{model}");
+}
+
 /// An item that requirements in several packages name is one item, and all of them find it.
 #[test]
 fn an_item_of_several_packages() {

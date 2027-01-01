@@ -334,6 +334,12 @@ fn a_whole_that_its_parts_cannot_make() {
     // Large numbers, with and without rounding.
     assert!(whole(">= 500000000.0", ">= 500000000.0", "<= 900000000.0"));
     assert!(!whole(">= 100000000.4", ">= 200000000.3", "<= 300000000.7"));
+    // Small ones are as exact.
+    assert!(whole(
+        ">= 0.0000000002",
+        ">= 0.0000000002",
+        "<= 0.0000000003"
+    ));
 }
 
 // ---- a design ----

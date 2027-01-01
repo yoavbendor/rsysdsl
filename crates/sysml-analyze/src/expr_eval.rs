@@ -840,12 +840,6 @@ impl<'m> RequirementScope<'m> {
         }
     }
 
-    /// Whether `formula` is about a value of the subject.
-    pub fn reads_subject(&self, formula: &Formula) -> bool {
-        let read = self.subject.map(|s| formula.features_of(s));
-        read.is_some_and(|features| !features.is_empty())
-    }
-
     /// Replace an attribute's value (in its declared unit) for this evaluation.
     pub fn set(&mut self, name: &str, v: f64) {
         let v = match self.table.attrs.get(name) {

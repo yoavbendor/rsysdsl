@@ -89,7 +89,13 @@ CORE = {
     "crates/sysml-analyze/src/blast_radius/reach.rs": REQUIREMENTS,
     "crates/sysml-analyze/src/blast_radius/search.rs": REQUIREMENTS,
     "crates/sysml-analyze/src/requirement_checks.rs": ("sysml-analyze", ["audit_gates"]),
-    "crates/sysml-analyze/src/expr_eval.rs": ("sysml-analyze", ["audit_gates", "requirement_values"]),
+    "crates/sysml-analyze/src/expr_eval.rs": (
+        "sysml-analyze",
+        [
+            *["audit_gates", "requirement_values", "expression_values"],
+            *["requirement_levels", "requirements_on_a_part"],
+        ],
+    ),
     "crates/sysml-ir/src/expr.rs": ("sysml-ir", []),
     "crates/sysml-ir/src/names.rs": ("sysml-ir", []),
     "crates/sysml-ir/src/verdict.rs": ("sysml-ir", []),
