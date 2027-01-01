@@ -73,6 +73,16 @@ READING = (
         *["review_requirements", "review_formulas", "review_model"],
     ],
 )
+# The model that a text stands for, and the SysML that is written for it.
+BUILDING = (
+    "sysml-micro",
+    [
+        *["patches", "session", "every_construct", "planted_errors", "planted_reading"],
+        *["small_mistakes", "diagnostic_lines", "guardrail_parity", "laws_as_text", "codes"],
+        *["ir_coverage_oracle", "audited_behavior", "analyze_via_msysml", "review_model"],
+        "observability",
+    ],
+)
 # What the review of requirements says, and what a requirement is about.
 REVIEW = (
     "sysml-micro",
@@ -149,6 +159,10 @@ CORE = {
     "crates/sysml-micro/src/expr_text.rs": READING,
     "crates/sysml-micro/src/source_map.rs": READING,
     "crates/sysml-micro/src/parse_util.rs": READING,
+    "crates/sysml-micro/src/session.rs": BUILDING,
+    "crates/sysml-micro/src/lower.rs": BUILDING,
+    "crates/sysml-micro/src/lower_ir_ext.rs": BUILDING,
+    "crates/sysml-micro/src/sysml_text.rs": BUILDING,
     "crates/sysml-micro/src/subject.rs": REVIEW,
     "crates/sysml-micro/src/safety_labels.rs": REVIEW,
     # A network as text: what is read wrong here is simulated wrong, and passes.

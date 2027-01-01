@@ -424,6 +424,15 @@ fn join_expr_tokens(parts: &[String]) -> String {
     out
 }
 
+/// Whether a formula does not end before `token`.
+fn goes_on(token: &Tok) -> bool {
+    match token {
+        Tok::Sym(sign) => "+-*/<>=!&|?".contains(*sign),
+        Tok::Ident(word) => matches!(word.as_str(), "and" | "or" | "then" | "else"),
+        _ => false,
+    }
+}
+
 pub(crate) fn parse_attr_decl(
     c: &mut Cursor,
     direction: Option<Direction>,
@@ -447,6 +456,11 @@ pub(crate) fn parse_attr_decl(
         };
     }
     let unit = parse_opt_unit(c)?;
+    if unit.is_some() && goes_on(&c.peek().kind) {
+        return c.err(format!(
+            "the value of `{name}` goes on after its unit: write `attr {name} = (1.0 [kg] + 2.0 [kg]) [kg]`"
+        ));
+    }
     let (mut custom_unit, mut budget_role, mut budget_aggregate, mut is_evidence) =
         (None, None, false, false);
     parse_attr_tags(

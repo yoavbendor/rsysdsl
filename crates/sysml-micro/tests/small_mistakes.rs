@@ -546,3 +546,30 @@ fn a_value_that_is_no_number_is_read_too() {
         .problem
         .contains("write `true`, `false`, or a comparison"));
 }
+
+#[test]
+fn a_value_that_goes_on_after_its_unit_needs_brackets() {
+    for value in [
+        "1.0 [W] + 2.0 [W] [W]",
+        "1.0 [W] < 2.0 [W]",
+        "if true then 1.0 [W] else 2.0 [W] [W]",
+        "1.0 [W] and true",
+        "1.0 [W] && true",
+    ] {
+        let found = in_value(&format!("x = {value}"));
+        assert_eq!(found.len(), 1, "{value}");
+        let wanted = "write `attr x = (1.0 [kg] + 2.0 [kg]) [kg]`";
+        assert!(found[0].contains(wanted), "{value}: {found:?}");
+    }
+    for good in [
+        "(1.0 [kg] + 2.0 [kg]) [kg]",
+        "(if isOn then 1.0 [kg] else m) [kg]",
+        "1.0 [kg]; attr y = 2.0 [kg]",
+    ] {
+        assert_eq!(
+            in_value(&format!("x = {good}")),
+            Vec::<String>::new(),
+            "{good}"
+        );
+    }
+}
