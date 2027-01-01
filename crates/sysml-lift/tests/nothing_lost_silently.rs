@@ -31,6 +31,7 @@ const LOSSES: &[(&str, &str)] = &[
     ("allocation doc", "part def P { part a; part b; allocate a to b { doc /* Lost */ } }"),
     ("allocation doc in a package", "part a; part b; allocate a to b { doc /* Lost */ }"),
     ("satisfy value", "requirement def R { attribute v; } part b; satisfy requirement : R by b { attribute :>> v = Lost; }"),
+    ("satisfy value in short", "requirement def R { attribute v; } part b; satisfy requirement : R by b { :>> v = Lost; }"),
     ("verification subject", "part def Lost; verification def V { subject s : Lost; }"),
     ("requirement in a part", "requirement def R; part def P { requirement Lost : R { doc /* Lost */ } }"),
     ("exhibit doc", "state def S; part def P { exhibit state s : S { doc /* Lost */ } }"),

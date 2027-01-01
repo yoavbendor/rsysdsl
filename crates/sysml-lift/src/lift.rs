@@ -991,7 +991,11 @@ fn lift_satisfy(u: &ast::Usage) -> SatisfyStmt {
     let mut bindings = Vec::new();
     for m in u.body.iter().flatten() {
         if let ast::MemberKind::Usage(sub) = &m.kind {
-            if sub.kind != ast::UsageKind::Attribute {
+            // `:>> reqAttr = ...;` alone says the same as with `attribute` before it.
+            if !matches!(
+                sub.kind,
+                ast::UsageKind::Attribute | ast::UsageKind::Default
+            ) {
                 continue;
             }
             let au = lift_attribute_usage(sub);
