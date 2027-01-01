@@ -1,7 +1,7 @@
 //! Port polarity, conjugation, symmetric ports, interface ends, and `core.*` connection checks.
 
-use sysml_ir::names::last;
-use sysml_ir::{ConnectionUsage, PartDef};
+use sysml_analyze::is_port_kind;
+use sysml_ir::{ConnectionUsage, InterfaceEnd, PartDef};
 
 use crate::check_types::{DefKind, SymIndex};
 use crate::diag::MicroDiagnostic;
@@ -178,14 +178,13 @@ fn check_interface_via(
     }
     if iface.ends.len() >= 2 {
         let (e0, e1) = (&iface.ends[0], &iface.ends[1]);
-        let direct = last(&e0.type_name) == last(lt)
-            && e0.conjugated == lc
-            && last(&e1.type_name) == last(rt)
-            && e1.conjugated == rc;
-        let flipped = last(&e0.type_name) == last(rt)
-            && e0.conjugated == rc
-            && last(&e1.type_name) == last(lt)
-            && e1.conjugated == lc;
+        // A special kind of the port at the end will do.
+        let fits = |end: &InterfaceEnd, port: &str, is_conjugated: bool| {
+            end.conjugated == is_conjugated
+                && is_port_kind(&|name| idx.ports.get(name).copied(), port, &end.type_name)
+        };
+        let direct = fits(e0, lt, lc) && fits(e1, rt, rc);
+        let flipped = fits(e0, rt, rc) && fits(e1, lt, lc);
         if !direct && !flipped {
             diags.push(MicroDiagnostic::error(
                 "interface_end_mismatch",

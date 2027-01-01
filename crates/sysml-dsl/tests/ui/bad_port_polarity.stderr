@@ -1,16 +1,25 @@
-error[E0308]: mismatched types
-  --> tests/ui/bad_port_polarity.rs:30:35
+error[E0277]: `StagingPort` cannot be connected to `StagingPort`
+  --> tests/ui/bad_port_polarity.rs:30:25
    |
 30 | #[sysml::connect(from = a.p, to = b.p)]
-   |                                   -^^
-   |                                   |
-   |                                   expected `&Conjugated<StagingPort>`, found `&StagingPort`
-   |                                   arguments to this function are incorrect
+   |                         ^^^       - required by a bound introduced by this call
+   |                         |
+   |                         these two ports do not fit
    |
-   = note: expected reference `&Conjugated<StagingPort>`
-              found reference `&StagingPort`
-note: function defined here
-  --> $WORKSPACE/crates/sysml-core/src/traits.rs
+   = note: connect a port `P` to a `Conjugated<P>`, or to the `Conjugated` of a port that is a special kind of `P`
+help: the trait `PortConnectable<StagingPort, _>` is not implemented for `StagingPort`
+      but trait `PortConnectable<Conjugated<StagingPort>, Same>` is implemented for it
+  --> tests/ui/bad_port_polarity.rs:7:1
    |
-   | pub const fn assert_ports_connect_core<A, B>(_a: &A, _b: &B)
-   |              ^^^^^^^^^^^^^^^^^^^^^^^^^
+ 7 | #[sysml::port]
+   | ^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Conjugated<StagingPort>`, found `StagingPort`
+note: required by a bound in `assert_ports_connect_core`
+  --> $WORKSPACE/crates/sysml-core/src/port_fit.rs
+   |
+   | pub const fn assert_ports_connect_core<A, B, How>(_a: &A, _b: &B)
+   |              ------------------------- required by a bound in this function
+   | where
+   |     A: PortConnectable<B, How>,
+   |        ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_ports_connect_core`
+   = note: this error originates in the attribute macro `sysml::port` (in Nightly builds, run with -Z macro-backtrace for more info)

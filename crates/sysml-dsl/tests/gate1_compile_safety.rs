@@ -26,6 +26,8 @@ fn gate1_compile_time_safety() {
     t.compile_fail("tests/ui/bad_values_unit_twice.rs");
     t.compile_fail("tests/ui/bad_type_text.rs");
     t.compile_fail("tests/ui/bad_port_mismatch.rs");
+    t.compile_fail("tests/ui/bad_port_siblings.rs");
+    t.compile_fail("tests/ui/bad_port_interface_end.rs");
     t.compile_fail("tests/ui/bad_specialization_kind.rs");
     t.compile_fail("tests/ui/bad_requirement_id.rs");
     t.compile_fail("tests/ui/bad_perform_target.rs");

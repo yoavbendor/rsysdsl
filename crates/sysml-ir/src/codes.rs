@@ -126,9 +126,9 @@ pub const GROUPS: &[Group] = &[
     Group {
         name: "Ports and connections",
         codes: codes! {
-            "bad_port_mismatch" "A connection joins ports of different types." "Connect a port `P` with its `~P`, or mark the connection `@tbd(\"reason\")`.";
+            "bad_port_mismatch" "A connection joins ports of different types." "Connect a port `P` with its `~P`, or with that of a special kind of `P` (`port Q :> P`), or mark the connection `@tbd(\"reason\")`.";
             "bad_port_polarity" "A connection joins two ports that point the same way." "Make the receiving port `~P`, swap the ends, or mark the port `symmetric`.";
-            "interface_end_mismatch" "The ends of an interface do not match the ports that it connects." "Use the interface whose `end` types match, or change its ends.";
+            "interface_end_mismatch" "The ends of an interface do not match the ports that it connects." "Use the interface whose `end` types match (a special kind of an end will do), or change its ends.";
             "no_interface_ends" "An interface declares no ends." "Give it two: `end src : P; end dst : ~P;`.";
             "untyped_connections" "Connections have no interface type, so their kind is not said." "Write `connect a -> b via SomeInterface`.";
             "unclassified_interfaces" "Interfaces have no common base, so they cannot be told apart by kind." "Declare an abstract base interface and specialize it.";

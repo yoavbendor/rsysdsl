@@ -414,7 +414,7 @@ fn connection_check(
 ) -> TokenStream {
     let check = if let Some(iface) = &c.interface_path {
         quote_spanned!(span=>
-            ::sysml_dsl::core_contracts::assert_interface_connect_core::<#iface>(#from, #to)
+            ::sysml_dsl::core_contracts::assert_interface_connect_core::<#iface, _, _, _, _, _>(#from, #to)
         )
     } else if c.tbd.is_some() || c.connection.is_some() {
         // TBD channel or typed SysML `connection`: field paths are checked, port type equality is not.

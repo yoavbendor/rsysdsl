@@ -62,10 +62,14 @@ bad_missing_unit
     fix: add exactly one of: unit = "<SI symbol>" e.g. unit = "W", unit = "m/s" dimensionless counts, ratios, indices, flags tbd_unit = "<reason>" unit not in the source yet (emitted as @TBD, counted in the TBD ledger) custom_unit = "<reason>" with unit = "...": a unit defined in your model or another library
 bad_perform_target
     fix: the type named here must be a struct or fn with #[sysml::action]
+bad_port_interface_end
+    fix: use an interface whose `end` types are those of the ports, or add #[sysml::specializes(..)] to the port
 bad_port_mismatch
-    fix: both ends of #[sysml::connect] must use the same port type (one `MyPort`, one `Conjugated<MyPort>`)
+    fix: connect a port `P` to a `Conjugated<P>`, or to the `Conjugated` of a port that is a special kind of `P`
 bad_port_polarity
-    fix: the receiving port field must be `Conjugated<YourPort>`, or swap `from` and `to` in #[sysml::connect]
+    fix: connect a port `P` to a `Conjugated<P>`, or to the `Conjugated` of a port that is a special kind of `P`
+bad_port_siblings
+    fix: connect a port `P` to a `Conjugated<P>`, or to the `Conjugated` of a port that is a special kind of `P`
 bad_redefines_field
     fix: use the name that the parent declares, or drop `redefines` if this is a new attribute, part or port
 bad_requirement_id

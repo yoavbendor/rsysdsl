@@ -22,6 +22,7 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
     let Ends {
         a,
         b,
+        link,
         declared,
         checks,
     } = Ends::of(&fields.end_types, &def, &item)?;
@@ -43,6 +44,7 @@ pub fn expand_interface(args: TokenStream, mut item: ItemStruct) -> syn::Result<
         impl ::sysml_dsl::core_contracts::SysmlInterfaceCore for #ident {
             type EndA = #a;
             type EndB = #b;
+            type Link = #link;
             const SYSML_NAME: &'static str = #name;
             const HAS_ENDS: bool = #declared;
         }
@@ -146,6 +148,8 @@ impl InterfaceFields {
 struct Ends {
     a: TokenStream,
     b: TokenStream,
+    /// Whether its ports have to fit each other.
+    link: TokenStream,
     /// Whether they are real ends, here or in a base.
     declared: TokenStream,
     checks: TokenStream,
@@ -162,6 +166,7 @@ impl Ends {
             ([], None) if def.is_abstract => Ok(Self {
                 a: quote!(::sysml_dsl::core_contracts::NoInterfaceEnds),
                 b: quote!(::sysml_dsl::core_contracts::NoInterfaceEnds),
+                link: quote!(::sysml_dsl::core_contracts::port_fit::Direct),
                 declared: quote!(false),
                 checks: quote!(),
             }),
@@ -174,17 +179,22 @@ impl Ends {
 
     /// `adapts`: the interface itself says how two unlike ports fit.
     fn declared(a: &Type, b: &Type, adapts: bool) -> Self {
+        let link = match adapts {
+            true => quote!(::sysml_dsl::core_contracts::port_fit::Adapting),
+            false => quote!(::sysml_dsl::core_contracts::port_fit::Direct),
+        };
         let check = if adapts {
             quote! {
                 ::sysml_dsl::core_contracts::assert_port_core::<#a>();
                 ::sysml_dsl::core_contracts::assert_port_core::<#b>();
             }
         } else {
-            quote!(::sysml_dsl::core_contracts::assert_interface_ends_core::<#a, #b>();)
+            quote!(::sysml_dsl::core_contracts::assert_interface_ends_core::<#a, #b, _>();)
         };
         Self {
             a: quote!(#a),
             b: quote!(#b),
+            link,
             declared: quote!(true),
             checks: quote! {
                 const _: fn() = || {
@@ -211,6 +221,7 @@ impl Ends {
         Self {
             a: quote!(#of_base::EndA),
             b: quote!(#of_base::EndB),
+            link: quote!(#of_base::Link),
             declared: quote!(#of_base::HAS_ENDS),
             checks: checks.unwrap_or_default(),
         }

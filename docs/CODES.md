@@ -770,7 +770,7 @@ fix: Call it where its result is needed, or remove it.
 
 A connection joins ports of different types.
 
-fix: Connect a port `P` with its `~P`, or mark the connection `@tbd("reason")`.
+fix: Connect a port `P` with its `~P`, or with that of a special kind of `P` (`port Q :> P`), or mark the connection `@tbd("reason")`.
 
 Wrong:
 
@@ -806,7 +806,7 @@ pkg P { port Pt {} part A { port p : Pt } part B { port q : ~Pt } part S { part 
 
 The ends of an interface do not match the ports that it connects.
 
-fix: Use the interface whose `end` types match, or change its ends.
+fix: Use the interface whose `end` types match (a special kind of an end will do), or change its ends.
 
 Wrong:
 

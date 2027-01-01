@@ -15,13 +15,9 @@ pub struct CompilerError<'a> {
 /// Words of an error, all of which must be there, and the advice for it. The first match counts.
 /// The source line is not searched: what the modeler wrote there says nothing about the error.
 const ADVICE: &[(&[&str], &str)] = &[
-    (&["expected `&Conjugated<", "found `&Conjugated<"], "both ends of #[sysml::connect] must use the same port type (one `MyPort`, one `Conjugated<MyPort>`)"),
-    (&["expected `&Conjugated<", "found `&"], "the receiving port field must be `Conjugated<YourPort>`, or swap `from` and `to` in #[sysml::connect]"),
-    (&["expected `&", "found `&Conjugated<"], "in #[sysml::connect], `from` is the plain port and `to` the `Conjugated<Port>`: swap them, or change the port type of a field"),
     (&["AsilDecomposable"], "use a valid ISO 26262 ASIL split: AsilD -> (B,B)|(C,A)|(D,QM), AsilC -> (B,A)|(C,QM), AsilB -> (A,A)|(B,QM)"),
     (&["IndependentFrom"], "add #[sysml::independent(PartA, PartB)] on the parent assembly struct"),
     (&["Specializes<"], "add #[sysml::specializes(Base)] on the subtype struct (for #[sysml::variation(of = Base)] on every member; for `adapt`, name a variant of that module)"),
-    (&["PortConnectable<"], "both ends of an interface or connection must use the SAME port type: `pub src: MyPort` and `pub dst: Conjugated<MyPort>`"),
     (&["SysmlItemCore"], "a field marked #[sysml::out_item] or #[sysml::in_item] must be a #[sysml::item] struct, never Quantity<f64> or f64"),
     (&["SysmlPartCore"], "the type named here must be a struct with #[sysml::part]"),
     (&["SysmlActionCore"], "the type named here must be a struct or fn with #[sysml::action]"),
@@ -161,17 +157,6 @@ mod tests {
         let (problem, fix) = problem_and_fix(&error);
         assert_eq!(problem, "attribute `p` has both `tbd_value` and `default`");
         assert_eq!(fix, "fix: remove `default = ...`, or remove `tbd_value`");
-    }
-
-    #[test]
-    fn ports_that_do_not_fit() {
-        let ports = |label| fix("mismatched types", &[label], &[]);
-        let polarity = ports("expected `&Conjugated<ThermalPort>`, found `&ThermalPort`");
-        assert!(polarity.contains("Conjugated<YourPort>"), "{polarity}");
-        let two_types = ports("expected `&Conjugated<PortA>`, found `&Conjugated<PortB>`");
-        assert!(two_types.contains("same port type"), "{two_types}");
-        let swapped = ports("expected `&PortA`, found `&Conjugated<PortA>`");
-        assert!(swapped.contains("swap them"), "{swapped}");
     }
 
     #[test]
