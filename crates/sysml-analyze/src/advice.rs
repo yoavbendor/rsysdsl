@@ -172,6 +172,66 @@ mod tests {
     }
 
     #[test]
+    fn who_writes_msysml_reads_no_rust() {
+        let orphan = "add `#[sysml::satisfy(req = MaxMass, id = \"SYS-1\")]` on the realizing #[sysml::part].";
+        let wrong_way = "Use `A` (or `B` (so)) in a port (`#[sysml::out_item]`/`#[sysml::in_item]`) or remove it.";
+        let imports = "check imports (`#[sysml::import(\"SI::*\")]`, `A`) and package layer order.";
+        for (rule, fix, wanted) in [
+            (
+                "orphan-requirement",
+                orphan,
+                "write `satisfy MaxMass id: \"SYS-1\"` in the part that meets it",
+            ),
+            (
+                "unused_definition",
+                wrong_way,
+                "Use `A` (or `B` (so)) in a port or remove it.",
+            ),
+            (
+                "openmbee:error:x",
+                imports,
+                "check imports and package layer order.",
+            ),
+            (
+                "unperformed_action",
+                "Allocate it with `#[sysml::perform(...)]`.",
+                "Let a part or state perform it, or remove it.",
+            ),
+            (
+                "missing_physical_unit",
+                "Add `unit = \"...\"`.",
+                "Give it the unit of the source, or mark it TBD.",
+            ),
+            (
+                "missing_doc",
+                "Add a line (not closed",
+                "Add a line (not closed",
+            ),
+            ("no_such_rule", "Write `#[x]`.", "Write `#[x]`."),
+        ] {
+            assert_eq!(in_msysml(rule, fix), wanted);
+        }
+    }
+
+    #[test]
+    fn a_private_value_and_a_wrong_import_have_their_own_advice() {
+        let of = |severity, message: &str| {
+            audit_fix(&AuditFinding {
+                rule: "openmbee:x".into(),
+                severity,
+                element: "m.sysml:5:15".into(),
+                message: message.into(),
+            })
+        };
+        let private = of(Severity::Error, "`P::A::level` exists but is private");
+        assert!(private.contains("`out attr level`"), "{private}");
+        let start = "`start` duplicates the inherited member name from `StateAction`";
+        assert!(of(Severity::Error, start).contains("(`Starting`)"));
+        assert!(of(Severity::Error, "what").starts_with("check imports"));
+        assert!(of(Severity::Warning, "what").starts_with("resolve OMG stdlib warning"));
+    }
+
+    #[test]
     fn names_the_target_type() {
         let m = "file.sysml:105:44: feature redefines `processor` but none of its declared types conform to the target's type `Stm32Processor`";
         let h = redefines_type_hint(m).unwrap();
