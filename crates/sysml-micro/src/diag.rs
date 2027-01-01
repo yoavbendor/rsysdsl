@@ -104,6 +104,7 @@ impl MicroReport {
         product_count: usize,
         rolled_back: bool,
     ) -> Self {
+        sysml_ir::codes::assert_registered(diagnostics.iter().map(|d| d.code.as_str()));
         let error_count = diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)

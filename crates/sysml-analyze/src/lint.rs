@@ -157,6 +157,7 @@ pub fn lint_model(model_name: impl Into<String>, model: &Model) -> LintReport {
     report
         .findings
         .extend(ambiguous.into_iter().map(ambiguous_name));
+    sysml_ir::codes::assert_registered(report.findings.iter().map(|f| f.code.as_str()));
     report
 }
 

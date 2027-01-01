@@ -24,7 +24,8 @@ pub struct CheckDiagnostic {
     pub severity: Severity,
     pub file: Option<String>,
     pub line: Option<u32>,
-    /// The line of the model that the message is about.
+    /// What `rsysdsl explain` knows. For an error of the compiler (stage `rustc`), which has no such
+    /// code: the line of the model that the message is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     pub message: String,
@@ -281,6 +282,7 @@ fn nothing_in(file: &Path) -> CheckDiagnostic {
         "fix: write a package: `pkg Name { part Thing { attr mass = 1.0 [kg] } }`".into(),
     );
     out.file = Some(file.display().to_string());
+    out.code = Some("empty_model".into());
     out
 }
 
@@ -334,12 +336,19 @@ fn micro_diagnostics_to_check(
                 severity: d.severity,
                 file: Some(fname.clone()),
                 line: d.line.map(|n| n as u32),
-                code: Some(d.code.clone()),
+                code: Some(code_of(d)),
                 message: format!("[{}] {}: {}", d.code, d.element, d.problem),
                 fix: format!("fix: {}", d.fix),
             }
         })
         .collect()
+}
+
+/// The code of a finding: `lint` and the audit of products pass on one that stands in the message.
+fn code_of(d: &sysml_micro::MicroDiagnostic) -> String {
+    let passes_on = matches!(d.code.as_str(), "lint" | "audit" | "product_audit");
+    let inner = passes_on.then(|| sysml_ir::codes::leading(&d.problem));
+    inner.flatten().map_or(d.code.as_str(), |c| c.id).into()
 }
 
 fn run_msysml_bfs(
@@ -404,12 +413,19 @@ impl CheckDiagnostic {
 
 fn of_audit(f: &AuditFinding) -> CheckDiagnostic {
     let message = format!("[{}] {}: {}", f.rule, f.element, f.message);
-    CheckDiagnostic::new(
+    let mut out = CheckDiagnostic::new(
         "audit",
         f.severity,
         message,
         format!("fix: {}", audit_fix(f)),
-    )
+    );
+    // A rule of the SysML validator has no code of its own.
+    out.code = Some(
+        sysml_ir::codes::find(&f.rule)
+            .map_or("audit", |c| c.id)
+            .into(),
+    );
+    out
 }
 
 /// Lint findings that `check` shows: the warnings, and the one note that is about a wrong run, not about style.
@@ -425,22 +441,25 @@ fn shown_of_lint(lint: &LintReport, allowed: &[Allowed<'_>]) -> Vec<CheckDiagnos
     };
     let notes = lint.findings.iter().filter(|f| !is_allowed(f));
     let mut out: Vec<_> = notes.filter(|f| asks_the_modeler(f)).map(of_lint).collect();
-    out.extend(
-        unused_allowances(lint, allowed).into_iter().map(|p| {
-            CheckDiagnostic::new("lint", Severity::Error, p.what, format!("fix: {}", p.fix))
-        }),
-    );
+    out.extend(unused_allowances(lint, allowed).into_iter().map(|p| {
+        let fix = format!("fix: {}", p.fix);
+        let mut out = CheckDiagnostic::new("lint", Severity::Error, p.what, fix);
+        out.code = Some("unused_allowance".into());
+        out
+    }));
     out
 }
 
 fn of_lint(f: &LintFinding) -> CheckDiagnostic {
     let message = format!("[{}] {}: {}", f.code, f.element, f.message);
-    CheckDiagnostic::new(
+    let mut out = CheckDiagnostic::new(
         "lint",
         f.severity,
         message,
         format!("fix: {}", f.suggestion),
-    )
+    );
+    out.code = Some(f.code.clone());
+    out
 }
 
 /// The states of a machine that no sequence of events leads to.

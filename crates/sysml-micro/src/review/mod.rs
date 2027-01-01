@@ -141,6 +141,7 @@ pub fn review_requirements(source: &str) -> RequirementReview {
         with: Vec::new(),
     }));
     findings.sort_by_key(|f| f.diagnostic.line.unwrap_or(usize::MAX));
+    sysml_ir::codes::assert_registered(findings.iter().map(|f| f.diagnostic.code.as_str()));
     RequirementReview {
         is_read: true,
         findings,
