@@ -137,7 +137,22 @@ fn satisfaction(word: &str, s: &SatisfyStmt, owner: Option<&str>, t: &mut Text) 
 
 pub(crate) fn verify(v: &VerifyStmt, t: &mut Text) {
     let requirement = escape_qualified(&v.requirement);
-    t.line(format!("verify {requirement}{};", by(&v.by)));
+    t.line(format!("verify {requirement};{}", verified_by(v)));
+}
+
+/// SysML has no word for what shows that a requirement holds: in a part it stands in a note.
+fn verified_by(v: &VerifyStmt) -> String {
+    with(" // by ", &v.by.as_deref().map(escape_path))
+}
+
+/// The text of a verification, which also says by what its requirements are verified.
+fn with_verified_by(v: &VerificationDef) -> Option<String> {
+    let said = v.verifies.iter().filter_map(|v| {
+        let by = v.by.as_ref()?;
+        Some(format!("`{}` is verified by `{by}`.", v.requirement))
+    });
+    let lines: Vec<_> = v.doc.iter().cloned().chain(said).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// `requirement_usages`: the names of those in the package; anything else is a definition.
@@ -147,7 +162,7 @@ pub(crate) fn verification_def(
     t: &mut Text,
 ) {
     t.block(definition(false, "verification", &v.name, &[]), |t| {
-        t.doc(&v.doc);
+        t.doc(&with_verified_by(v));
         t.subject(&v.subject);
         if !v.verifies.is_empty() {
             t.block("objective", |t| {
@@ -155,7 +170,7 @@ pub(crate) fn verification_def(
                     let is_usage = requirement_usages.contains(last(&v.requirement));
                     let typed = when(!is_usage, "requirement : ");
                     let requirement = escape_qualified(&v.requirement);
-                    t.line(format!("verify {typed}{requirement}{};", by(&v.by)));
+                    t.line(format!("verify {typed}{requirement};"));
                 }
             });
         }

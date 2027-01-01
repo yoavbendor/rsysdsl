@@ -66,10 +66,10 @@ fn connected(idx: &SymIndex<'_>) -> BTreeSet<String> {
     paths.map(short).collect()
 }
 
-/// The ports of the parts that `d` itself has.
+/// The ports of the parts that `d` itself has. A stage in the life of a part is no other part.
 fn ends<'a>(idx: &SymIndex<'a>, d: &'a PartDef) -> Vec<End<'a>> {
     let mut out = Vec::new();
-    for part in &d.parts {
+    for part in d.parts.iter().filter(|p| p.portions.is_empty()) {
         let (Some(name), Some(type_name)) = (usage_name(part), part.type_names.first()) else {
             continue;
         };

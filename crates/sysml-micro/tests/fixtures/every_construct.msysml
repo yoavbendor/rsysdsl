@@ -1,0 +1,147 @@
+/// A library of types.
+library pkg Types {
+  /// How it works.
+  enum Mode { Idle, Busy }
+  /// A weight with its limit.
+  attrdef Weight { attr limit = 10.0 [kg] }
+  abstract attrdef Basis {}
+  attrdef Heavy :> Weight {}
+  /// Warm air.
+  flowdef Air { attr rate = 1.0 [kg/s] }
+  abstract flowdef Stream {}
+  flowdef HotAir :> Air {}
+  /// Who wrote it.
+  metadata Origin { attr source : String = "sheet" }
+  abstract metadata Note {}
+  metadata Author :> Origin {}
+  /// What to draw.
+  viewdef Plan {}
+  abstract viewdef Drawing {}
+  viewdef Detail :> Plan {}
+}
+
+/// The machine.
+pkg Machine {
+  import Types::*
+
+  /// One message.
+  item Data { attr size = 8.0 [1] }
+  abstract item Anything {}
+  item Picture :> Data {}
+  /// Where data goes out.
+  port DataPort { attr rate = 5.0 [1/s]; out data : Data; in ack : Data }
+  abstract port AnyPort {}
+  port PicturePort :> DataPort { out :>> data : Picture }
+  symmetric port BothWays { inout both : Data }
+  /// A cable.
+  interface Cable { attr length = 2.0 [m]; end a : DataPort; end b : ~DataPort }
+  abstract interface AnyCable {}
+  interface LongCable :> Cable {}
+  /// A joint.
+  connection Joint { attr force = 3.0 [N]; end left : Node; end right : Node }
+  abstract connection AnyJoint {}
+  connection Weld :> Joint {}
+
+  /// A node.
+  part Node {
+    /// It weighs this.
+    attr mass = 2.0 [kg] @role(mass)
+    out attr speed = 1.0 [m/s]
+    private attr hidden = 1.0 [m]
+    attr level = 0.0 [1]
+    attr open = TBD("not measured", owner: "Kim", by: preliminary) [K]
+    attr unitless = 4.0 [TBD("which unit?")]
+    attr strange = 4.0 [blink] @custom_unit("counted by eye")
+    attr isOn : Boolean = true
+    attr total [kg] @role(mass) @aggregate
+    /// Here data leaves.
+    port sends : DataPort[1..2]
+    port takes : ~DataPort
+  }
+  abstract part AnyNode @tbd("which kinds?") {}
+  individual part FirstNode :> Node { attr :>> mass = 3.0 [kg]; port :>> sends; port :>> takes : ~DataPort }
+  /// Two nodes.
+  part Pair @fmea(mode: "stops", effect: "no data", s: 7, o: 3, d: 2, asil: "B") @independent(first, second)
+    @asil_decompose(goal: Safe, left: first(B), right: second(A)) {
+    /// The first one.
+    part first : Node
+    part second : Node
+    /// In the morning.
+    timeslice morning : Node
+    snapshot launch : Node
+    flow stream : Air of Data from first.sends to second.takes
+    flow of Data from first.sends to second.takes
+    bind first.mass = second.mass
+    connect second.sends -> first.takes
+    connect wire : first.sends -> second.takes via Cable
+    connect first.sends -> second.takes @tbd("plug is open")
+    alloc first -> second
+    perform Go
+    exhibit NodeMode
+    satisfy Light id: "M-1" by first (bind actual = first.mass, bind all = second.mass)
+    satisfy Safe by first
+    satisfy Seen by first
+    not satisfy Fast by second
+  }
+  part NewPair :> Pair { part :>> first : FirstNode }
+  /// One of two.
+  variation Choice : Node { plain : Node, FirstNode }
+
+  /// The one on the table.
+  usage part bench : Node
+  usage part spare : Node
+  flow of Data from bench.sends to bench.takes
+  alloc bench -> spare
+
+  /// It is light.
+  req Light "M-1" on Node @rationale("sheet, line 1") {
+    attr limit = 5.0 [kg]
+    attr actual = 0.0 [kg]
+    attr all = 0.0 [kg]
+    attr priority = 1
+    require (actual <= limit) && (all <= limit)
+  }
+  req Fast "M-2" on Node { assume isOn; require speed >= 0.5 [m/s] }
+  req Seen "M-3" on Node { exposes speed; }
+  /// Someone has to see it.
+  concern Visible {}
+  /// It must not fall.
+  req Safe "M-4" on Node @safety_goal(asil: C, safe_state: "on the floor", ftti_ms: 200) @strength(goal) {
+    require speed < 9.0 [m/s]
+  }
+  /// It is tried out.
+  verify TryLight on Node { verifies Light by mass; verifies Fast; pass if mass < 5.0 [kg] && isOn }
+  /// It is looked at.
+  analysis Margin on Node { assert 1.0 < 2.0 && true }
+
+  /// Twice as much.
+  calc twice(m: kg, by: 1) -> kg { let d = m * by; d + m }
+  /// It goes.
+  action Go(n: &mut Node) { n.level = 2.0; step look }
+  action Halt(n: &mut Node) { n.level = 0.0 }
+  /// What a node does.
+  state NodeMode on Node {
+    initial Off
+    mode Off entry: Halt exit: Go
+    mode On do: Go
+    on Data from Off -> On when event.size > 1.0 and mass > 1.0 [kg] effect: Go
+    after 2.0 [s] from On -> Off
+    when mass > 3.0 [kg] from Off -> On
+  }
+  /// The plan on the wall.
+  view wall : Plan
+  /// What is inside.
+  pkg Inside { /// Helps.
+    part Helper { attr gain = 2.0 [1] } }
+}
+
+/// A line of products.
+pkg Line {
+  core Base { attr mass = 1.0 [kg] }
+  module Motor {}
+  module BigMotor(variant_of: Motor) {}
+  feature Light {}
+  feature Fancy(requires: [Light], excludes: [Plain]) {}
+  feature Plain {}
+  product Cheap(core: Base, features: [Light, Plain]) {}
+}

@@ -1,0 +1,53 @@
+//! One model with every construct of `.msysml`, and the SysML that it is: nothing of it is lost.
+//! After an intended change: `REGENERATE=1 cargo test -p sysml-micro --test every_construct`.
+
+use sysml_micro::MicroSession;
+
+const MODEL: &str = include_str!("fixtures/every_construct.msysml");
+const SYSML: &str = include_str!("fixtures/every_construct.sysml");
+
+fn session(text: &str) -> MicroSession {
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(text, false);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    session
+}
+
+/// The packages of the model, without the libraries that come with the tool.
+fn own_sysml(text: &str) -> String {
+    let all = session(text).emit_sysml();
+    let at = |package: &str| all.find(package).unwrap();
+    let own = at("library package Types")..at("library package SysmlStdBudget");
+    all[own].trim_end().to_string() + "\n"
+}
+
+#[test]
+fn every_construct_is_written_into_sysml() {
+    let written = own_sysml(MODEL);
+    if std::env::var_os("REGENERATE").is_some() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/every_construct.sysml"
+        );
+        std::fs::write(path, &written).unwrap();
+        return;
+    }
+    let (new, old): (Vec<_>, Vec<_>) = (written.lines().collect(), SYSML.lines().collect());
+    for (at, (new, old)) in new.iter().zip(&old).enumerate() {
+        assert_eq!(new, old, "line {} of every_construct.sysml", at + 1);
+    }
+    assert_eq!(new.len(), old.len());
+}
+
+#[test]
+fn what_is_written_is_sysml() {
+    let report = MicroSession::new().apply_patch(MODEL, true);
+    let errors = report.diagnostics.iter();
+    let errors: Vec<_> = errors
+        .filter(|d| d.severity == sysml_ir::Severity::Error)
+        .map(|d| &d.problem)
+        // The model says itself that it does not meet this one.
+        .filter(|p| !p.contains("and the design says so: `not satisfy`"))
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
