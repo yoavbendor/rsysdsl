@@ -316,3 +316,98 @@ fn the_safety_words_come_with_the_first_that_needs_them() {
     let report = MicroSession::new().apply_patch(&inside, true);
     assert!(report.ok, "{:#?}", report.diagnostics);
 }
+
+/// A requirement that looks at a value is heard as long as it is there.
+#[test]
+fn what_is_removed_is_forgotten_and_the_rest_is_not() {
+    let lamp = "pkg L { part Lamp { attr m = 1.0 [kg] } }";
+    let req = "req Lit \"L-1\" on L::Lamp { exposes m; }";
+    let outer = format!("{lamp} pkg P {{ {req} part A {{}} }}");
+    let inner = format!("{lamp} pkg P {{ pkg In {{ {req} }} part A {{}} }}");
+    let is_heard = |first: &str, change: &str| {
+        let (.., changed) = applied(&[first, change]);
+        assert!(changed.ok, "{change}: {:#?}", changed.diagnostics);
+        !applied(&[first, change, "in pkg L { remove Lamp.m }"]).2.ok
+    };
+    for gone in [
+        "in pkg P { remove Lit }",
+        "upsert pkg P { req Lit {} }",
+        "pkg P { part B {} }",
+    ] {
+        assert!(!is_heard(&outer, gone), "{gone}");
+    }
+    for gone in [
+        "in pkg P { remove In }",
+        "upsert pkg P { pkg In {} }",
+        "pkg P { part B {} }",
+    ] {
+        assert!(!is_heard(&inner, gone), "{gone}");
+    }
+    for other in [
+        "upsert pkg P { part B {} }",
+        "in pkg P { remove A }",
+        "pkg Q { part Lit {} part In {} }",
+        "pkg P2 { part Lit {} part In {} }",
+    ] {
+        assert!(is_heard(&outer, other), "{other}");
+        assert!(is_heard(&inner, other), "{other}");
+    }
+    let with_value = outer.replace("exposes", "attr x = 1.0 [kg] exposes");
+    assert!(is_heard(&with_value, "in pkg P { remove Lit.x }"));
+}
+
+/// What a requirement says in logic is known by its number, and goes with its name.
+#[test]
+fn the_logic_of_a_removed_requirement_goes_with_it() {
+    let lit = "pkg P { req Lit \"L-1\" { logic \"on(lamp)\" } }";
+    let dark = "upsert pkg P { req Dark \"D-1\" { logic \"on(lamp) => false\" } }";
+    assert!(!applied(&[lit, dark]).2.ok);
+    for gone in ["in pkg P { remove Lit }", "upsert pkg P { req Lit {} }"] {
+        let (.., report) = applied(&[lit, gone, dark]);
+        assert!(report.ok, "{gone}: {:#?}", report.diagnostics);
+    }
+}
+
+#[test]
+fn a_reason_is_imported_where_one_stands() {
+    let imports = |reqs: &str| {
+        let (sysml, ..) = applied(&[&format!("pkg P {{ {reqs} }}")]);
+        sysml.matches("import ModelingMetadata::*;").count()
+    };
+    assert_eq!(imports("req A \"A-1\" {}"), 0);
+    assert_eq!(imports("req A \"A-1\" @rationale(\"why\") {}"), 1);
+    assert_eq!(imports("req A \"A-1\" {} req B \"B-1\" refines A {}"), 1);
+}
+
+#[test]
+fn only_a_number_needs_a_unit() {
+    let codes = |attr: &str| {
+        let text = format!("pkg P {{ req R \"R-1\" {{ {attr} }} }}");
+        let found = applied(&[&text]).2.diagnostics;
+        found.into_iter().map(|d| d.code).collect::<Vec<_>>()
+    };
+    for attr in [
+        "x = 1.0",
+        "x = -1.0",
+        "x : Integer = 3",
+        "x : Real = 3.0",
+        "x = TBD(\"why\")",
+    ] {
+        assert!(
+            codes(&format!("attr {attr}")).contains(&"missing_unit".into()),
+            "{attr}"
+        );
+    }
+    for attr in [
+        "priority = 1",
+        "x = 1.0 [1]",
+        "x = true",
+        "x : String = \"3\"",
+        "x : Boolean = TBD(\"why\")",
+    ] {
+        assert!(
+            !codes(&format!("attr {attr}")).contains(&"missing_unit".into()),
+            "{attr}"
+        );
+    }
+}

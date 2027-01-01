@@ -134,6 +134,8 @@ package Machine {
             }
         }
         attribute isOn : Boolean default true;
+        attribute plainTrue : Boolean default true;
+        attribute plainFalse : Boolean default false;
         attribute total : Real {
             @SysmlStdUnits::Unit { symbol = "kg"; }
             @SysmlStdBudget::BudgetRole { role = "mass"; aggregate = true; }
@@ -208,6 +210,8 @@ package Machine {
             attribute :>> 'all' = Pair::second.mass;
         }
         assert satisfy requirement : Safe by 'first';
+        assert satisfy requirement : Lighter by 'first';
+        assert satisfy requirement : Undecided by 'first';
         assert satisfy requirement : Seen by 'first';
         assert not satisfy requirement : Fast by second;
     }
@@ -220,6 +224,7 @@ package Machine {
         doc /* One of two. */
         variant part plain : Node;
         variant part firstNode : FirstNode;
+        variant part Other : Node;
     }
 
     part bench : Node {
@@ -249,6 +254,17 @@ package Machine {
         subject theNode : Node;
         assume constraint { theNode.isOn }
         require constraint { theNode.speed >= 0.5 [m/s] }
+    }
+
+    requirement def Lighter :> Light;
+
+    requirement def <'M-5'> Undecided {
+        @TbdMetadata::TBD {
+            category = "element";
+            reason = "how loud?";
+            resolveBy = "detailed";
+        }
+        subject theNode : Node;
     }
 
     requirement def <'M-3'> Seen {
@@ -404,6 +420,11 @@ package Words {
     private import ScalarValues::*;
     private import SI::*;
 
+    enum def Side {
+        enum Left;
+        enum Right;
+    }
+
     item def Go {
         attribute 'to' : Real default 1.0;
     }
@@ -411,6 +432,9 @@ package Words {
     part def Door {
         attribute 'exit' : Real default 1.0;
         attribute hold : ISQ::DurationValue default 2.0 [s];
+        attribute side : Side default Side::Right;
+        attribute 'event' : Real default 1.0;
+        attribute target : Real default 1.0;
         attribute later : Real default 3.0 [s];
         attribute wide : Boolean default 'exit' > 0.5 and not (hold > 9.0 [s]);
         exhibit state swingState : Swing;
@@ -459,6 +483,8 @@ package Words {
             inout d = target;
         } then Shut;
         transition first Open accept when target.'exit' > 5.0 then Shut;
+        transition first Open accept when RealFunctions::sqrt(target.hold) > 90.0 and target.side == Words::Side::Left then Shut;
+        transition first Open accept when target.'event' > 90.0 and target.target > 90.0 then Shut;
     }
 
     package Deep {

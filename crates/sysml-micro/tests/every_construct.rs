@@ -1,6 +1,7 @@
 //! One model with every construct of `.msysml`, and the SysML that it is: nothing of it is lost.
 //! After an intended change: `REGENERATE=1 cargo test -p sysml-micro --test every_construct`.
 
+use sysml_ir::PackageMember;
 use sysml_micro::MicroSession;
 
 const MODEL: &str = include_str!("fixtures/every_construct.msysml");
@@ -66,4 +67,20 @@ part A { attr m = 1.0 [kg] attr n = bigger(m, 2.0 [kg]) [kg] attr k = if m > n t
         "{sysml}"
     );
     assert!(sysml.contains("if m > n ? m else n"), "{sysml}");
+}
+
+#[test]
+fn the_model_has_the_units_of_a_calculation() {
+    let session =
+        session("pkg P { calc scaled(a: kg, b: 1) -> kg { a * b } calc bare(a: 1) { a } }");
+    let calcs = &session.model().packages[0].members;
+    let units = |at: usize| match &calcs[at] {
+        PackageMember::CalcDef(c) => {
+            let of = c.params.iter().map(|p| p.unit.as_deref());
+            (of.collect::<Vec<_>>(), c.return_unit.as_deref())
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(units(0), (vec![Some("kg"), Some("1")], Some("kg")));
+    assert_eq!(units(1), (vec![Some("1")], Some("1")));
 }

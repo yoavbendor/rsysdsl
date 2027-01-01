@@ -33,6 +33,8 @@ pub(crate) const RANKS: [&str; 4] = ["priority", "risk", "effort", "stability"];
 #[derive(Debug, Clone)]
 pub(crate) struct LogicEntry {
     pub pkg: String,
+    /// What a patch calls it; `id` is what a finding calls it.
+    pub name: String,
     pub id: String,
     pub kind: &'static str,
     pub strength: String,
@@ -78,7 +80,7 @@ impl ProgramMeta {
                 .unwrap_or("");
             !is_gone(pkg, name)
         };
-        self.logic.retain(|l| keep(&l.pkg, &l.id));
+        self.logic.retain(|l| keep(&l.pkg, &l.name));
         self.exposed.retain(|e| keep(&e.pkg, &e.req));
         self.satisfy_ids.retain(|(p, n, ..)| keep(p, n));
         self.tbd_with_default.retain(|(p, n, _)| keep(p, n));
@@ -234,7 +236,7 @@ impl MicroProgram {
         for item in items {
             apply_one_pkg_item(pkg, &pkg_name, item, &mut self.meta, diags);
         }
-        ensure_needed_imports(pkg, self.use_std);
+        ensure_needed_imports(pkg);
     }
 
     fn clear_pkg_meta_for_items(&mut self, pkg_name: &str, items: &[PkgItem]) {
@@ -318,6 +320,7 @@ fn apply_behavior_or_patch(
         PkgItem::LogicClause(c) => {
             meta.logic.push(LogicEntry {
                 pkg: pkg_name.into(),
+                name: c.id.clone(),
                 id: c.id.clone(),
                 kind: if c.is_rule { "rule" } else { "fact" },
                 strength: "required".into(),
@@ -373,7 +376,7 @@ fn is_about_safety(m: &PackageMember) -> bool {
     }
 }
 
-fn ensure_needed_imports(pkg: &mut Package, use_std: bool) {
+fn ensure_needed_imports(pkg: &mut Package) {
     let has_safety = has(pkg, &is_about_safety);
     let has_rationale = has(pkg, &|m| match m {
         PackageMember::RequirementDef(r) => r.rationale.is_some() || !r.refinements.is_empty(),
@@ -384,9 +387,6 @@ fn ensure_needed_imports(pkg: &mut Package, use_std: bool) {
     }
     if has_rationale && pkg.imports.iter().all(|i| i.target != "ModelingMetadata") {
         pkg.imports.push(Import::private_star("ModelingMetadata"));
-    }
-    if use_std && pkg.imports.iter().all(|i| i.target != "SI") {
-        pkg.imports.push(Import::private_star("SI"));
     }
 }
 
@@ -737,7 +737,6 @@ fn populate_part_extras(part: &mut PartDef, d: &PartDecl, pkg: &str, meta: &mut 
         .performs
         .iter()
         .map(|a| PerformAction {
-            name: None,
             action_type: Some(a.clone()),
             ..Default::default()
         })
@@ -841,7 +840,6 @@ fn lower_part_usages(d: &PartDecl) -> Vec<PartUsage> {
         .collect();
     for (usage, variant) in &d.adapts {
         parts.push(PartUsage {
-            name: None,
             type_names: vec![variant.clone()],
             redefines: vec![usage.clone()],
             ..Default::default()
@@ -968,6 +966,7 @@ fn lower_req(d: &ReqDecl, pkg: &str, meta: &mut ProgramMeta) -> RequirementDef {
     for line in &d.logic_lines {
         meta.logic.push(LogicEntry {
             pkg: pkg.into(),
+            name: d.name.clone(),
             id: d.id.clone().unwrap_or_else(|| d.name.clone()),
             kind: "requirement",
             strength: d.strength.clone().unwrap_or_else(|| "required".into()),
@@ -1028,7 +1027,7 @@ fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
             .map(|(n, u)| CalcParam {
                 name: n.clone(),
                 type_name: "Real".into(),
-                unit: (!u.is_empty()).then(|| u.clone()),
+                unit: Some(u.clone()),
                 ..Default::default()
             })
             .collect(),
@@ -1042,7 +1041,7 @@ fn lower_calc(d: &CalcDecl, pkg: &str, meta: &mut ProgramMeta) -> CalcDef {
             .collect(),
         return_name: "result".into(),
         return_type: "Real".into(),
-        return_unit: (!d.return_unit.is_empty()).then(|| d.return_unit.clone()),
+        return_unit: Some(d.return_unit.clone()),
         result_expr: Formula::from(d.body.as_str()),
         rate_of: d.rate_of.clone(),
         ..Default::default()
@@ -1139,7 +1138,6 @@ fn lower_state_transitions(d: &StateDecl) -> Vec<Transition> {
                 source: t.from.clone(),
                 target: t.to.clone(),
                 trigger: t.trigger.clone(),
-                trigger_payload_name: t.trigger.as_ref().map(|_| "event".into()),
                 timing,
                 guard: t.guard.as_deref().map(|g| {
                     let norm = normalize_bool_ops(g).replace("subject.", "target.");

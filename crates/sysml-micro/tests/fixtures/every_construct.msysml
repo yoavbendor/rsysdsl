@@ -53,6 +53,8 @@ pkg Machine {
     attr unitless = 4.0 [TBD("which unit?")]
     attr strange = 4.0 [blink] @custom_unit("counted by eye")
     attr isOn : Boolean = true
+    attr plainTrue = true
+    attr plainFalse = false
     attr total [kg] @role(mass) @aggregate
     /// Here data leaves.
     port sends : DataPort[1..2]
@@ -80,12 +82,14 @@ pkg Machine {
     exhibit NodeMode
     satisfy Light id: "M-1" by first (bind actual = first.mass, bind all = second.mass)
     satisfy Safe by first
+    satisfy Lighter by first
+    satisfy Undecided by first
     satisfy Seen by first
     not satisfy Fast by second
   }
   part NewPair :> Pair { part :>> first : FirstNode }
   /// One of two.
-  variation Choice : Node { plain : Node, FirstNode }
+  variation Choice : Node { plain : Node, FirstNode, Other : Node }
 
   /// The one on the table.
   usage part bench : Node
@@ -102,6 +106,8 @@ pkg Machine {
     require (actual <= limit) && (all <= limit)
   }
   req Fast "M-2" on Node { assume isOn; require speed >= 0.5 [m/s] }
+  req Lighter :> Light {}
+  req Undecided "M-5" on Node @tbd("how loud?") {}
   req Seen "M-3" on Node { exposes speed; }
   /// Someone has to see it.
   concern Visible {}
@@ -153,10 +159,14 @@ pkg Line {
 
 /// Names that are words of SysML.
 pkg Words {
+  enum Side { Left, Right }
   item Go { attr to = 1.0 [1] }
   part Door {
     attr exit = 1.0 [1]
     attr hold = 2.0 [s]
+    attr side : Side = Side::Right
+    attr event = 1.0 [1]
+    attr target = 1.0 [1]
     attr later = 3.0 [s]
     attr wide : Boolean = exit > 0.5 and not (hold > 9.0 [s])
     exhibit Swing
@@ -171,6 +181,8 @@ pkg Words {
     on Go from Shut -> Open when event.to > target.exit or subject.hold > 1.0 [s]
     after hold from Open -> Shut effect: Rest
     when exit > 5.0 from Open -> Shut
+    when sqrt(hold) > 90.0 and side == Words::Side::Left from Open -> Shut
+    when event > 90.0 and target > 90.0 from Open -> Shut
   }
   pkg Deep {
     calc half(x: 1) -> 1 { x / 2.0 }

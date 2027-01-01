@@ -106,3 +106,35 @@ product One(core: Base) {{}} product Two(core: Base, features: [Fast]) {{}} }}")
     assert!(report.ok, "{:#?}", report.diagnostics);
     assert_eq!(session.apply_patch(&line(""), false).product_count, 0);
 }
+
+#[test]
+fn the_times_are_measured() {
+    let parts: String = (0..300)
+        .map(|i| format!("part A{i} {{ attr m = 1.0 [kg] }}\n"))
+        .collect();
+    let mut session = MicroSession::new();
+    let t = session
+        .apply_patch(&format!("pkg P {{ {parts} }}"), true)
+        .timings;
+    assert!(
+        t.parse_us > 1 && t.check_us > 1 && t.stdlib_audit_us > 1,
+        "{t:?}"
+    );
+    assert!(t.total_us >= t.parse_us + t.lower_us + t.check_us + t.lint_us + t.stdlib_audit_us);
+    let broken = session
+        .apply_patch(&format!("pkg P {{ {parts}"), false)
+        .timings;
+    assert!(
+        broken.parse_us > 1 && broken.total_us == broken.parse_us,
+        "{broken:?}"
+    );
+    session.freeze_package("P");
+    let frozen = session
+        .apply_patch(&format!("pkg P {{ {parts} }}"), false)
+        .timings;
+    assert!(
+        frozen.parse_us > 1 && frozen.total_us >= frozen.parse_us,
+        "{frozen:?}"
+    );
+    assert_eq!(frozen.check_us, 0);
+}

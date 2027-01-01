@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sysml_core::keywords::is_plain_name;
 use sysml_core::units::DimVal;
 use sysml_ir::names::{escape_sysml_name, last, quoted_len};
 use sysml_ir::{
@@ -28,12 +27,10 @@ pub(crate) fn in_sysml(mut model: Model, calc_units: &CalcSigs) -> Model {
     units_in_calls::write_conversions(&mut model, calc_units);
     law_of_part::put_on_parts(&mut model, calc_units);
     subject::name_the_subjects(&mut model);
-    let mut calcs = BTreeSet::new();
     let mut times = BTreeSet::new();
     let mut subjects = Subjects::new();
     for package in &model.packages {
         subjects_of(package, &mut subjects);
-        calcs_of(package, &mut calcs);
         times_of(package, &mut times);
     }
     let own = |p: &&mut Package| !p.comes_with_the_tool();
@@ -41,9 +38,10 @@ pub(crate) fn in_sysml(mut model: Model, calc_units: &CalcSigs) -> Model {
         durations(package, &times);
         states(package, &subjects);
         package.for_each_formula(&mut |_, f| {
+            // No `calc` has the name of a function.
             let write = |path: &str, is_call| match is_call {
-                true if !calcs.contains(last(path)) => function(path),
-                _ => quoted(path),
+                true => function(path),
+                false => quoted(path),
             };
             // `if a then b else c` is `if a ? b else c`.
             *f = Formula::from(tokens_rewritten(f, "?", write));
@@ -63,16 +61,6 @@ fn subjects_of(package: &Package, out: &mut Subjects) {
                 let subject = action.params.first().and_then(|p| p.known_as());
                 out.extend(subject.map(|s| (action.name.clone(), s.to_string())));
             }
-            _ => {}
-        }
-    }
-}
-
-fn calcs_of(package: &Package, out: &mut BTreeSet<String>) {
-    for member in &package.members {
-        match member {
-            PackageMember::Package(inner) => calcs_of(inner, out),
-            PackageMember::CalcDef(c) => drop(out.insert(c.name.clone())),
             _ => {}
         }
     }
@@ -221,10 +209,7 @@ fn quoted(path: &str) -> String {
     while !rest.is_empty() {
         let len = segment(rest);
         let name = &rest[..len];
-        out += &match name.starts_with('\'') || is_plain_name(name) {
-            true => name.to_string(),
-            false => escape_sysml_name(name),
-        };
+        out += &escape_sysml_name(name);
         rest = &rest[len..];
         let sign = rest.len() - rest.trim_start_matches([':', '.']).len();
         out += &rest[..sign];
@@ -253,12 +238,11 @@ fn tokens_rewritten(formula: &str, then: &str, write: impl Fn(&str, bool) -> Str
     while let Some(first) = rest.chars().next() {
         let len = match first {
             '"' => rest[1..].find('"').map_or(rest.len(), |end| end + 2),
-            '[' => rest.find(']').map_or(rest.len(), |end| end + 1),
-            '0'..='9' => number_len(rest),
+            '[' => rest.find(']').unwrap_or(rest.len()),
             _ => path_len(rest),
         };
         let (token, after) = rest.split_at(len.max(first.len_utf8()));
-        let is_name = len > 0 && (first == '\'' || first == '_' || first.is_alphabetic());
+        let is_name = first == '\'' || first == '_' || first.is_alphabetic();
         out += &match is_name && !WORDS.contains(&token) {
             true => write(token, after.trim_start().starts_with('(')),
             false if token == "then" => then.to_string(),
@@ -267,19 +251,6 @@ fn tokens_rewritten(formula: &str, then: &str, write: impl Fn(&str, bool) -> Str
         rest = after;
     }
     out
-}
-
-/// `3.5e-2`
-fn number_len(text: &str) -> usize {
-    let mut before = ' ';
-    for (at, c) in text.char_indices() {
-        let is_sign = matches!(c, '+' | '-') && matches!(before, 'e' | 'E');
-        if !(c.is_ascii_alphanumeric() || c == '.' || is_sign) {
-            return at;
-        }
-        before = c;
-    }
-    text.len()
 }
 
 /// `heater.power`, `Plant::'exit'`: 0 if `text` does not start with a name.
@@ -323,6 +294,25 @@ mod tests {
         let expected =
             "if <a.exit> >= 3.5e-2 [m] and not <f!>(<x>) then <P::'on'> else \"a b\" + 2.0 * <y>";
         assert_eq!(new, expected);
+    }
+
+    #[test]
+    fn a_name_is_a_path_and_a_number_is_none() {
+        let named = |text| rewritten(text, |path, _| format!("<{path}>"));
+        for (text, expected) in [
+            ("_a+_b._c", "<_a>+<_b._c>"),
+            ("'a b'.'c'-'d'", "<'a b'.'c'>-<'d'>"),
+            ("A::_b::'c d'.e", "<A::_b::'c d'.e>"),
+            ("a . b", "<a> . <b>"),
+            ("a.5", "<a>.5"),
+            ("a..b", "<a>..<b>"),
+            ("a:b", "<a>:<b>"),
+            ("1.0e-3+2e5*3.e", "1.0e-3+2e5*3.e"),
+            ("2.0[kg*m]/x[s]", "2.0[kg*m]/<x>[s]"),
+            ("\"a b\"==c", "\"a b\"==<c>"),
+        ] {
+            assert_eq!(named(text), expected, "{text}");
+        }
     }
 
     #[test]
