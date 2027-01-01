@@ -372,7 +372,8 @@ impl NetSim {
             q.schedule(SimTimeNs(at), Ev::Group(GroupEv::Look));
         }
         for port in 0..self.ports.len() {
-            if self.directs_multicast(self.ports[port].node) && !self.link_down(port) {
+            // The first query asks them all. The look at 0 s takes out those without a link.
+            if self.directs_multicast(self.ports[port].node) {
                 self.group_control().up.insert(port);
             }
         }
@@ -495,8 +496,8 @@ impl NetSim {
             },
             &content,
         );
-        let bytes = (raw.len() as u32 + 4).max(64);
-        let raw = wire::pad_to(raw, bytes as usize - 4);
+        let raw = wire::pad_to(raw, 60);
+        let bytes = raw.len() as u32 + 4;
         let pkt = Some(Arc::new(Packet::whole(raw)));
         Frame::new(bytes, PRIORITY, pkt, Payload::Group(msg))
     }

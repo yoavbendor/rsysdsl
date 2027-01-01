@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use sysml_net::capture::{CaptureRecord, CaptureSink};
 use sysml_net::elaborate::{elaborate_units, ElaborateOptions, Override};
+use sysml_net::net::reference::EcuPart;
+use sysml_net::net::*;
 use sysml_net::sim::{simulate, simulate_with_capture, CaptureRequest, RunSummary};
 use sysml_net::spec::NetSpec;
 use sysml_net::wire;
@@ -139,7 +141,8 @@ fn a_full_multicast_table_drops_the_group_below_that_bridge_only() {
     assert!(
         r.warnings
             .iter()
-            .any(|w| w.contains("sw2: multicast table holds 0 entries")),
+            .any(|w| w.contains("sw2: multicast table holds 0 entries")
+                && w.contains("are dropped there")),
         "{:?}",
         r.warnings
     );
@@ -250,6 +253,8 @@ fn a_group_without_an_entry_is_flooded_by_default() {
             "{n}"
         );
     }
+    let said = |w: &String| w.contains("are flooded to every other port there");
+    assert!(r.warnings.iter().any(said), "{:?}", r.warnings);
     assert!(last(&obs, "sw2.multicastTable.misses") > 0.0);
     for other in ["a2", "b2", "c2", "d2"] {
         assert!(
@@ -317,4 +322,198 @@ fn flooding_in_a_loop_is_a_storm_and_is_warned_about() {
         "{}",
         last(&obs, ".a1.stack.unwantedFrames")
     );
+}
+
+// ---- what a group is made of ----
+
+/// `cam` - `a` - `b` - `e1`, and a second way from `a` to `b` by `c`; `e2` on `b`, `e3` on `a`. The
+/// switches drop what they do not know.
+fn ring() -> Network {
+    let mut net = Network::new("lab");
+    for name in ["a", "b", "c"] {
+        let bridge = Bridge {
+            unknown_multicast: UnknownMulticast::Drop,
+            ..Bridge::with_ports(4)
+        };
+        net.add_node(name, bridge);
+    }
+    for name in ["cam", "e1", "e2", "e3"] {
+        net.add_node(name, EcuPart::default());
+    }
+    net.connect("l_cam", ("cam", "eth"), ("a", "p1"));
+    net.connect("ab", ("a", "p2"), ("b", "p1"));
+    net.connect("l_e1", ("b", "p2"), ("e1", "eth"));
+    net.connect("l_e2", ("b", "p3"), ("e2", "eth"));
+    net.connect("l_e3", ("a", "p4"), ("e3", "eth"));
+    net.connect("ac", ("a", "p3"), ("c", "p1"));
+    net.connect("cb", ("c", "p2"), ("b", "p4"));
+    net.gptp.grandmaster = Some("cam".into());
+    net.sim.duration_s = Seconds(0.1);
+    net.sim.warmup_s = Seconds(0.0);
+    net
+}
+
+/// A frame of 1000 B every 10 ms from `cam` to `group`.
+fn video<'a>(net: &'a mut Network, name: &str, listener: &str, group: &str) -> &'a mut Stream {
+    let s = net.stream(name, "cam", listener);
+    s.group = Some(group.into());
+    s.bytes_per_frame = Some(Bytes(1000.0));
+    s.release = Some(Release {
+        period_s: Some(ms(10.0)),
+        ..Release::default()
+    });
+    s
+}
+
+/// The warnings of a run that have `what` in them.
+fn warned(spec: &NetSpec, what: &str) -> Vec<String> {
+    let (r, _) = simulate(spec.clone()).unwrap();
+    let about = r.warnings.into_iter();
+    about.filter(|w| w.contains(what)).collect()
+}
+
+#[test]
+fn a_listener_by_another_way_is_sent_to_on_its_own() {
+    let mut net = ring();
+    video(&mut net, "v1", "e1", "front");
+    video(&mut net, "v2", "e2", "front");
+    net.allocate("v1", &["l_cam", "ab", "l_e1"]);
+    net.allocate("v2", &["l_cam", "ac", "cb", "l_e2"]);
+    let spec = net.to_spec().unwrap();
+    let said = warned(&spec, "its path enters b through another port");
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (r, _) = simulate(spec).unwrap();
+    assert_eq!(stream(&r, "v2").multicast_group, None);
+    assert_eq!(stream(&r, "v1").multicast_group.as_deref(), Some("front"));
+    assert!(stream(&r, "v2").frames_delivered >= 9);
+}
+
+#[test]
+fn a_port_listens_to_a_group_once() {
+    let mut net = ring();
+    video(&mut net, "v1", "e1", "front");
+    video(&mut net, "v2", "e1", "front");
+    let mut spec = net.to_spec().unwrap();
+    for (one, other, twice) in [
+        (Some(0), Some(0), true),
+        (None, Some(0), true),
+        (Some(0), None, true),
+        (None, None, true),
+        (Some(0), Some(1), false),
+    ] {
+        spec.streams[0].listener_port = one;
+        spec.streams[1].listener_port = other;
+        let said = warned(&spec, "e1 already listens to the group");
+        assert_eq!(said.len(), usize::from(twice), "{one:?} {other:?}");
+    }
+}
+
+/// The group MAC address has the last 23 bits of the IPv4 address (RFC 1112, 6.4).
+#[test]
+fn a_udp_group_has_the_mac_address_of_its_ipv4_address() {
+    let mut net = ring();
+    video(&mut net, "v1", "e1", "front").udp_multicast_v4 = Some(([239, 129, 2, 3], 5000));
+    let sink = Collect::default();
+    let request = CaptureRequest {
+        ports: vec!["*.e1.*".into()],
+        sink: Box::new(sink.clone()),
+    };
+    simulate_with_capture(net.to_spec().unwrap(), None, Some(request)).unwrap();
+    let to = |r: &&CaptureRecord| r.packet.bytes()[..6] == [1, 0, 0x5e, 1, 2, 3];
+    assert!(sink.0.borrow().iter().filter(to).count() >= 9);
+}
+
+#[test]
+fn only_what_is_flooded_can_circulate() {
+    let loops = |broadcast: bool, unknown: UnknownMulticast| {
+        let mut net = ring();
+        net.sim.duration_s = Seconds(1e-3);
+        let s = video(&mut net, "v1", "e1", "front");
+        if broadcast {
+            (s.group, s.broadcast) = (None, true);
+        }
+        net.part_mut::<Bridge>("c").unwrap().unknown_multicast = unknown;
+        warned(&net.to_spec().unwrap(), "broadcast storm").len()
+    };
+    assert_eq!(loops(false, UnknownMulticast::Drop), 0);
+    assert_eq!(loops(true, UnknownMulticast::Drop), 1);
+    assert_eq!(loops(false, UnknownMulticast::Flood), 1);
+}
+
+#[test]
+fn a_group_that_does_not_pass_a_switch_needs_no_entry_there() {
+    let mut net = ring();
+    video(&mut net, "v3", "e3", "near");
+    video(&mut net, "v1", "e1", "far");
+    net.part_mut::<Bridge>("b").unwrap().multicast_entries = Some(1);
+    let spec = net.to_spec().unwrap();
+    assert_eq!(warned(&spec, "multicast table"), Vec::<String>::new());
+    let (r, _) = simulate(spec).unwrap();
+    assert!(stream(&r, "v1").frames_delivered >= 9);
+}
+
+/// A flooded frame stays in its VLAN.
+#[test]
+fn flooding_leaves_out_the_ports_of_other_vlans() {
+    let mut net = ring();
+    net.links.retain(|l| l.name != "cb");
+    let s = video(&mut net, "v1", "e1", "front");
+    s.packetization = Some(Packetization {
+        vid: Some(7),
+        ..Packetization::default()
+    });
+    let b: &mut Bridge = net.part_mut("b").unwrap();
+    b.unknown_multicast = UnknownMulticast::Flood;
+    b.multicast_entries = Some(0);
+    for (port, vlan) in [(0, 7), (1, 7), (2, 8)] {
+        b.ports[port].vlans = vec![vlan];
+    }
+    for name in ["e1", "e2"] {
+        let station: &mut EcuPart = net.part_mut(name).unwrap();
+        station.ecu.station.eth.vlans = vec![7];
+    }
+    let run = |net: &Network| {
+        let (r, obs) = simulate(net.to_spec().unwrap()).unwrap();
+        assert!(stream(&r, "v1").frames_delivered >= 9);
+        last(&obs, ".e2.stack.unwantedFrames")
+    };
+    assert_eq!(run(&net), 0.0);
+    net.part_mut::<Bridge>("b").unwrap().ports[2].vlans = vec![7, 8];
+    assert!(run(&net) >= 9.0);
+}
+
+/// A switch with address tables (`a`) gives a frame 32 switches to pass. Then it ends, also in a
+/// loop of switches without them: two cables between `b` and `c`.
+#[test]
+fn a_frame_that_goes_round_ends_at_last() {
+    let mut net = ring();
+    net.links
+        .retain(|l| !["l_e2", "ac", "cb"].contains(&&*l.name));
+    net.connect("bc", ("b", "p3"), ("c", "p1"));
+    net.connect("cb", ("b", "p4"), ("c", "p2"));
+    net.connect("l_e2", ("c", "p3"), ("e2", "eth"));
+    let vlans = [(
+        1,
+        VlanDomain {
+            fid: 1,
+            ports: (1..=4).map(|p| format!("p{p}")).collect(),
+        },
+    )];
+    net.part_mut::<Bridge>("a").unwrap().l2 = Some(L2Forwarding {
+        vlans: vlans.into(),
+        flood_unknown_multicast: (1..=4).map(|p| format!("p{p}")).collect(),
+        ..L2Forwarding::default()
+    });
+    for name in ["a", "b", "c"] {
+        let b: &mut Bridge = net.part_mut(name).unwrap();
+        b.unknown_multicast = UnknownMulticast::Flood;
+        b.multicast_entries = Some(0);
+    }
+    net.sim.duration_s = ms(9.0);
+    video(&mut net, "v1", "e1", "front");
+    let (r, obs) = simulate(net.to_spec().unwrap()).unwrap();
+    assert_eq!(stream(&r, "v1").frames_released, 1);
+    let copies = last(&obs, ".e2.stack.unwantedFrames");
+    // `b` is the second one, then `c` every other time, and both ways round.
+    assert_eq!(copies, 2.0 * 15.0);
 }

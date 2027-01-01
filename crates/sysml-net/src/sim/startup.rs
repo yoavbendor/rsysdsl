@@ -476,7 +476,7 @@ impl NetSim {
         let why = Note::LinkDown;
         self.log(now, EventKind::Drop, at, frame, qi as u8, 0.0, why);
         self.cpu_dropped(now, port, frame);
-        self.mark_lost(now, frame, port);
+        self.mark_lost(now, frame);
     }
 
     // ---- results ----

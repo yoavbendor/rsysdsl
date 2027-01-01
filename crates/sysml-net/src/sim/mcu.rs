@@ -431,7 +431,6 @@ impl NetSim {
     pub(super) fn mcu_at(&mut self, at: u64, node: usize, what: McuEv, q: &mut EventQueue<Ev>) {
         let m = self.mcu(node);
         let epoch = match what {
-            McuEv::Arrive => 0,
             McuEv::Background => m.background_epoch,
             McuEv::Event { .. } => m.events_epoch,
             _ => m.epoch,

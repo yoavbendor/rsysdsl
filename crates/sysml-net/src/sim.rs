@@ -772,10 +772,10 @@ impl NetSim {
         });
     }
 
-    /// A frame dropped on its way out of `port`: its frame is lost for its stream (or, for
-    /// a multicast copy, for every listener below that port), gPTP values are recycled, and
+    /// A frame was dropped: it is lost for its stream (of copies, once the last one is settled, for
+    /// the listeners that got none), gPTP values are recycled, and
     /// external drops are counted.
-    fn mark_lost(&mut self, now: u64, f: &Frame, port: usize) {
+    fn mark_lost(&mut self, now: u64, f: &Frame) {
         match f.payload {
             Payload::Ptp { msg, .. } => {
                 self.gptp.in_flight.release(msg);
@@ -789,13 +789,7 @@ impl NetSim {
                     self.settle_copy(now, f, None);
                     return;
                 }
-                if f.mcast == 0 {
-                    self.lose_frame(now, stream as usize, frame);
-                } else {
-                    for m in self.multicast.groups[f.mcast as usize - 1].below(port as u32) {
-                        self.lose_frame(now, m as usize, frame);
-                    }
-                }
+                self.lose_frame(now, stream as usize, frame);
             }
         }
     }
