@@ -670,3 +670,50 @@ fn a_word_before_a_definition_stands_once_and_in_any_order() {
     let patch = check("library in pkg P {}").diagnostics;
     assert!(patch[0].problem.contains("write `library upsert pkg Name"));
 }
+
+#[test]
+fn a_verification_is_checked_as_a_requirement_is() {
+    told(
+        "unknown_name",
+        "verify Try on Motor { verifies Weak }",
+        "verify Try on Motor { verifies Weaks }",
+        "P::Try: it verifies `Weaks`, but no `req` has that name | did you mean `Weak`?",
+    );
+    told(
+        "mixed_units_constraint",
+        "verify Try on Motor { verifies Weak; pass if power <= 5.0 [W] }",
+        "verify Try on Motor { verifies Weak; pass if power <= 5.0 [kg] }",
+        "P::Try: ",
+    );
+}
+
+/// `when` after a transition that waits for a time, and not for an event.
+#[test]
+fn a_condition_without_an_event_knows_the_units_of_the_part() {
+    for path in ["target.power", "subject.power", "power"] {
+        let state = |unit: &str| {
+            format!(
+                "part Lamp {{ attr power = 1.0 [W] exhibit Life }}
+                 state Life on Lamp {{ initial Cold mode Cold mode Warm
+                 after 1.0 [s] from Cold -> Warm when {path} > 2.0 [{unit}]
+                 after 1.0 [s] from Warm -> Cold }}"
+            )
+        };
+        told("mixed_units_guard", &state("W"), &state("kg"), "P::Life: ");
+    }
+}
+
+#[test]
+fn a_package_ends_where_it_does() {
+    for end in ["}", "/// A note at the end.\n}", "// One more.\n}"] {
+        let report = check(&format!("pkg P {{ part A {{}} {end}"));
+        assert!(report.ok, "{end}: {:#?}", report.diagnostics);
+    }
+    for open in ["pkg P { part A {}", "pkg P {", "pkg P { /// A note."] {
+        let found = check(open).diagnostics;
+        assert!(
+            found[0].problem.contains("expected `}`"),
+            "{open}: {found:#?}"
+        );
+    }
+}

@@ -65,6 +65,8 @@ CHECKED = (
         "small_mistakes",
     ],
 )
+# The same for what the parts, the ports and the formulas of a model may be.
+KINDS = ("sysml-micro", [*CHECKED[1], "codes", "every_construct", "patches", "requirements_on_a_part", "laws_as_text"])
 READING = (
     "sysml-micro",
     [
@@ -203,6 +205,13 @@ CORE = {
     "crates/sysml-micro/src/check_references.rs": CHECKED,
     "crates/sysml-micro/src/check_unconnected.rs": CHECKED,
     "crates/sysml-micro/src/check_unused.rs": CHECKED,
+    "crates/sysml-micro/src/check_ports.rs": KINDS,
+    "crates/sysml-micro/src/check_behavior.rs": KINDS,
+    "crates/sysml-micro/src/check_exprs.rs": KINDS,
+    "crates/sysml-micro/src/check_types.rs": KINDS,
+    "crates/sysml-micro/src/check_pl_safety.rs": KINDS,
+    "crates/sysml-micro/src/logic_solver.rs": KINDS,
+    "crates/sysml-micro/src/parser.rs": KINDS,
 }
 
 

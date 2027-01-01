@@ -81,9 +81,9 @@ fn parse_pkg_stmt(
     let (mut items, mut item_lines) = (Vec::new(), Vec::new());
     c.path.push(name.clone());
     c.expect_sym('{')?;
-    while !c.at_sym('}') && !c.at_eof() {
+    loop {
         let idoc = c.take_docs();
-        if c.at_sym('}') {
+        if c.at_sym('}') || c.at_eof() {
             break;
         }
         let (item_line, item_start) = (c.line(), c.pos);
