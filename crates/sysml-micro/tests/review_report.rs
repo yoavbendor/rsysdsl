@@ -60,6 +60,7 @@ fn the_report_says_all_of_this() {
         .collect();
     let wanted = [
         "orphan-requirement",
+        "paper_satisfy",
         "tautological_requirement",
         "unverified_requirement",
     ];
