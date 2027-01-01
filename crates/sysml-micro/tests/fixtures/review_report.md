@@ -26,10 +26,10 @@
   - `fix:` Use `Lonely` on a part or remove the unused definition.
 - **[F6] `INFO` (`unused_definition` / `hierarchy`)** `Plant::Steam`: Item definition `Steam` is never referenced by any port, action, or state.
   - `fix:` Use `Steam` in a port or remove the unused definition.
-- **[F7] `INFO` (`missing_physical_unit` / `hierarchy`)** `Pump.price`: Numeric attribute `Pump.price` has value `9.5` without an SI unit.
-  - `fix:` Give it the unit of the source, or mark it TBD.
-- **[F8] `INFO` (`missing_doc` / `hierarchy`)** `Tank, Machine`: 2 part definition(s) have no doc comment: Tank, Machine.
+- **[F7] `INFO` (`missing_doc` / `hierarchy`)** `Tank, Machine`: 2 part definition(s) have no doc comment: Tank, Machine.
   - `fix:` Add a one-line `///` comment above each saying what the part is (it becomes the SysML `doc`).
+- **[F8] `INFO` (`missing_physical_unit` / `tbd`)** `Pump.price`: Numeric attribute `Pump.price` has value `9.5` without an SI unit.
+  - `fix:` Give it the unit of the source, or mark it TBD.
 - **[F9] `INFO` (`paper_satisfy` / `traceability`)** `Cold`: Constrained requirement `Cold` has a `satisfy` link with 0 `bind(...)` design bindings and 0 `verify` links (design/test blast radius = 0), so changing design parameters cannot affect its verdict.
   - `fix:` Add a `bind` to a value of the design, or a verification case.
 - **[F10] `INFO` (`tautological_requirement` / `traceability`)** `Cold`: Every attribute on `Cold` is a static default with no `evidence` attribute and no `bind(...)` to design parameters, so its constraint verdict can never change when the design changes.

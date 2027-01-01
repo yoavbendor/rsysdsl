@@ -99,6 +99,11 @@ fn what_is_used_once_is_used() {
         "action def Go { in i : It; }",
         "part def A { port p : ~Q; port q : Q; flow of It from p.x to q.x; } port def Q;",
         "state def S { entry; then a; state a; transition t first a accept It then b; state b; }",
+        "action def Go { send new It() to x; }",
+        "action def Go { if true { accept i : It; } }",
+        "action def Go { attribute i : It; }",
+        "state def S { entry; then a; state a { do action w { send new It() to x; } } }",
+        "part a { snapshot s { part b { item i : It; } } }",
         "part def A { exhibit state s { entry; then a; state a; transition t first a accept It then b; state b; } }",
     ] {
         let unused = of_sysml(&format!("package P {{ item def It; {uses} }}"), "unused_definition");
@@ -157,6 +162,19 @@ fn a_test_counts_for_the_requirement_that_it_names() {
     };
     assert_eq!(open(&case("A::Cold")), ["B::Cold"]);
     assert_eq!(open(&case("B::Cold")), ["A::Cold"]);
+    let by_part = "package T { part def Bench { verify requirement r : A::Cold; } }";
+    assert_eq!(open(by_part), ["B::Cold"]);
+    let by_req = "package T { requirement r { verify requirement s : B::Cold; } }";
+    assert_eq!(open(by_req), ["A::Cold"]);
+}
+
+/// Of two requirements with one name, each finding is about its own.
+#[test]
+fn a_finding_is_in_the_package_of_its_requirement() {
+    let of = |name: &str| format!("package {name} {{ requirement def <'{name}-1'> Cold; }}");
+    let found = of_sysml(&format!("{} {}", of("A"), of("B")), "orphan-requirement");
+    let packages: Vec<_> = found.iter().map(|f| f.1.as_str()).collect();
+    assert_eq!(packages, ["A", "B"], "{found:#?}");
 }
 
 #[test]
@@ -182,7 +200,14 @@ fn only_what_has_a_budget_or_a_hazard_is_in_the_report() {
         let report = of(attrs);
         assert!(report.contains(said), "{said}: {report}");
     }
-    assert!(!of("attr m = 2.0 [kg]").contains("Budgets"));
+    let plain = of("attr m = 2.0 [kg]");
+    assert!(!plain.contains("Budgets") && !plain.contains("Safety"));
+    let goal = r#"}
+        req Stop "R-1" on A @safety_goal(asil: B, safe_state: "Off") { require m <= 9.0 [kg] }
+        part B {"#;
+    let report = of(&format!("attr m = 2.0 [kg] {goal}"));
+    let said = "- **Safety (ISO 26262):** 1 safety goal(s), 0 FMEA item(s)\n";
+    assert!(report.contains(said), "{report}");
 }
 
 #[test]

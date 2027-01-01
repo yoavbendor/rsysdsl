@@ -227,6 +227,9 @@ mod tests {
         assert!(private.contains("`out attr level`"), "{private}");
         let start = "`start` duplicates the inherited member name from `StateAction`";
         assert!(of(Severity::Error, start).contains("(`Starting`)"));
+        // A path is no field of a Rust struct.
+        let path = "unresolved reference `Hull::wall_mm` in redefinition";
+        assert!(of(Severity::Error, path).starts_with("check imports"));
         assert!(of(Severity::Error, "what").starts_with("check imports"));
         assert!(of(Severity::Warning, "what").starts_with("resolve OMG stdlib warning"));
     }

@@ -451,8 +451,8 @@ pub fn render_review_markdown(report: &ReviewReport) -> String {
 
 fn lint_code_category(code: &str) -> &'static str {
     match code {
-        "unconnected_port" | "untyped_connection" | "unclassified_interfaces" => "connectivity",
-        "inherited_std_default" | "missing_unit" => "tbd",
+        "unconnected_port" | "untyped_connections" | "unclassified_interfaces" => "connectivity",
+        "inherited_std_default" | "missing_physical_unit" => "tbd",
         "E003" | "E004" | "W001" | "missing_safe_state" => "safety",
         "paper_satisfy" | "tautological_requirement" => "traceability",
         "unreachable_state" | "dead_end_state" | "overlapping_guards" | "skipped_steps"
@@ -831,6 +831,41 @@ fn build_model_atlas(
 mod tests {
     use super::*;
     use sysml_ir::{ActionDef, ItemDef, PortDef, RequirementDef, SatisfyStmt};
+
+    #[test]
+    fn a_finding_of_the_lint_has_a_category() {
+        let of_category = [
+            (
+                "connectivity",
+                "unconnected_port untyped_connections unclassified_interfaces",
+            ),
+            ("tbd", "inherited_std_default missing_physical_unit"),
+            ("safety", "E003 E004 W001 missing_safe_state"),
+            ("traceability", "paper_satisfy tautological_requirement"),
+            (
+                "cross_view",
+                "unreachable_state unperformed_action unused_calc",
+            ),
+            ("hierarchy", "orphan_part_def"),
+        ];
+        for (category, codes) in of_category {
+            for code in codes.split(' ') {
+                assert!(sysml_ir::codes::find(code).is_some(), "{code}");
+                assert_eq!(lint_code_category(code), category, "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_unknown_name_is_a_misspelling() {
+        let known = ["Motor", "Motors"].map(String::from).into();
+        let hint = |message: &str| fuzzy_unresolved_hint(message, &known);
+        assert_eq!(hint("'Motor' is abstract"), None);
+        assert_eq!(hint("not 'Motor ' here"), None);
+        assert_eq!(hint("don't use Motr"), None);
+        let found = hint("`Motor` has no 'Motorz'").unwrap();
+        assert!(found.contains("`Motor` instead of `Motorz`"), "{found}");
+    }
 
     #[test]
     fn review_reports_atlas_cross_view_findings_ignore_and_verdict() {

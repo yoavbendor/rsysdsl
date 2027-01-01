@@ -1,7 +1,9 @@
 //! Every place in a model that holds the name of a definition, for [`crate::scope`].
 
+use crate::names::last_bare;
 use crate::scope::join;
 use crate::*;
+use std::collections::BTreeSet;
 
 /// A place in a model that names definitions.
 pub(crate) enum Place<'m> {
@@ -32,6 +34,23 @@ impl Package {
             formulas.push((scope.to_string(), std::mem::take(f)));
         });
         formulas
+    }
+
+    /// The last name, as [`last_bare`] cuts it, of everything that the package names: types, what an
+    /// action sends or waits for, names in formulas. Not what it declares or imports.
+    pub fn names_used(&self) -> BTreeSet<String> {
+        let mut used = BTreeSet::new();
+        visit_package(&mut self.clone(), &mut |_, place| match place {
+            Place::Definition(_) => {}
+            Place::Reference(name) => {
+                used.insert(last_bare(name).to_string());
+            }
+            Place::Formula(formula) => {
+                let names = formula.names();
+                used.extend(names.iter().map(|n| last_bare(n.text).to_string()));
+            }
+        });
+        used
     }
 
     /// Calls `change` with every formula in the package, and the path of what it is in.
