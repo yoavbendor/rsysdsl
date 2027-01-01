@@ -9,6 +9,7 @@ Generated from the program; `UPDATE_DOCS=1 cargo test -p sysml-cli commands` wri
 | --- | --- |
 | `new` | Create a new model crate that compiles |
 | `check` | Build, emit, audit and lint a model crate, with a fix per problem |
+| `explain` | Say what a code of a finding means and how to repair it |
 | `tbd` | List what is still open, with reason, owner and due phase |
 | `emit` | Write a Rust model as SysML v2 |
 | `lift` | Turn SysML files into Rust source |

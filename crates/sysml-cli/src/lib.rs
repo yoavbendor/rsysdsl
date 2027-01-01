@@ -166,6 +166,11 @@ enum Commands {
     /// Single-command model check (`cargo check` -> emit -> strict OMG audit -> lint) with 1-line `fix:` hints.
     Check(cmd::CheckArgs),
 
+    /// Say what a code of a finding means and how to repair it.
+    ///
+    /// Print the meaning and the usual repair of a code that `check`, `review`, `lint`, `audit` or `net-check` gives; without a code, all of them.
+    Explain(cmd::ExplainArgs),
+
     /// Compare a model with a knowledge graph of its documents.
     ///
     /// Reconcile a SysML v2 model against a cppognee/docmem Knowledge Graph export (`kg_export.json`).
@@ -308,6 +313,7 @@ fn command_name(cmd: &Commands) -> &'static str {
         Commands::Run(_) => "run",
         Commands::New(_) => "new",
         Commands::Check(_) => "check",
+        Commands::Explain(_) => "explain",
         Commands::Reconcile(_) => "reconcile",
         Commands::Budget(_) => "budget",
         Commands::TradeStudy(_) => "trade-study",
@@ -404,6 +410,7 @@ fn run_command(command: Commands, tool: &Tool) -> Outcome {
         Commands::Run(a) => micro_cmd::cmd_run(a, tool),
         Commands::New(a) => cmd::cmd_new(a, tool),
         Commands::Check(a) => cmd::cmd_check(a, tool),
+        Commands::Explain(a) => cmd::cmd_explain(a, tool),
         Commands::Reconcile(a) => cmd::cmd_reconcile(a, tool),
         Commands::Budget(a) => cmd::cmd_budget(a, tool),
         Commands::TradeStudy(a) => cmd::cmd_trade_study(a, tool),

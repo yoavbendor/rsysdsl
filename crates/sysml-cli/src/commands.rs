@@ -10,6 +10,7 @@ const JOBS: &[(&str, &[&str])] = &[
         &[
             "new",
             "check",
+            "explain",
             "tbd",
             "emit",
             "lift",
