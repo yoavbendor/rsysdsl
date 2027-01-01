@@ -606,23 +606,16 @@ impl<'m> Evaluator<'m> {
             BinOp::And | BinOp::Or => {
                 let (a, aw) = self.truth(lv, op.symbol())?;
                 let (b, bw) = self.truth(rv, op.symbol())?;
-                let (dominant, v) = if op == BinOp::And {
-                    (false, a.zip(b).map(|(x, y)| x && y))
+                // One side alone decides: `false and …`, `true or …`.
+                let dominant = op == BinOp::Or;
+                let (v, why) = if a == Some(dominant) || b == Some(dominant) {
+                    (Some(dominant), Vec::new())
+                } else if a.is_some() && b.is_some() {
+                    (Some(!dominant), Vec::new())
                 } else {
-                    (true, a.zip(b).map(|(x, y)| x || y))
+                    (None, merge(&aw, &bw))
                 };
-                Ok(if a == Some(dominant) || b == Some(dominant) {
-                    Value::Bool(Some(dominant), Vec::new())
-                } else {
-                    Value::Bool(
-                        v,
-                        if v.is_some() {
-                            Vec::new()
-                        } else {
-                            merge(&aw, &bw)
-                        },
-                    )
-                })
+                Ok(Value::Bool(v, why))
             }
             BinOp::Eq | BinOp::Ne => {
                 let eq = self.equal(op, &lv, &rv, l, r)?;

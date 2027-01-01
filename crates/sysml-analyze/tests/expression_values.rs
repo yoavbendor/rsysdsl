@@ -160,6 +160,7 @@ const MODEL: &str = r#"package P {
         attribute high : ScalarValues::Real = 3.0;
         attribute cell : ScalarValues::Real = 2000.0 [g];
         attribute sum : ScalarValues::Real = cell + cell;
+        attribute work : ScalarValues::Real = 2.0 [N] * 3.0 [m];
         attribute six : ScalarValues::Real = 2.0 * 3.0;
         attribute isOn : ScalarValues::Boolean;
     }
@@ -172,8 +173,10 @@ fn model() -> Model {
     for member in &mut model.packages[0].members {
         if let PackageMember::RequirementDef(r) = member {
             for a in &mut r.attributes {
-                if matches!(a.name.as_deref(), Some("sum" | "six")) {
-                    a.unit = Some("kg".into());
+                match a.name.as_deref() {
+                    Some("sum" | "six") => a.unit = Some("kg".into()),
+                    Some("work") => a.unit = Some("J".into()),
+                    _ => {}
                 }
                 a.is_evidence = a.name.as_deref() == Some("isOn");
             }
@@ -202,7 +205,7 @@ fn the_attributes_of_a_requirement() {
         |scope: &RequirementScope, text: &str| ev.value_of(&text.into(), scope).unwrap().truth();
     assert_eq!(
         scope.attribute_names(),
-        ["cell", "high", "isOn", "low", "six", "sum"]
+        ["cell", "high", "isOn", "low", "six", "sum", "work"]
     );
     assert!(scope.is_evidence("isOn") && !scope.is_evidence("cell"));
     assert_eq!(scope.literal_of("low"), Some(-3.0));
@@ -216,6 +219,9 @@ fn the_attributes_of_a_requirement() {
     assert_eq!(truth(&scope, "sum == 4 [kg]"), Some(true));
     assert_eq!(number(&of(&scope, "six")), (Some(6.0), Some("kg")));
     assert_eq!(truth(&scope, "six == 6000 [g]"), Some(true));
+
+    // The declared symbol, where it is the same unit.
+    assert_eq!(number(&of(&scope, "work")), (Some(6.0), Some("J")));
 
     // A value of the design.
     for (is_on, number) in [(false, 0.0), (true, 1.0), (true, 2.0)] {
