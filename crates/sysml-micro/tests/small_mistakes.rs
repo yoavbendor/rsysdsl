@@ -777,7 +777,7 @@ fn a_comparison_says_itself_that_it_is_true_or_false() {
         ),
         (
             "if isOn then true else 2.0",
-            "`true` is true or false, and the other branch of `if` needs a number",
+            "in one `if`, `true` is true or false and `2.0` is a value",
         ),
         ("m > 2.0 [W]", "dimension mismatch in `>`"),
         (

@@ -182,14 +182,30 @@ impl<'a> Infer<'_, 'a> {
         }
     }
 
-    /// An error if one of the two is true or false and the other, which is known, is not.
-    fn both_or_none(&mut self, user: &str, l: (&Expr, DimVal), r: (&Expr, DimVal)) {
+    /// The one of the two that is true or false, where the other is known and is not.
+    fn truth_beside_other<'e>(
+        &self,
+        l: (&'e Expr, DimVal),
+        r: (&'e Expr, DimVal),
+    ) -> Option<(&'e Expr, &'e Expr)> {
         let is_other =
             |(expr, unit): (&Expr, DimVal)| unit.kind != DimKind::Unknown && !self.is_truth(expr);
-        match (is_other(l), is_other(r)) {
-            (true, false) => self.number(user, r.0),
-            (false, true) => self.number(user, l.0),
-            _ => {}
+        match (self.is_truth(l.0), self.is_truth(r.0)) {
+            (true, false) if is_other(r) => Some((l.0, r.0)),
+            (false, true) if is_other(l) => Some((r.0, l.0)),
+            _ => None,
+        }
+    }
+
+    /// An error if only one branch of an `if` is true or false: either may be the wrong one.
+    fn same_branches(&mut self, then: (&Expr, DimVal), other: (&Expr, DimVal)) {
+        if let Some((truth, value)) = self.truth_beside_other(then, other) {
+            let (truth, value) = (text_of(truth), text_of(value));
+            self.error(
+                "truth_as_number",
+                format!("in one `if`, `{truth}` is true or false and `{value}` is a value"),
+                "give both branches a value, or make both true or false, such as `power > 3.0`",
+            );
         }
     }
 
@@ -225,7 +241,7 @@ impl<'a> Infer<'_, 'a> {
                 self.unit(c);
                 let (then, other) = (self.unit(t), self.unit(e));
                 self.same("if/else", (&text_of(t), then), (&text_of(e), other));
-                self.both_or_none("the other branch of `if`", (t, then), (e, other));
+                self.same_branches((t, then), (e, other));
                 then.add(other)
             }
             Expr::Call(name, args) => self.call(name, args),
@@ -272,7 +288,11 @@ impl<'a> Infer<'_, 'a> {
         let user = format!("`{}`", op.symbol());
         match op {
             BinOp::And | BinOp::Or => {}
-            BinOp::Eq | BinOp::Ne => self.both_or_none(&user, (l, left), (r, right)),
+            BinOp::Eq | BinOp::Ne => {
+                if let Some((truth, _)) = self.truth_beside_other((l, left), (r, right)) {
+                    self.number(&user, truth);
+                }
+            }
             _ => [l, r].iter().for_each(|e| self.number(&user, e)),
         }
         match op {
