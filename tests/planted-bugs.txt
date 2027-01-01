@@ -78,3 +78,5 @@ crates/sysml-analyze/src/advice.rs: replace += with -= in without_rust_in_bracke
 crates/sysml-analyze/src/lint/reuse.rs: replace > with >= in repeated_attributes  # what one part declares is not in two branches, asked after it
 crates/sysml-analyze/src/lint/steps.rs: replace || with && in Runs<'a>::skipped_by  # no step lies between a state and itself, or before the start
 crates/sysml-analyze/src/lint/steps.rs: replace || with && in Runs<'a>::detour  # no step lies between a state and itself, or before the start
+crates/sysml-analyze/src/budget.rs: replace > with >= in build_rollup  # differs for a sum of exactly the limit and 1e-9, which is there for rounding
+crates/sysml-analyze/src/budget/chain.rs: replace > with >= in Search<'_>::way  # one step less to look for the longest way

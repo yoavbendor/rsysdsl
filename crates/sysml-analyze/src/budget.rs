@@ -16,12 +16,12 @@ use sysml_ir::{
 
 use sysml_ir::is_sysml_std_package;
 
+mod chain;
 mod timing;
 use timing::build_hot_spots;
 
 use crate::roles::{
-    concrete_user_parts, instance_count, merge_part_usages, part_key, AttrValue, DimClass,
-    EffectiveAttr, RoleIndex,
+    concrete_user_parts, instance_count, part_key, AttrValue, DimClass, EffectiveAttr, RoleIndex,
 };
 
 /// Optional user-specified budget ceilings for `--strict` pass/fail checks.
@@ -380,24 +380,7 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
             DomainAcc::push_unique(&mut sub.untracked[d as usize], e);
         }
 
-        let mut parts = Vec::new();
-        merge_part_usages(&mut parts, extra_parts.iter().copied());
-        for p in self.idx.effective_parts(def) {
-            match parts.iter_mut().find(|e| e.key == p.key) {
-                Some(e) => {
-                    if e.type_name.is_none() {
-                        e.type_name = p.type_name.clone();
-                    }
-                    if e.multiplicity.is_none() {
-                        e.multiplicity = p.multiplicity.clone();
-                    }
-                    e.attributes.extend(p.attributes.iter().copied());
-                    e.nested_parts.extend(p.nested_parts.iter().copied());
-                }
-                None => parts.push(p),
-            }
-        }
-        for p in parts {
+        for p in self.idx.parts_with(def, extra_parts) {
             if p.is_ref {
                 continue; // a reference is not an owned instance
             }
@@ -549,9 +532,6 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
     }
 }
 
-/// Top-level context parts: concrete part definitions of the model's own packages that are
-/// not the type of an owned part usage (nor a variant) anywhere in those packages, plus
-/// package-level part usages. Returns (root definitions, package-level usages).
 /// Every part definition of the model's own packages (abstract and variation ones included).
 fn user_part_defs(model: &Model) -> Vec<&PartDef> {
     fn walk<'a>(pkg: &'a Package, out: &mut Vec<&'a PartDef>) {
@@ -570,6 +550,9 @@ fn user_part_defs(model: &Model) -> Vec<&PartDef> {
     out
 }
 
+/// Top-level context parts: concrete part definitions of the model's own packages that are
+/// not the type of an owned part usage (nor a variant) anywhere in those packages, plus
+/// package-level part usages. Returns (root definitions, package-level usages).
 fn find_roots(model: &Model) -> (Vec<&PartDef>, Vec<&PartUsage>) {
     fn collect_usage_types(u: &PartUsage, used: &mut BTreeSet<String>) {
         if !u.is_ref {
@@ -749,7 +732,7 @@ fn budgets(model: &Model, limits: &BudgetLimits) -> BudgetReport {
     let power = build_rollup("power", "W", power, limits.max_power_w);
     let waste_heat = build_rollup("waste_heat", "W", heat, None);
     let cost = build_rollup("cost", "USD", cost, limits.max_cost_usd);
-    let timing = timing::timing(&idx, &concrete, limits);
+    let timing = timing::timing(&idx, model, limits);
 
     let domains = [&mass, &power, &waste_heat, &cost].map(|d| d.status);
     let status = Verdict::all(domains.into_iter().chain([timing.status]));

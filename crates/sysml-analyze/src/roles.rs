@@ -12,8 +12,8 @@ use sysml_ir::names::{last, last_bare};
 use serde::{Deserialize, Serialize};
 use sysml_core::units::parse_unit;
 use sysml_ir::{
-    AttributeUsage, BudgetRole, Model, Multiplicity, Package, PackageMember, PartDef, PartUsage,
-    TbdKind,
+    AttributeUsage, BudgetRole, ConnectionUsage, FlowUsage, Model, Multiplicity, Package,
+    PackageMember, PartDef, PartUsage, TbdKind,
 };
 
 use sysml_ir::is_sysml_std_package;
@@ -260,6 +260,18 @@ pub struct EffectivePart<'a> {
     pub attributes: Vec<&'a AttributeUsage>,
     /// Usage-level nested parts, most-derived first.
     pub nested_parts: Vec<&'a PartUsage>,
+    /// What the usage connects in itself: from where to where.
+    pub links: Vec<(&'a str, &'a str)>,
+}
+
+/// The two ends of each connection and each flow.
+pub fn links<'a>(
+    connections: &'a [ConnectionUsage],
+    flows: &'a [FlowUsage],
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let connections = connections.iter().map(|c| (&c.from, &c.to));
+    let ends = connections.chain(flows.iter().map(|f| (&f.from, &f.to)));
+    ends.filter_map(|(from, to)| Some((from.as_deref()?, to.as_deref()?)))
 }
 
 /// Feature key of a part usage: its name, or the (last) name of what it redefines.
@@ -287,6 +299,7 @@ pub fn merge_part_usages<'a>(
                 }
                 e.attributes.extend(u.attributes.iter());
                 e.nested_parts.extend(u.nested_parts.iter());
+                e.links.extend(links(&u.connections, &u.flows));
             }
             None => out.push(EffectivePart {
                 key,
@@ -295,6 +308,7 @@ pub fn merge_part_usages<'a>(
                 is_ref: u.is_ref,
                 attributes: u.attributes.iter().collect(),
                 nested_parts: u.nested_parts.iter().collect(),
+                links: links(&u.connections, &u.flows).collect(),
             }),
         }
     }
@@ -303,7 +317,13 @@ pub fn merge_part_usages<'a>(
 impl<'a> RoleIndex<'a> {
     /// Every part feature of `def`, own and inherited (most-derived usage wins).
     pub fn effective_parts(&self, def: &'a PartDef) -> Vec<EffectivePart<'a>> {
+        self.parts_with(def, &[])
+    }
+
+    /// The same for a usage of `def` with `more` parts in its own body.
+    pub fn parts_with(&self, def: &'a PartDef, more: &[&'a PartUsage]) -> Vec<EffectivePart<'a>> {
         let mut out = Vec::new();
+        merge_part_usages(&mut out, more.iter().copied());
         for d in self.lineage(def) {
             merge_part_usages(&mut out, d.parts.iter());
         }
