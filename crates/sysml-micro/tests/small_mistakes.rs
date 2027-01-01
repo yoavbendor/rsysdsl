@@ -551,10 +551,8 @@ fn a_value_that_is_no_number_is_read_too() {
 fn a_value_that_goes_on_after_its_unit_needs_brackets() {
     for value in [
         "1.0 [W] + 2.0 [W] [W]",
-        "1.0 [W] < 2.0 [W]",
+        "1.0 [W] < 2.0 [W] [W]",
         "if true then 1.0 [W] else 2.0 [W] [W]",
-        "1.0 [W] and true",
-        "1.0 [W] && true",
     ] {
         let found = in_value(&format!("x = {value}"));
         assert_eq!(found.len(), 1, "{value}");
@@ -565,6 +563,8 @@ fn a_value_that_goes_on_after_its_unit_needs_brackets() {
         "(1.0 [kg] + 2.0 [kg]) [kg]",
         "(if isOn then 1.0 [kg] else m) [kg]",
         "1.0 [kg]; attr y = 2.0 [kg]",
+        "1.0 [W] < 2.0 [W]",
+        "if isOn then false else m > 2.0 [kg]",
     ] {
         assert_eq!(
             in_value(&format!("x = {good}")),
@@ -669,4 +669,187 @@ fn a_word_before_a_definition_stands_once_and_in_any_order() {
     assert_eq!(second.0, Some(3), "{second:?}");
     let patch = check("library in pkg P {}").diagnostics;
     assert!(patch[0].problem.contains("write `library upsert pkg Name"));
+}
+
+#[test]
+fn a_verification_is_checked_as_a_requirement_is() {
+    told(
+        "unknown_name",
+        "verify Try on Motor { verifies Weak }",
+        "verify Try on Motor { verifies Weaks }",
+        "P::Try: it verifies `Weaks`, but no `req` has that name | did you mean `Weak`?",
+    );
+    told(
+        "mixed_units_constraint",
+        "verify Try on Motor { verifies Weak; pass if power <= 5.0 [W] }",
+        "verify Try on Motor { verifies Weak; pass if power <= 5.0 [kg] }",
+        "P::Try: ",
+    );
+}
+
+/// `when` after a transition that waits for a time, and not for an event.
+#[test]
+fn a_condition_without_an_event_knows_the_units_of_the_part() {
+    for path in ["target.power", "subject.power", "power"] {
+        let state = |unit: &str| {
+            format!(
+                "part Lamp {{ attr power = 1.0 [W] exhibit Life }}
+                 state Life on Lamp {{ initial Cold mode Cold mode Warm
+                 after 1.0 [s] from Cold -> Warm when {path} > 2.0 [{unit}]
+                 after 1.0 [s] from Warm -> Cold }}"
+            )
+        };
+        told("mixed_units_guard", &state("W"), &state("kg"), "P::Life: ");
+    }
+}
+
+#[test]
+fn a_package_ends_where_it_does() {
+    for end in ["}", "/// A note at the end.\n}", "// One more.\n}"] {
+        let report = check(&format!("pkg P {{ part A {{}} {end}"));
+        assert!(report.ok, "{end}: {:#?}", report.diagnostics);
+    }
+    for open in ["pkg P { part A {}", "pkg P {", "pkg P { /// A note."] {
+        let found = check(open).diagnostics;
+        assert!(
+            found[0].problem.contains("expected `}`"),
+            "{open}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn every_kind_of_definition_has_the_types_of_the_first() {
+    let kinds = [
+        ("item", ""),
+        ("port", ""),
+        ("attrdef", ""),
+        ("interface", ""),
+        ("connection", ""),
+        ("flowdef", ""),
+        ("req", " \"NAME\" on Motor"),
+    ];
+    for (kind, of) in kinds {
+        let said = |name: &str, base: &str, value: &str| {
+            format!("{kind} {name}{of} {base} {{ attr mode {value} }}").replace("NAME", name)
+        };
+        let satisfied = match kind {
+            "req" => "satisfy First id: \"First\" satisfy Second id: \"Second\"",
+            _ => "",
+        };
+        let src = format!(
+            "pkg P {{ enum Mode {{ Off, On }} part Motor {{ {satisfied} }}
+             pkg Inner {{ {} {} }} }}",
+            said("First", "", ": Mode = Mode::Off"),
+            said("Second", ":> First", "= Mode::On").replace("attr mode", "attr :>> mode"),
+        );
+        let mut session = MicroSession::new();
+        let report = session.apply_patch(&src, true);
+        assert!(report.ok, "{kind}: {:#?}", report.diagnostics);
+        let text = session.emit_sysml();
+        assert!(
+            text.contains("attribute : Mode :>> mode default Mode::On;"),
+            "{kind}: {text}"
+        );
+    }
+}
+
+#[test]
+fn what_is_open_in_a_state_machine_is_kept() {
+    let src = "pkg P { part Lamp { exhibit Life }
+               state Life on Lamp @tbd(\"the night mode is open\") { initial Off mode Off } }";
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(src, true);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    assert!(session.emit_sysml().contains("the night mode is open"));
+}
+
+#[test]
+fn a_comparison_says_itself_that_it_is_true_or_false() {
+    for (value, words) in [
+        (
+            "1.0 [W] and true",
+            "`1.0 [W] and true` is a value, not true or false",
+        ),
+        (
+            "1.0 [W] && true",
+            "`1.0 [W] && true` is a value, not true or false",
+        ),
+        (
+            "if isOn then true else 2.0",
+            "`if isOn then true else 2.0` is a value, not true or false",
+        ),
+        ("m > 2.0 [W]", "dimension mismatch in `>`"),
+        (
+            "(m > 2.0 [kg]) [kg]",
+            "is no number, but it has the unit `[kg]`",
+        ),
+    ] {
+        let found = in_value(&format!("x = {value}"));
+        assert_eq!(found.len(), 1, "{value}: {found:?}");
+        assert!(found[0].contains(words), "{value}: {found:?}");
+    }
+}
+
+/// What redefines a mode, a text, or what is true or false need not say its type again.
+#[test]
+fn a_redefined_attribute_has_the_type_of_the_first() {
+    let base = "pkg P { enum Mode { Off, On }
+         part Lamp { attr mode : Mode = Mode::Off attr label : String = \"a\" attr count : Integer = 1 [1]
+                     attr lit : Boolean = true attr hot : Boolean = false attr mass = 1.0 [kg] }
+         part Named :> Lamp {} part Big :> Named {";
+    for (value, sysml) in [
+        (
+            "attr :>> mode = Mode::On",
+            "attribute : Mode :>> mode default Mode::On;",
+        ),
+        (
+            "attr :>> mode = TBD(\"which one\")",
+            "attribute : Mode :>> mode {",
+        ),
+        (
+            "attr :>> label = \"b\"",
+            "attribute : String :>> label default \"b\";",
+        ),
+        (
+            "attr :>> lit = hot",
+            "attribute : Boolean :>> lit default hot;",
+        ),
+        (
+            "attr :>> lit = not hot",
+            "attribute : Boolean :>> lit default not hot;",
+        ),
+        (
+            "attr :>> lit = mass > 2.0 [kg]",
+            "attribute : Boolean :>> lit default mass > 2.0 [kg];",
+        ),
+        (
+            "attr :>> lit = if hot then false else true",
+            "attribute : Boolean :>> lit default if hot ? false else true;",
+        ),
+        (
+            "attr heavy = mass > 2.0 [kg] and not hot",
+            "attribute heavy : Boolean default mass > 2.0 [kg] and not hot;",
+        ),
+        (
+            "attr other = \"b\"",
+            "attribute other : String default \"b\";",
+        ),
+        (
+            "attr :>> count = 2.5 [1]",
+            "attribute : Real :>> count default 2.5;",
+        ),
+        (
+            "attr :>> mass = (if hot then 2.0 [kg] else 3.0 [kg]) [kg]",
+            "attribute : Real :>> mass default (if hot ? 2.0 [kg] else 3.0 [kg]) [kg];",
+        ),
+    ] {
+        let mut session = MicroSession::new();
+        let report = session.apply_patch(&format!("{base} {value} }} }}"), true);
+        assert!(report.ok, "{value}: {:#?}", report.diagnostics);
+        let text = session.emit_sysml();
+        assert!(text.contains(sysml), "{value}: {text}");
+    }
+    let report = check(&format!("{base} attr :>> mass = TBD(\"why\") }} }}"));
+    assert_eq!(report.diagnostics[0].code, "missing_unit", "{report:#?}");
 }

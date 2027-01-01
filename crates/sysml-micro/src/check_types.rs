@@ -192,6 +192,14 @@ impl<'a> SymIndex<'a> {
             .copied()
     }
 
+    /// Whether the attribute of a part is a number, as far as its type says.
+    fn is_number(&self, part: &str, attr: &str) -> bool {
+        let of = self.part(part).map_or(&[][..], |p| &p.attributes);
+        let found = of.iter().find(|a| a.known_as() == Some(attr));
+        let named = found.and_then(|a| a.type_name.as_deref());
+        matches!(named, None | Some("Real" | "Integer"))
+    }
+
     pub fn part(&self, name: &str) -> Option<&'a PartDef> {
         self.parts
             .get(name)
@@ -417,7 +425,7 @@ pub(crate) fn check_units_and_tbds(
     meta: &ProgramMeta,
     diags: &mut Vec<MicroDiagnostic>,
 ) {
-    let custom_set = check_meta_tbds(meta, diags);
+    let custom_set = check_meta_tbds(idx, meta, diags);
     for (pkg, p) in &idx.user_parts {
         for a in &p.attributes {
             check_one_attr(pkg, &p.name, a, &custom_set, diags);
@@ -436,6 +444,7 @@ pub(crate) fn check_units_and_tbds(
 }
 
 fn check_meta_tbds<'a>(
+    idx: &SymIndex<'_>,
     meta: &'a ProgramMeta,
     diags: &mut Vec<MicroDiagnostic>,
 ) -> BTreeSet<(&'a str, &'a str, &'a str)> {
@@ -463,7 +472,8 @@ fn check_meta_tbds<'a>(
             "use one of: concept, preliminary, detailed, release",
         ));
     }
-    for (pkg, owner, attr) in &meta.numeric_no_unit {
+    let numbers = meta.numeric_no_unit.iter();
+    for (pkg, owner, attr) in numbers.filter(|(_, owner, attr)| idx.is_number(owner, attr)) {
         diags.push(MicroDiagnostic::error(
             "missing_unit",
             format!("{pkg}::{owner}::{attr}"),
