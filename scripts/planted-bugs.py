@@ -157,6 +157,7 @@ CORE = {
     # How a `.msysml` text is read, which unit a formula has, and where a finding stands.
     "crates/sysml-micro/src/infer.rs": READING,
     "crates/sysml-micro/src/expr_text.rs": READING,
+    "crates/sysml-micro/src/lexer.rs": READING,
     "crates/sysml-micro/src/source_map.rs": READING,
     "crates/sysml-micro/src/parse_util.rs": READING,
     "crates/sysml-micro/src/session.rs": BUILDING,

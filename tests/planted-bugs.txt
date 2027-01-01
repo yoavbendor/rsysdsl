@@ -72,3 +72,5 @@ crates/sysml-micro/src/review/compare.rs: replace > with >= in least  # a factor
 crates/sysml-micro/src/review/compare.rs: replace < with <= in repeated  # a requirement is not compared with itself
 crates/sysml-micro/src/parse_util.rs: replace < with <= in Cursor::bump  # behind the last token the last one is read again
 crates/sysml-micro/src/parse_util.rs: replace + with * in Cursor::bump  # behind the last token the last one is read again
+crates/sysml-micro/src/session.rs: replace Clock::now -> Self with Default::default()  # the clock of the browser, which has none
+crates/sysml-micro/src/session.rs: replace Clock::elapsed_us -> u64 with 1  # the clock of the browser, which has none

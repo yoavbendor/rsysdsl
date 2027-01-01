@@ -707,7 +707,6 @@ fn lower_ports(d: &PartDecl) -> Vec<PortUsage> {
         .map(|p| PortUsage {
             name: p.name.clone(),
             type_name: p.type_name.clone().unwrap_or_default(),
-            type_is_inherited: p.type_name.is_none() && p.redefines,
             conjugated: p.conjugated,
             redefines: if p.redefines {
                 vec![p.name.clone()]
