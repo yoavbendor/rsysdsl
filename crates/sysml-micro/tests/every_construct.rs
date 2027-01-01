@@ -4,7 +4,8 @@
 use sysml_ir::PackageMember;
 use sysml_micro::MicroSession;
 
-const MODEL: &str = include_str!("fixtures/every_construct.msysml");
+// `static`: a `const` can be in more than one place, and `words` counts from where it starts.
+static MODEL: &str = include_str!("fixtures/every_construct.msysml");
 const SYSML: &str = include_str!("fixtures/every_construct.sysml");
 
 fn session(text: &str) -> MicroSession {
