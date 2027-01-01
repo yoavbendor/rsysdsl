@@ -147,6 +147,12 @@ fn many_parts_in_loops() {
     let model = format!("part def R {{ {parts} part last : Cpu; part hub : Plain; {links} connect p3.o to last.i; connect p3.o to hub.i; }}");
     let (ms, way, _) = chain(&model);
     assert_eq!((ms, way.split(" > ").count()), (140.0, 13), "{way}");
+    // Parts without a time are not named there, nor at the end of any chain.
+    let model = format!("part def R {{ {parts} part hub : Plain; part lamp : Plain; {links} connect p3.o to hub.i; connect hub.o to p4.i; connect p3.o to lamp.i; }}");
+    let (ms, way, _) = chain(&model);
+    assert_eq!((ms, way.split(" > ").count()), (120.0, 12), "{way}");
+    let model = "part def R { part cam : Cam; part lamp : Plain; connect cam.o to lamp.i; }";
+    assert_eq!(chain(model), is(10.0, "cam", "cam"));
     // Two loops, one after the other.
     let model = "part a : Cam; part b : Cam; part c : Cam; part d : Cpu; part e : Cam;";
     let links = "connect a.o to b.i; connect b.o to c.i; connect c.o to a.i; connect b.o to d.i; connect d.o to e.i; connect e.o to d.i;";
