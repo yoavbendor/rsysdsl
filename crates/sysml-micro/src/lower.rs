@@ -1,7 +1,7 @@
 //! Lowering `.msysml` AST declarations and incremental patch ops into [`sysml_ir::Model`]
 //! plus lightweight side tables for static guardrail checking.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sysml_ir::names::last;
 use sysml_ir::product_line::{PlMark, PlRole};
@@ -92,6 +92,15 @@ impl ProgramMeta {
         self.calc_sigs.retain(|path, _| keep_path(path));
         self.pl_cores.retain(|path, _| keep_path(path));
         self.part_indep.retain(|path, _| keep_path(path));
+    }
+
+    /// Forgets `member` of `package`: a package inside it goes with everything in it.
+    fn forget_member(&mut self, package: &str, member: &str) {
+        let path = format!("{package}::{member}");
+        let inside = format!("{path}::");
+        self.forget(|p, name| {
+            p == package && name == member || p == path || p.starts_with(&inside)
+        });
     }
 
     /// The same with the names that the definitions have in `scoped`, where each has its own.
@@ -239,18 +248,17 @@ impl MicroProgram {
         ensure_needed_imports(pkg);
     }
 
+    /// What is declared again is no longer what it was.
     fn clear_pkg_meta_for_items(&mut self, pkg_name: &str, items: &[PkgItem]) {
-        let removed = |item: &PkgItem| match item {
-            PkgItem::Remove(r) if r.member.is_none() => Some(r.target_def.clone()),
-            other => other.name().map(String::from),
-        };
-        let names: BTreeSet<String> = items.iter().filter_map(removed).collect();
-        self.meta.forget(|p, name| {
-            // A package inside this one goes with everything in it.
-            let inner = p.strip_prefix(pkg_name).and_then(|p| p.strip_prefix("::"));
-            let sub = inner.and_then(|p| p.split("::").next());
-            p == pkg_name && names.contains(name) || sub.is_some_and(|s| names.contains(s))
-        });
+        for item in items {
+            let logic = match item {
+                PkgItem::LogicClause(c) => Some(c.id.as_str()),
+                _ => None,
+            };
+            if let Some(name) = logic.or_else(|| item.name()) {
+                self.meta.forget_member(pkg_name, name);
+            }
+        }
     }
 }
 
@@ -328,7 +336,7 @@ fn apply_behavior_or_patch(
             });
         }
         PkgItem::SetAttr(patch) => apply_set_attr(pkg, patch, meta, diags),
-        PkgItem::Remove(rem) => apply_remove(pkg, rem, diags),
+        PkgItem::Remove(rem) => apply_remove(pkg, rem, meta, diags),
         _ => {}
     }
 }
@@ -1279,19 +1287,26 @@ fn apply_set_attr(
     }
 }
 
-fn apply_remove(pkg: &mut Package, rem: &RemovePatch, diags: &mut Vec<MicroDiagnostic>) {
+fn apply_remove(
+    pkg: &mut Package,
+    rem: &RemovePatch,
+    meta: &mut ProgramMeta,
+    diags: &mut Vec<MicroDiagnostic>,
+) {
+    let target = rem.target_def.as_str();
     let Some(member) = &rem.member else {
-        let before = pkg.members.len();
-        pkg.members
-            .retain(|m| member_name(m) != Some(rem.target_def.as_str()));
-        if pkg.members.len() == before {
+        let is_it = |m: &PackageMember| member_name(m) == Some(target);
+        let is_logic = |l: &LogicEntry| l.pkg == pkg.name && l.name == target;
+        if !pkg.members.iter().any(is_it) && !meta.logic.iter().any(is_logic) {
             diags.push(MicroDiagnostic::error(
                 "unknown_target",
-                format!("{}::{}", pkg.name, rem.target_def),
-                format!("cannot `remove`: `{}` not found", rem.target_def),
+                format!("{}::{target}", pkg.name),
+                format!("cannot `remove`: `{target}` not found"),
                 "check the definition name",
             ));
         }
+        pkg.members.retain(|m| !is_it(m));
+        meta.forget_member(&pkg.name, target);
         return;
     };
     if !remove_member(pkg, &rem.target_def, member) {

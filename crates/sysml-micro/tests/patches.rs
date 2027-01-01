@@ -369,6 +369,25 @@ fn the_logic_of_a_removed_requirement_goes_with_it() {
 }
 
 #[test]
+fn a_statement_in_logic_is_replaced_and_removed_by_its_name() {
+    let first = "pkg P { logic_fact F1 \"on(lamp)\" logic_fact F2 \"on(fan)\" }";
+    let is_ok = |texts: &[&str]| applied(texts).2.ok;
+    let against = |what: &str| format!("upsert pkg P {{ logic_rule R1 \"on({what}) => false\" }}");
+    assert!(!is_ok(&[first, &against("lamp")]));
+    for change in [
+        "in pkg P { remove F1 }",
+        "upsert pkg P { logic_fact F1 \"off(lamp)\" }",
+    ] {
+        assert!(is_ok(&[first, change, &against("lamp")]), "{change}");
+        assert!(!is_ok(&[first, change, &against("fan")]), "{change}");
+    }
+    let missing = error_of(first, "in pkg P { remove F3 }");
+    assert_eq!(missing, "unknown_target: cannot `remove`: `F3` not found");
+    let other = error_of(&format!("{first} pkg Q {{}}"), "in pkg Q { remove F1 }");
+    assert_eq!(other, "unknown_target: cannot `remove`: `F1` not found");
+}
+
+#[test]
 fn a_reason_is_imported_where_one_stands() {
     let imports = |reqs: &str| {
         let (sysml, ..) = applied(&[&format!("pkg P {{ {reqs} }}")]);
