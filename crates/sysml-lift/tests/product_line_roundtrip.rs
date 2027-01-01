@@ -66,10 +66,11 @@ fn product_line_lifts_to_layered_attributes_and_round_trips() {
     )
     .unwrap();
     fs::write(tmp.path().join("src/main.rs"), &rs).unwrap();
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
     let out = Command::new("cargo")
         .args(["run", "--quiet", "--manifest-path"])
         .arg(tmp.path().join("Cargo.toml"))
-        .env("CARGO_TARGET_DIR", root.join("target/roundtrip-check"))
+        .env("CARGO_TARGET_DIR", target.join("roundtrip-check"))
         .output()
         .unwrap();
     assert!(
