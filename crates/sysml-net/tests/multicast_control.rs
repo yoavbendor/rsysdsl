@@ -448,6 +448,15 @@ fn a_reboot_ends_what_was_under_way() {
         assert!((t - want).abs() < 1e-3, "{asked:?}");
     }
 
+    // The supply fails while it boots, and is back before that boot would have ended at 1.7 s.
+    let power = &mut bridge(&mut net, "sw").power;
+    power.off_at_s = Some(Seconds(1.6));
+    power.on_again_at_s = Some(Seconds(1.65));
+    let asked = igmp(&net, "lab.e1.eth", Direction::Ingress);
+    let asked: Vec<f64> = asked.iter().map(|m| m.0).collect();
+    assert_eq!(asked.len(), 5, "{asked:?}");
+    assert!((asked[2] - 1.85).abs() < 1e-3, "{asked:?}");
+
     let mut net = two_switches(controller(Some(quick())), controller(Some(quick())));
     stream_mut(&mut net, "v1").join_at_s = Some(Seconds(1.45));
     reboot(&mut net, "b", false);
@@ -647,6 +656,22 @@ sysml_net::network! {
         release = Some(Release { period_s: Some(ms(10.0)), ..Release::default() });
     } }
     with |net| { net.gptp.grandmaster = Some("ecu".into()); }
+}
+
+/// A cable that is plugged in while the CPU boots is asked with all the others afterwards.
+#[test]
+fn a_cpu_that_boots_does_not_ask_at_a_new_port() {
+    let dropped = |plugged: Seconds| {
+        let mut net = directed();
+        reboot(&mut net, "sw", false);
+        let e3 = net.links.iter_mut().find(|l| l.name == "e3").unwrap();
+        e3.connected_at_s = plugged;
+        let (r, _) = run(&net);
+        let tasks = managed(&r, "sw").tasks.iter();
+        let about = tasks.filter(|t| t.kind == "multicastMessage");
+        about.map(|t| t.dropped).sum::<u64>()
+    };
+    assert_eq!(dropped(Seconds(1.6)), dropped(Seconds(0.0)));
 }
 
 // ---- software forwarding ----

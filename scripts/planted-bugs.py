@@ -38,6 +38,13 @@ SIMULATED = ("sysml-micro", ["simulation_truth", "hybrid_rust_msysml", "wasm_exe
 CALCULATED = ("sysml-micro", [*SIMULATED[1], "math_oracle"])
 NETWORK_TEXT = ("sysml-net", ["text_network"])
 PROCESSOR = ("sysml-net", ["processor", "tcam_egress"])
+SWITCH_CPU = (
+    "sysml-net",
+    [
+        *["multicast", "multicast_control", "switch_management", "coverage_hardening"],
+        *["cut_through", "service_discovery"],
+    ],
+)
 # What is refused in a `.msysml` model.
 CHECKED = (
     "sysml-micro",
@@ -102,6 +109,10 @@ CORE = {
     # What a processor and its RAM do with the frames, and how large those are.
     "crates/sysml-net/src/sim/cpu.rs": PROCESSOR,
     "crates/sysml-net/src/sim/sizes.rs": PROCESSOR,
+    # What a switch's CPU does, and where copies of a frame go.
+    "crates/sysml-net/src/sim/igmp.rs": SWITCH_CPU,
+    "crates/sysml-net/src/sim/mcast.rs": SWITCH_CPU,
+    "crates/sysml-net/src/sim/mcu.rs": SWITCH_CPU,
     "crates/sysml-micro/src/wasm_jit.rs": SIMULATED,
     "crates/sysml-micro/src/wasm_machine.rs": SIMULATED,
     "crates/sysml-micro/src/parse_behavior.rs": (

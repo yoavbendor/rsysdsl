@@ -101,6 +101,17 @@ fn a_client_finds_the_service_subscribes_and_gets_its_events() {
 }
 
 #[test]
+fn a_server_sends_no_event_before_somebody_subscribes() {
+    let (_, obs) = run(&lab());
+    let mut sent = obs.events.iter();
+    let first = sent.find(|e| {
+        e.kind == EventKind::Transmit && e.at.contains(".radar.") && e.what.starts_with("to")
+    });
+    let first = first.unwrap().t as f64 * 1e-9;
+    assert!((0.030..0.045).contains(&first), "{first}");
+}
+
+#[test]
 fn offers_come_faster_at_first_and_then_every_cycle() {
     let (s, obs) = run(&lab());
     // First at 10 ms, repetitions after 100, 200 and 400 ms, then every second.
