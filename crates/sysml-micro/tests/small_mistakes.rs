@@ -564,6 +564,7 @@ fn a_value_that_goes_on_after_its_unit_needs_brackets() {
         "(if isOn then 1.0 [kg] else m) [kg]",
         "1.0 [kg]; attr y = 2.0 [kg]",
         "1.0 [W] < 2.0 [W]",
+        "if isOn then false else m > 2.0 [kg]",
     ] {
         assert_eq!(
             in_value(&format!("x = {good}")),
@@ -718,6 +719,52 @@ fn a_package_ends_where_it_does() {
 }
 
 #[test]
+fn every_kind_of_definition_has_the_types_of_the_first() {
+    let kinds = [
+        ("item", ""),
+        ("port", ""),
+        ("attrdef", ""),
+        ("interface", ""),
+        ("connection", ""),
+        ("flowdef", ""),
+        ("req", " \"NAME\" on Motor"),
+    ];
+    for (kind, of) in kinds {
+        let said = |name: &str, base: &str, value: &str| {
+            format!("{kind} {name}{of} {base} {{ attr mode {value} }}").replace("NAME", name)
+        };
+        let satisfied = match kind {
+            "req" => "satisfy First id: \"First\" satisfy Second id: \"Second\"",
+            _ => "",
+        };
+        let src = format!(
+            "pkg P {{ enum Mode {{ Off, On }} part Motor {{ {satisfied} }}
+             pkg Inner {{ {} {} }} }}",
+            said("First", "", ": Mode = Mode::Off"),
+            said("Second", ":> First", "= Mode::On").replace("attr mode", "attr :>> mode"),
+        );
+        let mut session = MicroSession::new();
+        let report = session.apply_patch(&src, true);
+        assert!(report.ok, "{kind}: {:#?}", report.diagnostics);
+        let text = session.emit_sysml();
+        assert!(
+            text.contains("attribute : Mode :>> mode default Mode::On;"),
+            "{kind}: {text}"
+        );
+    }
+}
+
+#[test]
+fn what_is_open_in_a_state_machine_is_kept() {
+    let src = "pkg P { part Lamp { exhibit Life }
+               state Life on Lamp @tbd(\"the night mode is open\") { initial Off mode Off } }";
+    let mut session = MicroSession::new();
+    let report = session.apply_patch(src, true);
+    assert!(report.ok, "{:#?}", report.diagnostics);
+    assert!(session.emit_sysml().contains("the night mode is open"));
+}
+
+#[test]
 fn a_comparison_says_itself_that_it_is_true_or_false() {
     for (value, words) in [
         (
@@ -727,6 +774,10 @@ fn a_comparison_says_itself_that_it_is_true_or_false() {
         (
             "1.0 [W] && true",
             "`1.0 [W] && true` is a value, not true or false",
+        ),
+        (
+            "if isOn then true else 2.0",
+            "`if isOn then true else 2.0` is a value, not true or false",
         ),
         ("m > 2.0 [W]", "dimension mismatch in `>`"),
         (

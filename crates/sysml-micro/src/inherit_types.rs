@@ -75,7 +75,6 @@ fn each_definition(p: &mut Package, f: &mut impl FnMut(&str, &[String], &mut [At
             PackageMember::ConnectionDef(d) => f(&d.name, &d.specializes, &mut d.attributes),
             PackageMember::FlowDef(d) => f(&d.name, &d.specializes, &mut d.attributes),
             PackageMember::AttributeDef(d) => f(&d.name, &d.specializes, &mut d.attributes),
-            PackageMember::MetadataDef(d) => f(&d.name, &[], &mut d.attributes),
             _ => {}
         }
     }

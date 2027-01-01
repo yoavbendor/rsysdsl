@@ -537,13 +537,14 @@ fn parse_untyped(c: &mut Cursor) -> Result<AttrValue, (usize, String)> {
     parse_attr_value(c)
 }
 
-/// Whether `value` can only be true or false: `m > 2.0 [kg]`, `not ready`.
+/// Whether `value` is meant to be true or false: `m > 2.0 [kg]`, `not ready`.
 pub(crate) fn is_truth(value: &str) -> bool {
     fn is(e: &Expr) -> bool {
         match e {
             Expr::Bool(_) | Expr::Not(_) => true,
             Expr::Bin(op, ..) => !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div),
-            Expr::If(_, a, b) => is(a) && is(b),
+            // With a number on one side it is refused as such.
+            Expr::If(_, a, b) => is(a) || is(b),
             _ => false,
         }
     }
