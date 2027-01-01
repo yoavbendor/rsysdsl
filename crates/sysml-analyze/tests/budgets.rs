@@ -106,6 +106,62 @@ fn a_chain_goes_through_the_parts_of_its_parts() {
     assert_eq!(model("").0, 20.0);
 }
 
+/// A connection that names a part in an assembly goes through that one, and not through what else
+/// is in there.
+#[test]
+fn a_chain_goes_through_no_other_parts() {
+    let model = |r: &str| {
+        let safety = "part def Safety { part door : Slow; part mcu : Cam; LINK }";
+        let (link, r) = r.split_once('|').unwrap_or(("", r));
+        let safety = safety.replace("LINK", link);
+        chain(&format!(
+            "{safety} part def R {{ part safety : Safety; part relay : Cpu; {r} }}"
+        ))
+    };
+    let deep = "connect safety.mcu.o to relay.i;";
+    assert_eq!(model(deep).0, 50.0);
+    let all = is(80.0, "safety.door > safety.mcu > relay", "safety.door");
+    assert_eq!(model(&format!("connect door.o to mcu.i;|{deep}")), all);
+    let into = "connect relay.o to safety.mcu.i;";
+    assert_eq!(model(into).0, 50.0);
+    // A port of the assembly itself leads to any of its parts.
+    assert_eq!(
+        model("connect relay.o to safety.i;"),
+        is(70.0, "relay > safety.door", "safety.door")
+    );
+    let between = "connect relay.o to safety.i; connect safety.o to relay.i;";
+    let round = is(80.0, "safety.door > relay > safety.mcu", "safety.door");
+    assert_eq!(model(between), round);
+}
+
+/// Each of them answers each other one: the time of all is the most that it can be.
+#[test]
+fn many_parts_in_loops() {
+    let names: Vec<String> = (0..12).map(|i| format!("p{i}")).collect();
+    let parts: String = names.iter().map(|n| format!("part {n} : Cam; ")).collect();
+    let pairs = names.iter().flat_map(|a| names.iter().map(move |b| (a, b)));
+    let links: String = pairs
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| format!("connect {a}.o to {b}.i; "))
+        .collect();
+    let model = format!("part def R {{ {parts} part last : Cpu; part hub : Plain; {links} connect p3.o to last.i; connect p3.o to hub.i; }}");
+    let (ms, way, _) = chain(&model);
+    assert_eq!((ms, way.split(" > ").count()), (140.0, 13), "{way}");
+    // Two loops, one after the other.
+    let model = "part a : Cam; part b : Cam; part c : Cam; part d : Cpu; part e : Cam;";
+    let links = "connect a.o to b.i; connect b.o to c.i; connect c.o to a.i; connect b.o to d.i; connect d.o to e.i; connect e.o to d.i;";
+    assert_eq!(
+        chain(&format!("part def R {{ {model} {links} }}")),
+        is(60.0, "c > a > b > d > e", "d")
+    );
+}
+
+#[test]
+fn names_with_a_point() {
+    let model = "part def Eye { part 'cam 1.0' : Cam; } part def R { part 'eye.1' : Eye; part cpu : Cpu; connect 'eye.1'.'cam 1.0'.o to cpu.i; }";
+    assert_eq!(chain(model), is(30.0, "'eye.1'.'cam 1.0' > cpu", "cpu"));
+}
+
 #[test]
 fn a_part_without_a_time_hands_over() {
     let model = "part def R { part cam : Cam; part hub : Plain; part cpu : Cpu; connect cam.o to hub.i; connect hub.o to cpu.i; }";

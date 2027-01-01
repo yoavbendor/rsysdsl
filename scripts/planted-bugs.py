@@ -109,6 +109,7 @@ CORE = {
     "crates/sysml-analyze/src/advice.rs": REPORT,
     # What a model weighs, draws, costs, and how long a signal takes through it.
     "crates/sysml-analyze/src/budget.rs": ("sysml-analyze", ["budgets"]),
+    "crates/sysml-analyze/src/budget/chain.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/budget/timing.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/roles.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/lint.rs": STYLE,

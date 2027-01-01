@@ -1,43 +1,9 @@
 //! The longest path through the timed stages of a model, and its slowest stage.
 
+use super::chain::{join, Chain, Parts};
 use super::*;
 use crate::roles::{links, merge_part_usages};
-use sysml_ir::names::path_root;
-
-/// A chain of stages, and how long a signal takes through it.
-#[derive(Clone, Default)]
-struct Chain {
-    ms: f64,
-    stages: Vec<Stage>,
-}
-
-#[derive(Clone)]
-struct Stage {
-    name: String,
-    /// `None` for a part without a latency: it only hands over.
-    ms: Option<f64>,
-}
-
-impl Chain {
-    fn of(name: &str, ms: Option<f64>) -> Self {
-        let stages = vec![Stage {
-            name: name.to_string(),
-            ms,
-        }];
-        Self {
-            ms: ms.unwrap_or(0.0),
-            stages,
-        }
-    }
-
-    /// The longer one; the first of two that are equal.
-    fn or_longer(self, other: Self) -> Self {
-        match other.ms > self.ms {
-            true => other,
-            false => self,
-        }
-    }
-}
+use sysml_ir::names::as_path_name;
 
 /// A part as it is used: with the values and the parts that its use gives it.
 struct Used<'i, 'a> {
@@ -56,6 +22,8 @@ struct Walker<'i, 'a> {
     timed: BTreeMap<String, f64>,
     untracked: Vec<UntrackedAttr>,
     unresolved: Vec<UntrackedAttr>,
+    /// What is below the part at the top where the walk is.
+    parts: Parts,
 }
 
 /// The path is one over parts: more instances of a stage do not make it longer.
@@ -66,6 +34,7 @@ pub(super) fn timing(idx: &RoleIndex<'_>, model: &Model, limits: &BudgetLimits) 
         timed: BTreeMap::new(),
         untracked: Vec::new(),
         unresolved: Vec::new(),
+        parts: Parts::default(),
     };
     let longest = walker.model(model);
     let slowest = walker.slowest();
@@ -118,10 +87,12 @@ impl<'a> Walker<'_, 'a> {
                 parts: &[],
                 links: &[],
             };
-            let inside = self.inside(&used, "", &mut vec![&def.name]);
-            if !inside.stages.is_empty() {
+            self.inside(&used, "", &mut vec![&def.name]);
+            let inside = self.longest();
+            if inside.ms > 0.0 {
                 let own = part_items(&def.name, &idx.effective_attributes(def)).latency;
-                out = out.or_longer(inside).or_longer(self.stage(&def.name, own));
+                let own = Chain::of(&def.name, self.stage(&def.name, own));
+                out = out.or_longer(inside).or_longer(own);
             }
         }
         for u in usages {
@@ -134,7 +105,8 @@ impl<'a> Walker<'_, 'a> {
             };
             let name = part_key(u).or_else(|| Some(def?.name.clone()));
             let name = name.unwrap_or_default();
-            out = out.or_longer(self.part(&used, &name, &mut Vec::new()));
+            self.part(&used, &as_path_name(&name), &mut Vec::new());
+            out = out.or_longer(self.longest());
         }
         let reached = self.reached.iter().flat_map(|d| idx.lineage(d));
         let reached: BTreeSet<&str> = reached.map(|d| d.name.as_str()).collect();
@@ -142,7 +114,8 @@ impl<'a> Walker<'_, 'a> {
         for p in concrete {
             let own = part_items(&p.name, &idx.effective_attributes(p));
             if is_alone {
-                out = out.or_longer(self.stage(&p.name, own.latency));
+                let ms = self.stage(&p.name, own.latency);
+                out = out.or_longer(Chain::of(&p.name, ms));
             }
             if !reached.contains(p.name.as_str()) {
                 self.notes(own);
@@ -161,10 +134,14 @@ impl<'a> Walker<'_, 'a> {
         }
     }
 
-    /// The longest chain through the parts of `used`, which has the path `at`.
-    fn inside(&mut self, used: &Used<'_, 'a>, at: &str, stack: &mut Vec<&'a str>) -> Chain {
+    /// The longest chain below the part at the top, and nothing for the next one.
+    fn longest(&mut self) -> Chain {
+        std::mem::take(&mut self.parts).longest()
+    }
+
+    /// Adds the parts of `used`, which has the path `at`, and what they hand over.
+    fn inside(&mut self, used: &Used<'_, 'a>, at: &str, stack: &mut Vec<&'a str>) {
         let idx = self.idx;
-        let mut chains = BTreeMap::new();
         let mut parts = Vec::new();
         merge_part_usages(&mut parts, used.parts.iter().copied());
         let lineage = used.def.map(|d| idx.lineage(d)).unwrap_or_default();
@@ -172,70 +149,53 @@ impl<'a> Walker<'_, 'a> {
             merge_part_usages(&mut parts, &def.parts);
         }
         for p in parts {
-            let path = match at {
-                "" => p.key.clone(),
-                at => format!("{at}.{}", p.key),
-            };
             let used = Used {
                 def: p.type_name.as_deref().and_then(|t| idx.get(t)),
                 attributes: &p.attributes,
                 parts: &p.nested_parts,
                 links: &p.links,
             };
-            let chain = self.part(&used, &path, stack);
-            chains.insert(p.key, chain);
+            self.part(&used, &join(at, &p.key), stack);
         }
         let of_def = lineage
             .into_iter()
             .flat_map(|d| links(&d.connections, &d.flows));
-        let mut next: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (from, to) in of_def.chain(used.links.iter().copied()) {
-            let [from, to] = [from, to].map(path_root);
-            if from != to && chains.contains_key(from) && chains.contains_key(to) {
-                next.entry(from).or_default().push(to);
-            }
+            self.parts.connect(at, from, to);
         }
-        let starts = chains.keys().map(|start| {
-            let mut visited = BTreeSet::new();
-            longest_from(start, &next, &chains, &mut visited)
-        });
-        starts.fold(Chain::default(), Chain::or_longer)
     }
 
-    /// A part with a latency of its own is one stage, unless what is in it takes longer.
-    fn part(&mut self, used: &Used<'_, 'a>, path: &str, stack: &mut Vec<&'a str>) -> Chain {
+    fn part(&mut self, used: &Used<'_, 'a>, path: &str, stack: &mut Vec<&'a str>) {
         let idx = self.idx;
         let name = used.def.map_or(path, |def| &def.name);
         let of_def = used.def.map(|def| idx.effective_attributes(def));
         let attributes = idx.overlay_attributes(of_def.unwrap_or_default(), used.attributes, name);
         let items = part_items(name, &attributes);
-        let own = self.stage(path, items.latency);
+        let ms = self.stage(path, items.latency);
+        self.parts.add(path, ms);
         self.notes(items);
         let Some(def) = used.def else {
-            return own.or_longer(self.inside(used, path, stack));
+            return self.inside(used, path, stack);
         };
         self.reached.push(def);
         if stack.contains(&def.name.as_str()) {
-            return own;
+            return;
         }
         stack.push(&def.name);
-        let mut out = own.or_longer(self.inside(used, path, stack));
+        self.inside(used, path, stack);
         for v in def.variants.iter().filter(|_| def.is_variation) {
             let def = idx.get(&v.type_name);
-            let path = format!("{path}.{}", v.name);
-            out = out.or_longer(self.part(&Used { def, ..*used }, &path, stack));
+            self.part(&Used { def, ..*used }, &join(path, &v.name), stack);
         }
         stack.pop();
-        out
     }
 
-    fn stage(&mut self, path: &str, ms: Option<f64>) -> Chain {
-        let ms = ms.map(|s| s * 1000.0);
-        if let Some(ms) = ms {
-            let slowest = self.timed.entry(path.to_string()).or_insert(ms);
-            *slowest = slowest.max(ms);
-        }
-        Chain::of(path, ms)
+    /// Keeps the latency of a stage, and gives it in ms.
+    fn stage(&mut self, path: &str, seconds: Option<f64>) -> Option<f64> {
+        let ms = seconds? * 1000.0;
+        let slowest = self.timed.entry(path.to_string()).or_insert(ms);
+        *slowest = slowest.max(ms);
+        Some(ms)
     }
 
     /// The stage that sets the pace: the first of the slowest.
@@ -265,25 +225,4 @@ pub(super) fn build_hot_spots(items: &[(String, f64)], total: f64) -> Vec<HotSpo
             pct_of_total: ((value / total) * 1000.0).round() / 10.0,
         })
         .collect()
-}
-
-/// The longest chain that starts at `cur`. A loop is gone through once.
-fn longest_from<'n>(
-    cur: &'n str,
-    next: &BTreeMap<&'n str, Vec<&'n str>>,
-    chains: &BTreeMap<String, Chain>,
-    visited: &mut BTreeSet<&'n str>,
-) -> Chain {
-    if !visited.insert(cur) {
-        return Chain::default();
-    }
-    let mut rest = Chain::default();
-    for to in next.get(cur).into_iter().flatten() {
-        rest = rest.or_longer(longest_from(to, next, chains, visited));
-    }
-    visited.remove(cur);
-    let mut out = chains[cur].clone();
-    out.ms += rest.ms;
-    out.stages.extend(rest.stages);
-    out
 }

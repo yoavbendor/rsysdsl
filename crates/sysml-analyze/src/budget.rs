@@ -16,6 +16,7 @@ use sysml_ir::{
 
 use sysml_ir::is_sysml_std_package;
 
+mod chain;
 mod timing;
 use timing::build_hot_spots;
 
