@@ -99,11 +99,12 @@ REVIEW = (
 )
 
 # The report of `rsysdsl review`, as a whole.
-REPORT = ("sysml-micro", ["review_report"])
+REPORT = ("sysml-micro,sysml-analyze", ["review_report"])
 
 CORE = {
     "crates/sysml-analyze/src/review.rs": REPORT,
     "crates/sysml-analyze/src/review/unused.rs": REPORT,
+    "crates/sysml-analyze/src/advice.rs": REPORT,
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
     "crates/sysml-core/src/one_unit.rs": ("sysml-core", []),

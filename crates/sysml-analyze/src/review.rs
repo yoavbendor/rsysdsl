@@ -531,7 +531,8 @@ fn audit_finding_category_and_fix(
     if let Some((category, _)) = audit_rule_fix(&f.rule) {
         return (category, crate::advice::audit_fix(f));
     }
-    if let Some(hint) = fuzzy_unresolved_hint(message, symbols) {
+    let hint = crate::advice::hint(message).or_else(|| fuzzy_unresolved_hint(message, symbols));
+    if let Some(hint) = hint {
         ("validity", hint)
     } else if message.to_lowercase().contains("import") {
         (
@@ -598,29 +599,22 @@ fn package_of<'a>(path: &'a str, packages: &BTreeSet<&str>) -> &'a str {
 
 /// Extract an unresolved identifier from an Open-MBEE diagnostic and suggest the closest symbol.
 fn fuzzy_unresolved_hint(message: &str, symbols: &BTreeSet<String>) -> Option<String> {
-    let bytes = message.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\'' || bytes[i] == b'`' {
-            let delim = bytes[i] as char;
-            if let Some(rel_end) = message[i + 1..].find(delim) {
-                let candidate = &message[i + 1..i + 1 + rel_end];
-                if !candidate.is_empty() && !candidate.chars().any(char::is_whitespace) {
-                    if !symbols.contains(candidate) {
-                        if let Some(best) = closest(candidate, symbols.iter().map(String::as_str)) {
-                            return Some(format!(
-                                "Did you mean `{best}` instead of `{candidate}`? Update the reference or import its package."
-                            ));
-                        }
-                    }
-                    i += 1 + rel_end + 1;
-                    continue;
-                }
-            }
+    // What stands between two quotes: also the text after one name and before the next, which has spaces.
+    let between = |quote: char| {
+        let pieces: Vec<&str> = message.split(quote).collect();
+        let inner = pieces.len().saturating_sub(2);
+        pieces.into_iter().skip(1).take(inner)
+    };
+    let mut names = between('\'').chain(between('`'));
+    names.find_map(|name| {
+        if name.contains(char::is_whitespace) || symbols.contains(name) {
+            return None;
         }
-        i += 1;
-    }
-    None
+        let best = closest(name, symbols.iter().map(String::as_str))?;
+        Some(format!(
+            "Did you mean `{best}` instead of `{name}`? Update the reference or import its package."
+        ))
+    })
 }
 
 fn collect_model_symbols(model: &Model) -> BTreeSet<String> {
@@ -675,11 +669,7 @@ fn collect_model_symbols(model: &Model) -> BTreeSet<String> {
 fn collect_verified_reqs(model: &Model) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     fn record(req: &str, out: &mut BTreeSet<String>) {
-        let trimmed = req.trim();
-        if !trimmed.is_empty() {
-            out.insert(trimmed.to_string());
-            out.insert(last(trimmed).to_string());
-        }
+        out.insert(crate::lint::normalize_req_ref(req));
     }
     fn walk(pkg: &Package, out: &mut BTreeSet<String>) {
         if pkg.is_library {
@@ -714,13 +704,9 @@ fn collect_verified_reqs(model: &Model) -> BTreeSet<String> {
 }
 
 fn row_is_verified(r: &crate::trace::TraceRow, verified_in_ir: &BTreeSet<String>) -> bool {
-    r.verification_scenario.is_some()
-        || matches!(
-            r.verification_status.as_str(),
-            "PASS" | "VERIFIED" | "pass" | "verified"
-        )
-        || verified_in_ir.contains(&r.req_name)
-        || verified_in_ir.contains(&format!("{}::{}", r.package, r.req_name))
+    verified_in_ir.contains(&r.req_name)
+        || verified_in_ir.contains(&r.req_id)
+        || verified_in_ir.contains(&format!("{}::{}", r.package, last(&r.req_name)))
 }
 
 /// Cross-view & hygiene findings (`unperformed_action` is reported via `lint_model`):
@@ -736,7 +722,8 @@ fn cross_view_and_hygiene_findings(
         if row.satisfied_by.is_empty() || row_is_verified(row, verified_in_ir) {
             continue;
         }
-        let name = &row.req_name;
+        // One of two with the same name has its package before it already.
+        let name = last(&row.req_name);
         findings.push(ReviewFinding {
             id: String::new(),
             severity: Severity::Info,

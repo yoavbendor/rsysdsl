@@ -18,14 +18,18 @@ pub fn audit_fix(f: &AuditFinding) -> String {
     if let Some((_, fix)) = audit_rule_fix(&f.rule) {
         return fix.to_string();
     }
-    let hint = snake_redefines_hint(&f.message)
-        .or_else(|| redefines_type_hint(&f.message))
-        .or_else(|| taken_name_hint(&f.message))
-        .or_else(|| private_hint(&f.message));
-    hint.unwrap_or_else(|| match f.severity {
+    hint(&f.message).unwrap_or_else(|| match f.severity {
         Severity::Error => "check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into(),
         _ => "resolve OMG stdlib warning (use `#[sysml::port(redefines)]` when reusing inherited ports).".into(),
     })
+}
+
+/// What to do about a message of the validator that we know.
+pub(crate) fn hint(message: &str) -> Option<String> {
+    snake_redefines_hint(message)
+        .or_else(|| redefines_type_hint(message))
+        .or_else(|| taken_name_hint(message))
+        .or_else(|| private_hint(message))
 }
 
 /// `fix` for who writes `.msysml`: many of a `rule` are written for the Rust form.

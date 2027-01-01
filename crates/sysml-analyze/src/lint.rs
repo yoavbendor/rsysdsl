@@ -1209,7 +1209,7 @@ fn is_dimensionless_name(name: &str) -> bool {
 }
 
 /// A requirement as its package and its name: `Rules::Cold` for `Plant::Rules::'Cold'`.
-fn normalize_req_ref(raw: &str) -> String {
+pub(crate) fn normalize_req_ref(raw: &str) -> String {
     let parts = raw.split("::").map(|s| s.trim().trim_matches('\''));
     let parts: Vec<_> = parts.filter(|s| !s.is_empty()).collect();
     parts[parts.len().saturating_sub(2)..].join("::")
