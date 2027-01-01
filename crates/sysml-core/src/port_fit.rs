@@ -37,7 +37,7 @@ pub struct Turned<How>(PhantomData<How>);
 )]
 pub trait PortKind<Base, How> {}
 
-impl<P> PortKind<P, Itself> for P {}
+impl<P: PortBases> PortKind<P, Itself> for P {}
 impl<P: PortBases, Base, How> PortKind<Base, ABase<How>> for P where P::Bases: PortKind<Base, How> {}
 impl<Base, How, T: PortKind<Base, How>, Rest> PortKind<Base, First<How>> for (T, Rest) {}
 impl<Base, How, T, Rest: PortKind<Base, How>> PortKind<Base, Later<How>> for (T, Rest) {}
