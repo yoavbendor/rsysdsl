@@ -319,6 +319,8 @@ impl<'a> Requirements<'a> {
             Expr::If(c, a, b) => [c, a, b].iter().for_each(|e| self.condition(r, e, out)),
             Expr::Bin(_, a, b) => {
                 let kind = self.kind(r, a).or_else(|| self.kind(r, b));
+                let is_truth = || self.is_truth(r, a) || self.is_truth(r, b);
+                let kind = kind.or_else(|| is_truth().then_some(Kind::Truth));
                 let kind = kind.unwrap_or_else(|| self.shared_kind(r, a, b));
                 self.values(r, a, &kind, out);
                 self.values(r, b, &kind, out);
@@ -425,6 +427,23 @@ impl<'a> Requirements<'a> {
             }
             Expr::Bin(..) | Expr::Not(_) | Expr::If(..) => self.condition(r, e, out),
             _ => {}
+        }
+    }
+
+    /// Whether `e` says that it is true or false.
+    fn is_truth(&self, r: &Requirement<'_>, e: &Expr) -> bool {
+        use BinOp::{Add, Div, Mul, Sub};
+        let is_declared = |a: &AttrDecl| a.type_name.as_deref() == Some("Boolean");
+        match e {
+            Expr::Bool(_) | Expr::Not(_) => true,
+            Expr::Bin(op, ..) => !matches!(op, Add | Sub | Mul | Div),
+            Expr::If(_, a, b) => self.is_truth(r, a) || self.is_truth(r, b),
+            Expr::Ref(path) => match self.named(r, path) {
+                Named::Local(a) => is_declared(a),
+                Named::Of(q) => self.declared_value(&q).is_some_and(is_declared),
+                _ => false,
+            },
+            _ => false,
         }
     }
 

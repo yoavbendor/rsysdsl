@@ -170,16 +170,59 @@ impl<'a> Infer<'_, 'a> {
         }
     }
 
+    /// An error if `expr` is true or false where `user` needs a number.
+    fn number(&mut self, user: &str, expr: &Expr) {
+        if self.is_truth(expr) {
+            let of = text_of(expr);
+            self.error(
+                "truth_as_number",
+                format!("`{of}` is true or false, and {user} needs a number"),
+                format!("say which numbers it stands for: `(if {of} then 1.0 else 0.0)`"),
+            );
+        }
+    }
+
+    /// The one of the two that is true or false, where the other is known and is not.
+    fn truth_beside_other<'e>(
+        &self,
+        l: (&'e Expr, DimVal),
+        r: (&'e Expr, DimVal),
+    ) -> Option<(&'e Expr, &'e Expr)> {
+        let is_other =
+            |(expr, unit): (&Expr, DimVal)| unit.kind != DimKind::Unknown && !self.is_truth(expr);
+        match (self.is_truth(l.0), self.is_truth(r.0)) {
+            (true, false) if is_other(r) => Some((l.0, r.0)),
+            (false, true) if is_other(l) => Some((r.0, l.0)),
+            _ => None,
+        }
+    }
+
+    /// An error if only one branch of an `if` is true or false: either may be the wrong one.
+    fn same_branches(&mut self, then: (&Expr, DimVal), other: (&Expr, DimVal)) {
+        if let Some((truth, value)) = self.truth_beside_other(then, other) {
+            let (truth, value) = (text_of(truth), text_of(value));
+            self.error(
+                "truth_as_number",
+                format!("in one `if`, `{truth}` is true or false and `{value}` is a value"),
+                "give both branches a value, or make both true or false, such as `power > 3.0`",
+            );
+        }
+    }
+
     pub fn unit(&mut self, expr: &'a Expr) -> DimVal<'a> {
         match expr {
             Expr::Num { .. } | Expr::Bool(_) | Expr::Str(_) => DimVal::WILDCARD,
             Expr::WithUnit(e, unit) => {
                 self.unit(e);
+                self.number("a unit", e);
                 self.known_unit(unit);
                 unit_named(Some(unit))
             }
             Expr::Ref(path) => self.name(path),
-            Expr::Neg(e) => self.unit(e),
+            Expr::Neg(e) => {
+                self.number("`-`", e);
+                self.unit(e)
+            }
             Expr::Not(e) => {
                 let before = self.diags.len();
                 let unit = self.unit(e);
@@ -198,6 +241,7 @@ impl<'a> Infer<'_, 'a> {
                 self.unit(c);
                 let (then, other) = (self.unit(t), self.unit(e));
                 self.same("if/else", (&text_of(t), then), (&text_of(e), other));
+                self.same_branches((t, then), (e, other));
                 then.add(other)
             }
             Expr::Call(name, args) => self.call(name, args),
@@ -241,6 +285,16 @@ impl<'a> Infer<'_, 'a> {
 
     fn binary(&mut self, op: BinOp, l: &'a Expr, r: &'a Expr, whole: &Expr) -> DimVal<'a> {
         let (left, right) = (self.unit(l), self.unit(r));
+        let user = format!("`{}`", op.symbol());
+        match op {
+            BinOp::And | BinOp::Or => {}
+            BinOp::Eq | BinOp::Ne => {
+                if let Some((truth, _)) = self.truth_beside_other((l, left), (r, right)) {
+                    self.number(&user, truth);
+                }
+            }
+            _ => [l, r].iter().for_each(|e| self.number(&user, e)),
+        }
         match op {
             BinOp::Mul => left.mul(right),
             BinOp::Div => {
@@ -276,6 +330,8 @@ impl<'a> Infer<'_, 'a> {
             return DimVal::UNKNOWN;
         }
         let units: Vec<DimVal> = args.iter().map(|a| self.unit(a)).collect();
+        let user = format!("`{name}`");
+        args.iter().for_each(|a| self.number(&user, a));
         let short = crate::wasm_math::called_name(name);
         if let Some(sig) = self.calcs.get(name).or_else(|| self.calcs.get(short)) {
             return self.calc_call(name, sig, args, &units);

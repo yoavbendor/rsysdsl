@@ -134,6 +134,21 @@ impl<'a> IrIndex<'a> {
     }
 }
 
+/// Whether `port` is `base`, or a special kind of it. `def` finds a port by its name.
+pub fn is_port_kind<'a>(def: &dyn Fn(&str) -> Option<&'a PortDef>, port: &str, base: &str) -> bool {
+    let (mut open, mut seen) = (vec![last(port)], BTreeSet::new());
+    while let Some(name) = open.pop() {
+        if name == last(base) {
+            return true;
+        }
+        if seen.insert(name) {
+            let bases = def(name).into_iter().flat_map(|d| &d.specializes);
+            open.extend(bases.map(|base| last(base)));
+        }
+    }
+    false
+}
+
 /// Run shared IR-level behavioral, rate-law, state-machine, and port-conjugation checks.
 pub fn check_ir_behavior(model: &Model) -> Vec<IrDiagnostic> {
     let idx = IrIndex::build(model);
@@ -375,7 +390,14 @@ fn check_connection_ports(
     if lt.is_empty() || rt.is_empty() {
         return;
     }
-    if last(lt) != last(rt) {
+    let is_kind = |port, base| is_port_kind(&|name| idx.port(name), port, base);
+    // The more general one of the two.
+    let general = match (is_kind(lt, rt), is_kind(rt, lt)) {
+        (true, _) => Some(rt),
+        (_, true) => Some(lt),
+        _ => None,
+    };
+    let Some(general) = general else {
         diags.push(diag(
             "bad_port_mismatch",
             elem,
@@ -384,15 +406,15 @@ fn check_connection_ports(
             "connect matching port types (one plain `MyPort`, one `~MyPort`), or mark `@tbd(\"reason\")`".into(),
         ));
         return;
-    }
+    };
     let is_delegation = !from_p.contains('.') != !to_p.contains('.');
-    if !is_delegation && lc == rc && !idx.is_symmetric_port(lt) {
+    if !is_delegation && lc == rc && !idx.is_symmetric_port(general) {
         let tilde = if lc { "~" } else { "" };
         diags.push(diag(
             "bad_port_polarity",
             elem,
             from_p,
-            format!("port polarity mismatch on `{from_p} -> {to_p}`: both ends are {tilde}`{lt}`"),
+            format!("port polarity mismatch on `{from_p} -> {to_p}`: both ends are {tilde}`{general}`"),
             "make the receiving port conjugated (`~MyPort`), swap `from`/`to`, or mark the port `symmetric`".into(),
         ));
     }

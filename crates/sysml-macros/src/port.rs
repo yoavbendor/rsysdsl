@@ -490,6 +490,8 @@ fn port_contracts(ident: &Ident, def: &Def, fields: &PortFields) -> TokenStream 
     let name = &def.name;
     let has_field = has_field_fn(ident, names, &def.bases, false);
     let specializes = def.specializes(ident, &quote!(assert_port_core));
+    let bases = def.bases.iter().rev();
+    let bases = bases.fold(quote!(()), |rest, base| quote!((#base, #rest)));
     let symmetric = is_symmetric(def, fields).then(|| {
         quote! {
             impl ::sysml_dsl::core_contracts::SymmetricPort for #ident {}
@@ -502,6 +504,9 @@ fn port_contracts(ident: &Ident, def: &Def, fields: &PortFields) -> TokenStream 
         impl ::sysml_dsl::core_contracts::SysmlPortCore for #ident {
             type Conjugate = ::sysml_dsl::core_contracts::Conjugated<#ident>;
             const SYSML_NAME: &'static str = #name;
+        }
+        impl ::sysml_dsl::core_contracts::port_fit::PortBases for #ident {
+            type Bases = #bases;
         }
 
         #(impl ::sysml_dsl::core_contracts::FlowEnd<#carried> for #ident {})*

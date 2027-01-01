@@ -661,10 +661,15 @@ fn a_condition_is_true_or_false() {
         "target.p and target.i",
         &format!("target.p and {high}"),
         &format!("{high} or target.p"),
+        "if target.on then target.p else target.p",
+    ] {
+        refused(&state(wrong), "not_a_condition");
+    }
+    for wrong in [
         "if target.on then target.p > 1.0 [W] else target.p",
         "if target.on then target.p else target.p > 1.0 [W]",
     ] {
-        refused(&state(wrong), "not_a_condition");
+        refused(&state(wrong), "truth_as_number");
     }
 }
 

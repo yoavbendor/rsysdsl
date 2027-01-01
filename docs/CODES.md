@@ -648,6 +648,24 @@ Right:
 pkg P { req R "R-1" { attr a = 1.0 [W]; attr b = 2.0 [W]; require a <= b } }
 ```
 
+### `truth_as_number`
+
+Something true or false stands where a number is needed.
+
+fix: Say which numbers it stands for: `if isHot then 1.0 else 0.0`.
+
+Wrong:
+
+```msysml
+pkg P { part Lamp { attr isHot : Boolean = true; attr load = isHot + 1.0 [1] } }
+```
+
+Right:
+
+```msysml
+pkg P { part Lamp { attr isHot : Boolean = true; attr load = (if isHot then 1.0 else 0.0) + 1.0 [1] } }
+```
+
 ## Calculations
 
 ### `bad_call_count`
@@ -770,7 +788,7 @@ fix: Call it where its result is needed, or remove it.
 
 A connection joins ports of different types.
 
-fix: Connect a port `P` with its `~P`, or mark the connection `@tbd("reason")`.
+fix: Connect a port `P` with its `~P`, or with that of a special kind of `P` (`port Q :> P`), or mark the connection `@tbd("reason")`.
 
 Wrong:
 
@@ -806,7 +824,7 @@ pkg P { port Pt {} part A { port p : Pt } part B { port q : ~Pt } part S { part 
 
 The ends of an interface do not match the ports that it connects.
 
-fix: Use the interface whose `end` types match, or change its ends.
+fix: Use the interface whose `end` types match (a special kind of an end will do), or change its ends.
 
 Wrong:
 

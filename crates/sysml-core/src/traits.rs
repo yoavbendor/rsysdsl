@@ -33,19 +33,15 @@ impl<P: SysmlPortCore> SysmlPortCore for Conjugated<P> {
     const IS_CONJUGATED: bool = !P::IS_CONJUGATED;
 }
 
-/// Compile-time port compatibility relation.
-pub trait PortConnectable<Other: SysmlPortCore>: SysmlPortCore {}
-
 /// Marker trait for symmetric ports whose items are all bidirectional (`inout`).
 pub trait SymmetricPort: SysmlPortCore {}
-
-impl<P: SysmlPortCore> PortConnectable<P> for Conjugated<P> {}
-impl<P: SymmetricPort> PortConnectable<Conjugated<P>> for Conjugated<P> {}
 
 /// Zero-alloc compile-time marker trait for SysML `interface def` types.
 pub trait SysmlInterfaceCore: 'static {
     type EndA: SysmlPortCore;
     type EndB: SysmlPortCore;
+    /// [`Direct`](crate::port_fit::Direct), or [`Adapting`](crate::port_fit::Adapting).
+    type Link;
     const SYSML_NAME: &'static str;
     /// `false` for an abstract classification interface that declares no `end` ports
     /// (its `EndA`/`EndB` are [`NoInterfaceEnds`]). Concrete specializations must declare ends.
@@ -322,26 +318,6 @@ pub const fn assert_state_core<T: SysmlStateCore>() {}
 pub const fn assert_requirement_core<T: SysmlRequirementCore>() {}
 pub const fn assert_calc_core<T: SysmlCalcCore>() {}
 pub const fn assert_specializes<Sub: Specializes<Base>, Base>() {}
-
-pub const fn assert_ports_connect_core<A, B>(_a: &A, _b: &B)
-where
-    A: SysmlPortCore + PortConnectable<B>,
-    B: SysmlPortCore,
-{
-}
-
-pub const fn assert_interface_connect_core<I>(_a: &I::EndA, _b: &I::EndB)
-where
-    I: SysmlInterfaceCore, // its definition checks that its ends fit
-{
-}
-
-pub const fn assert_interface_ends_core<A, B>()
-where
-    A: SysmlPortCore + PortConnectable<B>,
-    B: SysmlPortCore,
-{
-}
 
 /// Extracts a scalar `f64` from primitive numbers or `Quantity<f64>` (`#![no_std]`).
 pub trait ToScalar {

@@ -435,10 +435,18 @@ fn a_not_without_brackets_is_told() {
         "not isOpen",
         "not isOpen == true",
         "not isOpen == isHot",
+        "isHot == not isOpen",
+        "isHot == (mass > 5.0 [kg])",
+        "isHot != (if isOpen then false else isBig)",
     ] {
         let text = format!("req A \"R-1\" on Battery {{ require {fine} }}");
         assert_eq!(codes(&text), none, "{fine}");
     }
+    let wanted = "attr wanted : Boolean = true; require isHot == wanted";
+    assert_eq!(
+        codes(&format!("req A \"R-1\" on Battery {{ {wanted} }}")),
+        none
+    );
 }
 
 /// Also outside of the review; a value that the enumeration does not have is told.
