@@ -146,6 +146,7 @@ fn reconcile(
     } else {
         Verdict::Pass
     };
+    sysml_ir::codes::assert_registered(findings.iter().map(|f| f.code.as_str()));
     ReconcileReport {
         ok: status == Verdict::Pass,
         status,

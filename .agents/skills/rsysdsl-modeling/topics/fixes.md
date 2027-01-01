@@ -1,7 +1,7 @@
 # Fixes for common messages
 
 `rsysdsl check` prints a `fix:` line under each problem; follow that first. The long list is
-`references/ERRORS.md`.
+`references/ERRORS.md`. `rsysdsl explain <code>` says what a code means.
 
 | Error | 1-Line Fix |
 | --- | --- |

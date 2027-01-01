@@ -1,0 +1,633 @@
+== parse_error
+p P {}
+-- right
+pkg P {}
+== bad_expression_syntax
+pkg P { calc c(x: W) -> W { x + * 3.0 } }
+-- right
+pkg P { calc c(x: W) -> W { x * 3.0 } }
+== bad_constraint_syntax
+pkg P { req R "R-1" { attr l = 9.0 [W]; require < l } }
+-- right
+pkg P { req R "R-1" { attr l = 9.0 [W]; attr a = 1.0 [W]; require a < l } }
+== bad_number
+pkg P { part S { attr a = 1e999 [W] } }
+-- right
+pkg P { part S { attr a = 1e9 [W] } }
+== unknown_name
+pkg P { port Tap { out water : Watr } }
+-- right
+pkg P { item Water {} port Tap { out water : Water } }
+== unknown_type
+pkg P { part B { part g : Ghost } }
+-- right
+pkg P { part Ghost {} part B { part g : Ghost } }
+== unknown_package
+in pkg Nowhere { part A {} }
+-- right
+pkg Nowhere { part A {} }
+== unknown_attribute
+pkg Design { part Unit {} }
+in pkg Design { set Unit.missing = 1.0 [W] }
+-- right
+pkg Design { part Unit { attr power = 2.0 [W] } }
+in pkg Design { set Unit.power = 1.0 [W] }
+== duplicate_definition
+pkg P { part A {} part A {} }
+-- right
+pkg P { part A {} part B {} }
+== duplicate_member
+pkg P { part A { attr x = 1.0 [W]; attr x = 2.0 [W] } }
+-- right
+pkg P { part A { attr x = 1.0 [W]; attr y = 2.0 [W] } }
+== reserved_name
+pkg P { calc max(a: W, b: W) -> W { a } }
+-- right
+pkg P { calc larger(a: W, b: W) -> W { if a > b then a else b } }
+== reserved_package_name
+pkg TbdMetadata { part A {} }
+-- right
+pkg Design { part A {} }
+== inherited_twice
+pkg P { part F { attr a = 1.0 [W] } part F1 :> F { attr a = 2.0 [W] } }
+-- right
+pkg P { part F { attr a = 1.0 [W] } part F1 :> F { attr :>> a = 2.0 [W] } }
+== missing_unit
+pkg P { part A { attr m = 1.0 } }
+-- right
+pkg P { part A { attr m = 1.0 [kg] } }
+== bad_unit_symbol
+pkg P { part A { attr m = 1.0 [fooBar] } }
+-- right
+pkg P { part A { attr m = 1.0 [kg] } }
+== bad_unit_not_in_omg
+pkg P { part A { attr f = 1.0 [kN] } }
+-- right
+pkg P { part A { attr f = 1000.0 [N] } }
+== bad_redefinition_unit
+pkg P { part A { attr mass = 1.0 [N] } part B :> A { attr :>> mass = 2.0 [kg] } }
+-- right
+pkg P { part A { attr mass = 1.0 [kg] } part B :> A { attr :>> mass = 2.0 [kg] } }
+== bad_redefines_field
+pkg P { part A {} part B :> A { attr :>> nope = 1.0 [W] } }
+-- right
+pkg P { part A { attr power = 2.0 [W] } part B :> A { attr :>> power = 1.0 [W] } }
+== mixed_units_value
+pkg P { part Motor { attr power = 1.0 [W] } part Car { attr power = 1.0 [kg]; part motor : Motor; attr twice = motor.power + 1.0 [kg] } }
+-- right
+pkg P { part Motor { attr power = 1.0 [W] } part Car { part motor : Motor; attr twice = motor.power + 1.0 [W] } }
+== mixed_units_constraint
+pkg P { req R "R-1" { attr p = 1.0 [W]; attr t = 2.0 [s]; require p <= t } }
+-- right
+pkg P { req R "R-1" { attr p = 1.0 [W]; attr t = 2.0 [W]; require p <= t } }
+== mixed_units_calc
+pkg P { calc f(p: W, t: s) -> W { p + t } }
+-- right
+pkg P { calc f(p: W, t: W) -> W { p + t } }
+== mixed_units_action
+pkg P { part H { attr p = 10.0 [W]; attr t = 1.0 [s] } action Do(h: &mut H) { h.p = h.t } }
+-- right
+pkg P { part H { attr p = 10.0 [W]; attr t = 1.0 [s] } action Do(h: &mut H) { h.p = h.p * 2.0 } }
+== mixed_units_guard
+pkg P { item Ev {} part H { attr p = 10.0 [W]; attr t = 1.0 [s]; exhibit S } state S on H { initial A; mode A; mode B; on Ev from A -> B when p > t } }
+-- right
+pkg P { item Ev {} part H { attr p = 10.0 [W]; attr t = 1.0 [W]; exhibit S } state S on H { initial A; mode A; mode B; on Ev from A -> B when p > t } }
+== integer_division
+pkg P { calc f(x: W) -> W { x * (1 / 2) } }
+-- right
+pkg P { calc f(x: W) -> W { x * (1.0 / 2.0) } }
+== not_a_number
+pkg P {
+  part Big { attr m = 9.0 [kg]; attr z = 0.0 [kg]; attr q = m / z [1]; satisfy L id: "L-1" (bind t = q) }
+  req L "L-1" { attr t = 0.0 [1]; attr lim = 3.0 [1]; require t >= lim }
+}
+-- right
+pkg P {
+  part Big { attr m = 9.0 [kg]; attr z = 2.0 [kg]; attr q = m / z [1]; satisfy L id: "L-1" (bind t = q) }
+  req L "L-1" { attr t = 0.0 [1]; attr lim = 3.0 [1]; require t >= lim }
+}
+== value_cycle
+pkg P { part A { attr x = y + 1.0 [W]; attr y = x * 2.0 [W] } }
+-- right
+pkg P { part A { attr x = 1.0 [W]; attr y = x * 2.0 [1] } }
+== not_a_condition
+pkg P { req R "R-1" { attr a = 1.0 [W]; attr b = 2.0 [W]; require a + b } }
+-- right
+pkg P { req R "R-1" { attr a = 1.0 [W]; attr b = 2.0 [W]; require a <= b } }
+== bad_call_count
+pkg P { calc a(x: W) -> W { x } calc c(x: W) -> W { a(x, x) } }
+-- right
+pkg P { calc a(x: W) -> W { x } calc c(x: W) -> W { a(x) } }
+== bad_call_unit
+pkg P { calc f(x: W) -> W { x } calc g(x: W) -> W { f(1.0 [K]) } }
+-- right
+pkg P { calc f(x: W) -> W { x } calc g(x: W) -> W { f(1.0 [W]) } }
+== calc_cycle
+pkg P { calc f(x: W) -> W { f(x) } }
+-- right
+pkg P { calc f(x: W) -> W { x } }
+== opaque_call_in_calc
+pkg P { calc f(x: W) -> W { secret_fn(x) } }
+-- right
+pkg P { calc known(x: W) -> W { x } calc f(x: W) -> W { known(x) } }
+== budget_outside_bind
+pkg P { calc f(power: W) -> W { budget(power) } }
+-- right
+pkg P { calc f(power: W) -> W { power } }
+== never_used
+pkg P { calc f(a: W, b: W) -> W { a } }
+-- right
+pkg P { calc f(a: W, b: W) -> W { a + b } }
+== bad_port_mismatch
+pkg P { port P1 {} port P2 {} part A { port p : P1 } part B { port q : ~P2 } part S { part a : A; part b : B; connect a.p -> b.q } }
+-- right
+pkg P { port P1 {} part A { port p : P1 } part B { port q : ~P1 } part S { part a : A; part b : B; connect a.p -> b.q } }
+== bad_port_polarity
+pkg P { port Pt {} part A { port p : Pt } part B { port q : Pt } part S { part a : A; part b : B; connect a.p -> b.q } }
+-- right
+pkg P { port Pt {} part A { port p : Pt } part B { port q : ~Pt } part S { part a : A; part b : B; connect a.p -> b.q } }
+== interface_end_mismatch
+pkg P { port P1 {} port P2 {} interface I { end a : P2; end b : ~P2 } part A { port p : P1 } part B { port q : ~P1 } part S { part a : A; part b : B; connect a.p -> b.q via I } }
+-- right
+pkg P { port P1 {} interface I { end a : P1; end b : ~P1 } part A { port p : P1 } part B { port q : ~P1 } part S { part a : A; part b : B; connect a.p -> b.q via I } }
+== no_interface_ends
+pkg P { port P1 {} interface Empty {} part A { port p : P1 } part B { port q : ~P1 } part S { part a : A; part b : B; connect a.p -> b.q via Empty } }
+-- right
+pkg P { port P1 {} interface Full { end a : P1; end b : ~P1 } part A { port p : P1 } part B { port q : ~P1 } part S { part a : A; part b : B; connect a.p -> b.q via Full } }
+== E001
+pkg P { port Pt {} part A { port p : Pt } part S { part a : A; connect a.p -> missing.p } }
+-- right
+pkg P { port Pt {} part A { port p : Pt } part B { port q : ~Pt } part S { part a : A; part b : B; connect a.p -> b.q } }
+== not_connected
+pkg P { item W {} port Pipe { out w : W } part Pump { port outlet : Pipe } part Tank { port inlet : ~Pipe } part S { part p : Pump; part t : Tank } }
+-- right
+pkg P { item W {} port Pipe { out w : W } part Pump { port outlet : Pipe } part Tank { port inlet : ~Pipe } part S { part p : Pump; part t : Tank; connect p.outlet -> t.inlet } }
+== no_initial
+pkg P { item E {} part H { exhibit S } state S on H { mode A; mode B; on E from A -> B } }
+-- right
+pkg P { item E {} part H { exhibit S } state S on H { initial A; mode A; mode B; on E from A -> B } }
+== not_exhibited
+pkg P { item E {} part H {} state S on H { initial A; mode A; mode B; on E from A -> B } }
+-- right
+pkg P { item E {} part H { exhibit S } state S on H { initial A; mode A; mode B; on E from A -> B } }
+== unknown_initial_state
+pkg P { state S { initial A } }
+-- right
+pkg P { state S { initial A; mode A } }
+== unknown_transition_state
+pkg P { item Ev {} state S { initial A; mode A; on Ev from A -> Ghost } }
+-- right
+pkg P { item Ev {} state S { initial A; mode A; mode Ghost; on Ev from A -> Ghost } }
+== unknown_action
+pkg P { state S { initial A; mode A entry: MissingAct } }
+-- right
+pkg P { part H {} action Go(h: &H) {} state S on H { initial A; mode A entry: Go } }
+== unknown_action_field
+pkg P { part H { attr p = 1.0 [W] } action Do(h: &mut H) { h.zz = 3.0 [W] } }
+-- right
+pkg P { part H { attr p = 1.0 [W] } action Do(h: &mut H) { h.p = 3.0 [W] } }
+== write_to_read_only
+pkg P { part H { attr p = 1.0 [W] } action Do(h: &H) { h.p = 3.0 [W] } }
+-- right
+pkg P { part H { attr p = 1.0 [W] } action Do(h: &mut H) { h.p = 3.0 [W] } }
+== unknown_after_duration
+pkg P { part L { exhibit M } state M on L { initial A; mode A; mode B; after missingTime from A -> B } }
+-- right
+pkg P { part L { attr wait = 1.0 [s]; exhibit M } state M on L { initial A; mode A; mode B; after wait from A -> B } }
+== after_wrong_unit
+pkg P { state S { initial A; mode A; mode B; after 5.0 [kg] from A -> B } }
+-- right
+pkg P { state S { initial A; mode A; mode B; after 5.0 [s] from A -> B } }
+== unknown_rate_field
+pkg P { part T { attr temp = 300.0 [K] } calc r(temp: K) -> K/s (rate_of: T::nope) { temp * 1.0 [1/s] } }
+-- right
+pkg P { part T { attr temp = 300.0 [K] } calc r(temp: K) -> K/s (rate_of: T::temp) { temp * 1.0 [1/s] } }
+== unknown_rate_input
+pkg P { part T { attr temp = 300.0 [K] } calc r(typo: K) -> K/s (rate_of: T::temp) { typo * 1.0 [1/s] } }
+-- right
+pkg P { part T { attr temp = 300.0 [K] } calc r(temp: K) -> K/s (rate_of: T::temp) { temp * 1.0 [1/s] } }
+== bad_rate_input_unit
+pkg P { part T { attr temp = 300.0 [K] } calc r(temp: W) -> K/s (rate_of: T::temp) { temp * 1.0 [K/J] } }
+-- right
+pkg P { part T { attr temp = 300.0 [K] } calc r(temp: K) -> K/s (rate_of: T::temp) { temp * 1.0 [1/s] } }
+== bad_rate_unit
+pkg P { part T { attr temp = 300.0 [K] } calc r(temp: K) -> K (rate_of: T::temp) { temp } }
+-- right
+pkg P { part T { attr temp = 300.0 [K] } calc r(temp: K) -> K/s (rate_of: T::temp) { temp * 1.0 [1/s] } }
+== duplicate_rate
+pkg P { part T { attr temp = 300.0 [K] } calc r1(temp: K) -> K/s (rate_of: T::temp) { temp * 1.0 [1/s] } calc r2(temp: K) -> K/s (rate_of: T::temp) { temp * 2.0 [1/s] } }
+-- right
+pkg P { part T { attr temp = 300.0 [K] } calc r1(temp: K) -> K/s (rate_of: T::temp) { temp * 3.0 [1/s] } }
+== bad_specialization_kind
+pkg P { port Pt {} part A :> Pt {} }
+-- right
+pkg P { part Base {} part A :> Base {} }
+== specialization_cycle
+pkg P { part A :> B {} part B :> A {} }
+-- right
+pkg P { part A {} part B :> A {} }
+== containment_cycle
+pkg P { part S { part next : S } }
+-- right
+pkg P { part S { part next : S[0..1] } }
+== bad_variation_member
+pkg P { part Base {} part Stranger {} variation V : Base { one: Stranger } }
+-- right
+pkg P { part Base {} part Kin :> Base {} variation V : Base { one: Kin } }
+== bad_duplicate_req_id
+pkg P { req R1 "DUP-1" {} req R2 "DUP-1" {} }
+-- right
+pkg P { req R1 "R-1" {} req R2 "R-2" {} }
+== bad_requirement_id
+pkg P { req R1 "ID-1" {} part A { satisfy R1 id: "ID-2" } }
+-- right
+pkg P { req R1 "ID-1" {} part A { satisfy R1 id: "ID-1" } }
+== E002
+pkg P { part Cooler { satisfy PowerLimit } }
+-- right
+pkg P { req PowerLimit "R-1" {} part Cooler { satisfy PowerLimit } }
+== bad_satisfy_subject
+pkg P { part Subj {} part B {} req R1 "R1" on Subj {} part S { part b : B; satisfy R1 by b } }
+-- right
+pkg P { part Subj {} part B :> Subj {} req R1 "R1" on Subj {} part S { part b : B; satisfy R1 by b } }
+== bad_bind_req_field
+pkg P { req R "R-1" { attr l = 9.0 [W]; require l <= 9.0 [W] } part B { attr p = 1.0 [W]; satisfy R (bind actual = p) } }
+-- right
+pkg P { req R "R-1" { attr l = 9.0 [W]; require l <= 9.0 [W] } part B { attr p = 1.0 [W]; satisfy R (bind l = p) } }
+== bad_bind_design_path
+pkg P { req R "R-1" { attr a = 1.0 [W]; require a <= 2.0 [W] } part Best { satisfy R (bind a = m.torque) } }
+-- right
+pkg P { req R "R-1" { attr a = 1.0 [W]; require a <= 2.0 [W] } part M { attr torque = 1.0 [W] } part Best { part m : M; satisfy R (bind a = m.torque) } }
+== bad_bind_dimension
+pkg P { req R1 "R1" { attr m = 1.0 [kg]; require m <= 2.0 [kg] } part B { attr p = 5.0 [W]; satisfy R1 (bind m = p) } }
+-- right
+pkg P { req R1 "R1" { attr m = 1.0 [kg]; require m <= 2.0 [kg] } part B { attr p = 1.5 [kg]; satisfy R1 (bind m = p) } }
+== bad_constraint_field
+pkg P { req R "R-1" { attr l = 9.0 [kg]; require subject.n <= l } }
+-- right
+pkg P { req R "R-1" { attr l = 9.0 [kg]; attr n = 1.0 [kg]; require n <= l } }
+== value_of_another
+pkg P { part Motor { attr power = 5.0 [W] } part Pump {} req Weak "R" { attr actual = 0.0 [W]; require actual <= 9.0 [W] } part U { part m : Motor; part p : Pump; satisfy Weak by p (bind actual = m.power) } }
+-- right
+pkg P { part Motor { attr power = 5.0 [W] } req Weak "R" { attr actual = 0.0 [W]; require actual <= 9.0 [W] } part U { part m : Motor; satisfy Weak by m (bind actual = m.power) } }
+== satisfied_and_not
+pkg P { req Whole "R-1" {} part A { satisfy Whole; not satisfy Whole } }
+-- right
+pkg P { req Whole "R-1" {} part A { satisfy Whole } }
+== refines_loop
+pkg P { req A "R-1" refines B {} req B "R-2" refines A {} }
+-- right
+pkg P { req A "R-1" {} req B "R-2" refines A {} }
+== not_linked
+pkg P { req R "R-1" { attr a = 0.0 [W]; require a <= 9.0 [W] } part U { satisfy R } }
+-- right
+pkg P { req R "R-1" { attr a = 0.0 [W]; require a <= 9.0 [W] } part U { attr p = 1.0 [W]; satisfy R (bind a = p) } }
+== nothing_required
+pkg P { req R1 "R1" { attr a = 1.0 [W] } }
+-- right
+pkg P { req R1 "R1" { attr a = 1.0 [W]; require a <= 9.0 [W] } }
+== logic_contradiction
+pkg P { logic_fact a "on(lamp)" logic_rule r "on(X) => false" }
+-- right
+pkg P { logic_fact a "on(lamp)" logic_rule r "broken(X) => false" }
+== bad_tbd_marker
+pkg P { part A { attr m = TBD("open", by: someday) [kg] } }
+-- right
+pkg P { part A { attr m = TBD("open", by: detailed) [kg] } }
+== bad_tbd_no_reason
+pkg P { part A { attr m = TBD("") [kg] } }
+-- right
+pkg P { part A { attr m = TBD("not in the sheet") [kg] } }
+== gap_no_reason
+pkg P { part A { attr m = TBD("") [kg] } }
+-- right
+pkg P { part A { attr m = TBD("not in the sheet") [kg] } }
+== bad_asil_decomposition
+pkg P { req G "G1" @safety_goal(asil: AsilD, safe_state: "Off") {} part A {} part B {} part S @independent(a, b) @asil_decompose(goal: G, left: a(AsilB), right: b(AsilA)) { part a : A; part b : B } }
+-- right
+pkg P { req G "G1" @safety_goal(asil: AsilD, safe_state: "Off") {} part A {} part B {} part S @independent(a, b) @asil_decompose(goal: G, left: a(AsilB), right: b(AsilB)) { part a : A; part b : B } }
+== missing_asil_independence
+pkg P { req G "G1" @safety_goal(asil: AsilD, safe_state: "Off") {} part A {} part B {} part S @asil_decompose(goal: G, left: a(AsilB), right: b(AsilB)) { part a : A; part b : B } }
+-- right
+pkg P { req G "G1" @safety_goal(asil: AsilD, safe_state: "Off") {} part A {} part B {} part S @independent(a, b) @asil_decompose(goal: G, left: a(AsilB), right: b(AsilB)) { part a : A; part b : B } }
+== bad_budget_role_dimension
+pkg P { part A { attr m = 1.0 [W] @role(mass) } }
+-- right
+pkg P { part A { attr m = 1.0 [kg] @role(mass) } }
+== unreachable_state
+pkg P { item E {} part H { exhibit S } state S on H { initial A; mode A; mode B; mode Orphan; on E from A -> B; on E from B -> A } }
+-- right
+pkg P { item E {} part H { exhibit S } state S on H { initial A; mode A; mode B; on E from A -> B; on E from B -> A } }
+== req_without_id
+pkg P { req A on Battery @rationale("letter") { require mass <= 5.0 [kg] } }
+-- right
+pkg P { req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] } }
+== req_without_source
+pkg P { req A "R-1" on Door { require width >= 0.9 [m] } }
+-- right
+pkg P { req A "R-1" on Door @rationale("letter") { require width >= 0.9 [m] } }
+== req_not_testable
+pkg P { req High "R-1" on Drone @rationale("letter") { } }
+-- right
+pkg P { req High "R-1" on Drone @rationale("letter") { require height <= 120.0 [m] } }
+== req_text_differs
+pkg P { req A "R-1" on Drone @rationale("the supply gives 90 W") { require power <= 80.0 [W] } }
+-- right
+pkg P { req A "R-1" on Drone @rationale("the supply gives 90 W") { require power <= 90.0 [W] } }
+== req_impossible
+pkg P { req A "R-1" on Tank @rationale("letter") { require level >= 5.0 [m] and level <= 2.0 [m] } }
+-- right
+pkg P { req A "R-1" on Tank @rationale("letter") { require level >= 2.0 [m] and level <= 5.0 [m] } }
+== req_contradiction
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery @rationale("letter") { require mass >= 6.0 [kg] }
+}
+-- right
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery @rationale("letter") { require mass >= 1.0 [kg] }
+}
+== req_tradeoff
+pkg P {
+req Mass "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req Heavy "R-2" on Battery @rationale("letter") @strength(goal) { require mass >= 6.0 [kg] }
+}
+-- right
+pkg P {
+req Mass "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req Heavy "R-2" on Battery @rationale("letter") @strength(goal) { require mass >= 4.0 [kg] }
+}
+== req_copy
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+}
+-- right
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery @rationale("letter") { require power <= 5.0 [W] }
+}
+== req_covered
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery @rationale("letter") { require mass <= 7.0 [kg] }
+}
+-- right
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery @rationale("letter") { require mass >= 1.0 [kg] }
+}
+== req_other_quantity
+pkg P {
+req Mass "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req Power "R-2" on Battery @rationale("letter") { require mass <= 5.0 [W] }
+}
+-- right
+pkg P {
+req Mass "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req Power "R-2" on Battery @rationale("letter") { require power <= 5.0 [W] }
+}
+== req_items_alike
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Batery @rationale("letter") { require power <= 5.0 [W] }
+}
+-- right
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery @rationale("letter") { require power <= 5.0 [W] }
+}
+== req_looser_than_parent
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery refines A @rationale("letter") { require mass <= 6.0 [kg] }
+}
+-- right
+pkg P {
+req A "R-1" on Battery @rationale("letter") { require mass <= 5.0 [kg] }
+req B "R-2" on Battery refines A @rationale("letter") { require mass <= 4.0 [kg] }
+}
+== req_parts_exceed_whole
+pkg P {
+req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] }
+req BatteryMass "R-Battery" on Battery refines Whole @rationale("letter") { require mass <= 2.0 [kg] }
+req FrameMass "R-Frame" on Frame refines Whole @rationale("letter") { require mass <= 3.5 [kg] }
+}
+-- right
+pkg P {
+req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] }
+req BatteryMass "R-Battery" on Battery refines Whole @rationale("letter") { require mass <= 2.0 [kg] }
+req FrameMass "R-Frame" on Frame refines Whole @rationale("letter") { require mass <= 2.5 [kg] }
+}
+== req_never_applies
+pkg P { req A "R-1" on Drone @rationale("letter") { assume wind < 1.0 [m/s]; assume wind > 5.0 [m/s]; require tilt <= 5.0 [m] } }
+-- right
+pkg P { req A "R-1" on Drone @rationale("letter") { assume wind < 1.0 [m/s]; require tilt <= 5.0 [m] } }
+== req_not_met
+pkg P { part Door { attr isLocked: Boolean = false } req A "R-1" on Door @rationale("letter") { require isLocked } }
+-- right
+pkg P { part Door { attr isLocked: Boolean = true } req A "R-1" on Door @rationale("letter") { require isLocked } }
+== req_value_not_modelled
+pkg P { part Battery { attr mass = 4.0 [kg] } req B "R-2" on Battery @rationale("letter") { require weight <= 5.0 [kg] } }
+-- right
+pkg P { part Battery { attr mass = 4.0 [kg] } req B "R-2" on Battery @rationale("letter") { require mass <= 5.0 [kg] } }
+== req_no_stakeholder
+pkg P {
+req Whole "R-1" on Drone @rationale("letter") { stakeholder pilot : Pilot; require mass <= 5.0 [kg] }
+req Long "R-2" on Drone @rationale("letter") { require length <= 1.0 [m] }
+}
+-- right
+pkg P {
+req Whole "R-1" on Drone @rationale("letter") { stakeholder pilot : Pilot; require mass <= 5.0 [kg] }
+req Long "R-2" on Drone @rationale("letter") { stakeholder pilot : Pilot; require length <= 1.0 [m] }
+}
+== req_no_test
+pkg P {
+req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] }
+req Long "R-2" on Drone @rationale("letter") { require length <= 1.0 [m] }
+verify Weigh on Drone { verifies Whole; pass if mass <= 5.0 [kg]; }
+}
+-- right
+pkg P {
+req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] }
+req Long "R-2" on Drone @rationale("letter") { require length <= 1.0 [m] }
+verify Weigh on Drone { verifies Whole; verifies Long; pass if mass <= 5.0 [kg] and length <= 1.0 [m]; }
+}
+== test_without_verdict
+pkg P { req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] } verify Weigh on Drone { verifies Whole; } }
+-- right
+pkg P { req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] } verify Weigh on Drone { verifies Whole; pass if mass <= 5.0 [kg]; } }
+== test_passes_too_easily
+pkg P { req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] } verify Weigh on Drone { verifies Whole; pass if mass <= 5.5 [kg]; } }
+-- right
+pkg P { req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] } verify Weigh on Drone { verifies Whole; pass if mass <= 5.0 [kg]; } }
+== test_measures_other
+pkg P {
+req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] }
+req Long "R-2" on Drone @rationale("letter") { require length <= 1.0 [m] }
+verify Weigh on Drone { verifies Whole; pass if length <= 1.0 [m]; }
+}
+-- right
+pkg P {
+req Whole "R-1" on Drone @rationale("letter") { require mass <= 5.0 [kg] }
+req Long "R-2" on Drone @rationale("letter") { require length <= 1.0 [m] }
+verify Weigh on Drone { verifies Whole; pass if mass <= 5.0 [kg]; }
+}
+== pl_wrong_layer
+pkg M (layer: modules) { product Bad {} }
+-- right
+pkg M (layer: modules) { module Fine {} }
+== req_about_nothing
+pkg P { req A "R-1" @rationale("letter") { require 1.0 <= 2.0 } }
+-- right
+pkg P { req A "R-1" on Door @rationale("letter") { require width >= 0.9 [m] } }
+== req_measures_nothing
+pkg P { req A "R-1" on Door @rationale("letter") { attr actual = 0.0 [s]; require actual <= 3.0 [s] } }
+-- right
+pkg P { req A "R-1" on Door @rationale("letter") { require closingTime <= 3.0 [s] } }
+== req_no_unit
+pkg P {
+/// Source: letter.
+req B "B-1" on A { require C <= D; }
+}
+-- right
+pkg P {
+/// Source: letter.
+req B "B-1" on A { require C <= 9.0 [V]; }
+}
+== req_seen_or_hidden
+pkg P { req A "R-1" on Door { require width >= 0.9 [m] } }
+-- right
+pkg P { req A "R-1" on Door { exposes width; require width >= 0.9 [m] } }
+== req_value_hidden
+pkg P {
+/// Source: letter.
+req B "B-1" on A { require C <= D; }
+part A { private attr C = 3.0 [V]; out attr D = 9.0 [V]; }
+}
+-- right
+pkg P {
+/// Source: letter.
+req B "B-1" on A { require C <= D; }
+part A { out attr C = 3.0 [V]; out attr D = 9.0 [V]; }
+}
+== req_not_exposed
+pkg P { part A { attr C = 1.0 [V]; } req R "R-1" on A { exposes C; } }
+-- right
+pkg P { part A { out attr C = 1.0 [V]; } req R "R-1" on A { exposes C; } }
+== bad_exposes
+pkg P { req Shows "B-1" { exposes C } }
+-- right
+pkg P { part A { out attr C = 1.0 [V]; } req Shows "B-1" on A { exposes C } }
+== test_cannot_see
+pkg P {
+/// Source: letter.
+req B "B-1" on A { require C <= D; }
+abstract part A @tbd("item") { out attr C = TBD("open") [V]; out attr D = TBD("open") [V]; private attr E = TBD("open") [V]; }
+verify Compare on A { verifies B; pass if C <= D and E <= 1.0 [V]; }
+}
+-- right
+pkg P {
+/// Source: letter.
+req B "B-1" on A { require C <= D; }
+abstract part A @tbd("item") { out attr C = TBD("open") [V]; out attr D = TBD("open") [V]; }
+verify Compare on A { verifies B; pass if C <= D; }
+}
+== test_misses_value
+pkg P {
+/// Source: letter.
+req B "B-1" on A { require C <= D; }
+abstract part A @tbd("item") { out attr C = TBD("open") [V]; out attr D = TBD("open") [V]; }
+verify Compare on A { verifies B; pass if C <= 4.0 [V]; }
+}
+-- right
+pkg P {
+/// Source: letter.
+req B "B-1" on A { require C <= D; }
+abstract part A @tbd("item") { out attr C = TBD("open") [V]; out attr D = TBD("open") [V]; }
+verify Compare on A { verifies B; pass if C <= D; }
+}
+== logic_tradeoff
+pkg P { req Lit "R1" { logic "on(lamp)" } req Dark "R2" @strength(goal) { logic "on(lamp) => false" } }
+-- right
+pkg P { req Lit "R1" { logic "on(lamp)" } req Dark "R2" @strength(goal) { logic "broken(lamp) => false" } }
+== bad_tbd_value_with_default
+pkg P { part A { attr m = TBD("open") [kg] default 2.0 } }
+-- right
+pkg P { part A { attr m = TBD("open") [kg] } }
+== hides_a_unit
+pkg P { part s {} part A { attr speed = 9.0 [m/s] } }
+-- right
+pkg P { part Sensor {} part A { attr speed = 9.0 [m/s] } }
+== written_twice
+pkg P { part Motor { attr power = 5.0 [W] } action Stop(m: &mut Motor) { m.power = 0.0 [W]
+m.power = 0.0 [W]
+} }
+-- right
+pkg P { part Motor { attr power = 5.0 [W] } action Stop(m: &mut Motor) { m.power = 0.0 [W]
+} }
+== not_simulated
+pkg P { req A "R1" { attr a : Boolean = true; attr s : String = "x"
+require s != "a && b || c" && a } }
+-- right
+pkg P { req A "R1" { attr a : Boolean = true
+require a } }
+== pl_core_part_not_module
+pkg M (layer: modules) { part NotMod {} } pkg C (layer: core) { import M::*; core Base { part x : NotMod } }
+-- right
+pkg M (layer: modules) { module Mod {} } pkg C (layer: core) { import M::*; core Base { part x : Mod } }
+== pl_adapt_not_variant
+pkg M (layer: modules) { module A {} module Unrelated {} } pkg C (layer: core) { import M::*; core Base { part a : A } } pkg Pr (layer: products) { import M::*; import C::*; product P (core: Base, adapt: { a = Unrelated }) {} }
+-- right
+pkg M (layer: modules) { module A {} module Big (variant_of: A) {} } pkg C (layer: core) { import M::*; core Base { part a : A } } pkg Pr (layer: products) { import M::*; import C::*; product P (core: Base, adapt: { a = Big }) {} }
+== pl_connect_bad_inherited
+pkg M (layer: modules) { port Pt {} module A { port p : ~Pt } } pkg C (layer: core) { import M::*; core Base { part a : A } } pkg F (layer: features) { import M::*; import C::*; feature F1 (core: Base) { part a : A; connect core.nope.p -> a.p } }
+-- right
+pkg M (layer: modules) { port Pt {} module S { port p : Pt } module A { port p : ~Pt } } pkg C (layer: core) { import M::*; core Base { part s : S } } pkg F (layer: features) { import M::*; import C::*; feature F1 (core: Base) { part a : A; connect core.s.p -> a.p } }
+== pl_requires_missing
+pkg C (layer: core) { core Base {} } pkg F (layer: features) { import C::*; feature F1 (core: Base) {} feature F2 (core: Base, requires: [F1]) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F2]) {} }
+-- right
+pkg C (layer: core) { core Base {} } pkg F (layer: features) { import C::*; feature F1 (core: Base) {} feature F2 (core: Base, requires: [F1]) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1, F2]) {} }
+== pl_excludes_selected
+pkg C (layer: core) { core Base {} } pkg F (layer: features) { import C::*; feature F1 (core: Base, excludes: [F2]) {} feature F2 (core: Base) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1, F2]) {} }
+-- right
+pkg C (layer: core) { core Base {} } pkg F (layer: features) { import C::*; feature F1 (core: Base, excludes: [F2]) {} feature F2 (core: Base) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1]) {} }
+== pl_requires_variant_base_selected
+pkg C (layer: core) { core Base {} } pkg F (layer: features) { import C::*; feature F1 (core: Base) {} feature F1v (variant_of: F1) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1, F1v]) {} }
+-- right
+pkg C (layer: core) { core Base {} } pkg F (layer: features) { import C::*; feature F1 (core: Base) {} feature F1v (variant_of: F1) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1v]) {} }
+== pl_feature_of_other_core
+pkg C (layer: core) { core Base {} core Other {} } pkg F (layer: features) { import C::*; feature F1 (core: Other) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1]) {} }
+-- right
+pkg C (layer: core) { core Base {} } pkg F (layer: features) { import C::*; feature F1 (core: Base) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1]) {} }
+== bad_logic_syntax
+pkg P { logic_fact a "on(" }
+-- right
+pkg P { logic_fact a "on(lamp)" }
+== ambiguous_name
+pkg A { part Motor {} } pkg B { part Motor {} } pkg C { import A::*; import B::*; part Car { part m : Motor } }
+-- right
+pkg A { part Motor {} } pkg C { import A::*; part Car { part m : Motor } }
+== unknown_target
+pkg Design { part Unit {} }
+in pkg Design { set Nowhere.power = 1.0 [W] }
+-- right
+pkg Design { part Unit { attr power = 2.0 [W] } }
+in pkg Design { set Unit.power = 1.0 [W] }
+== duplicate_part_shape
+pkg P { part A { attr m = 1.0 [kg]; attr p = 1.0 [W]; attr t = 1.0 [K] } part B { attr m = 2.0 [kg]; attr p = 2.0 [W]; attr t = 2.0 [K] } part C { attr m = 3.0 [kg]; attr p = 3.0 [W]; attr t = 3.0 [K] } part S { part a : A; part b : B; part c : C } }
+-- right
+pkg P { abstract part Base { attr m = 1.0 [kg]; attr p = 1.0 [W]; attr t = 1.0 [K] } part A :> Base {} part B :> Base {} part S { part a : A; part b : B } }
+== PL001
+pkg M (layer: modules) { module Spare {} } pkg C (layer: core) { core Base {} } pkg Pr (layer: products) { import C::*; product P (core: Base) {} }
+-- right
+pkg M (layer: modules) { module Used {} } pkg C (layer: core) { import M::*; core Base { part u : Used } } pkg Pr (layer: products) { import C::*; product P (core: Base) {} }
+== PL002
+pkg C (layer: core) { core Base {} } pkg F (layer: features) { import C::*; feature F1 (core: Base) {} } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1]) {} }
+-- right
+pkg M (layer: modules) { module A {} } pkg C (layer: core) { core Base {} } pkg F (layer: features) { import M::*; import C::*; feature F1 (core: Base) { part a : A } } pkg Pr (layer: products) { import C::*; import F::*; product P (core: Base, features: [F1]) {} }
+== PL008
+pkg C (layer: core) { core Base {} } pkg Pr (layer: products) { import C::*; product P (core: Base) {} product Q (core: Base) {} }
+-- right
+pkg C (layer: core) { core Base {} } pkg Pr (layer: products) { import C::*; product P (core: Base) {} }

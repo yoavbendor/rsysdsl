@@ -40,6 +40,7 @@ Without installing: `cargo run -q -p sysml-cli -- <command>`.
 
 ## To look something up
 
+- What a code of a finding means: `rsysdsl explain <code>` ([`docs/CODES.md`](docs/CODES.md) has them all)
 - An error that its `fix:` line does not solve: [`fixes.md`](.agents/skills/rsysdsl-modeling/topics/fixes.md), then
   [`ERRORS.md`](.agents/skills/rsysdsl-modeling/references/ERRORS.md)
 - How to write one thing, in short: [`REFERENCE.md`](.agents/skills/rsysdsl-modeling/references/REFERENCE.md); long examples:

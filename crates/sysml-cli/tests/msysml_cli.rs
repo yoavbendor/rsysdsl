@@ -924,3 +924,33 @@ fn cli_check_tries_a_patch_from_standard_input_on_a_file() {
     assert_ne!(code, 0);
     assert!(out.contains("`-` can be given once"), "{out}");
 }
+
+#[test]
+fn cli_explain_says_what_a_code_of_a_finding_means() {
+    let run = |args: &[&str]| {
+        let out = Command::new(bin_path()).args(args).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.code().unwrap(), String::from_utf8(text).unwrap())
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (_, out) = check_stdin(dir.path(), &["-"], "pkg P { part A { attr m = 1.0 } }");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let code = report["diagnostics"][0]["code"].as_str().unwrap();
+    assert_eq!(code, "missing_unit", "{out}");
+
+    let (status, out) = run(&["explain", code]);
+    assert_eq!(status, 0, "{out}");
+    let told: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(told["codes"][0]["code"], "missing_unit");
+
+    let (status, out) = run(&["explain", "--format", "markdown"]);
+    assert_eq!(status, 0, "{out}");
+    assert!(
+        out.contains("## Network") && out.contains("`E001`"),
+        "{out}"
+    );
+
+    let (status, out) = run(&["explain", "unit"]);
+    assert_eq!(status, 2, "{out}");
+    assert!(out.contains("did you mean"), "{out}");
+}

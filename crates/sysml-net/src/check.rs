@@ -145,13 +145,10 @@ pub fn check_all(spec: &NetSpec) -> (Vec<Finding>, Option<crate::sim::BurstRepor
     let mut out = spec.findings.clone();
     out.extend(management_overload(spec));
     out.extend(processor_overload(spec));
-    match crate::sim::burst_bounds(spec) {
-        Ok(r) => {
-            out.extend(r.findings.iter().cloned());
-            (out, Some(r))
-        }
-        Err(_) => (out, None),
-    }
+    let bounds = crate::sim::burst_bounds(spec).ok();
+    out.extend(bounds.iter().flat_map(|r| r.findings.iter().cloned()));
+    sysml_ir::codes::assert_registered(out.iter().map(|f| f.check.as_str()));
+    (out, bounds)
 }
 
 /// Switches whose management controller cannot do the gPTP and background work it is given: from

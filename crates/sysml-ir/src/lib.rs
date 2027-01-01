@@ -9,6 +9,7 @@
 
 pub mod behavior;
 pub mod checked;
+pub mod codes;
 pub mod expr;
 mod formula;
 pub mod index;
