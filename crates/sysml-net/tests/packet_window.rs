@@ -6,8 +6,9 @@ use sysml_net::sim::fragment_sizes;
 use sysml_net::spec::IpVersion;
 use sysml_net::wire::{self, ipv4_of, ipv6_of, port_mac, Datagram, ETH_IPV4, ETH_IPV6};
 
-const PAYLOADS: [u32; 16] = [
-    1, 2, 3, 23, 24, 25, 100, 1471, 1472, 1473, 2000, 8192, 9000, 30001, 64000, 65000,
+/// Also the largest that fit in one IPv6 packet of 1500 B and one IPv4 packet of 9000 B.
+const PAYLOADS: [u32; 18] = [
+    1, 2, 3, 23, 24, 25, 100, 1452, 1471, 1472, 1473, 2000, 8192, 8972, 9000, 30001, 64000, 65000,
 ];
 const SRC_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x04, 0x00, 0x01];
 
@@ -87,7 +88,8 @@ fn window_is_the_prefix_of_the_wire_bytes() {
                     let fragmented = sizes.len() > 1;
                     for (frag, &size) in sizes.iter().enumerate() {
                         let reference = reference(&d, &udp, mtu, frag, tag, size);
-                        for depth in [64usize, 128, 2000] {
+                        // 45 ends within the UDP payload's metadata.
+                        for depth in [45usize, 64, 128, 300, 2000] {
                             let p = Packet::data(
                                 eth_for(&d, tag),
                                 &d,
@@ -331,6 +333,20 @@ fn whole_packets_keep_everything() {
     assert_eq!(p.bytes(), frame);
     assert_eq!(p.ethertype(), ETH_PTP);
     assert_eq!(p.dst_mac(), GPTP_MAC);
+}
+
+/// A frame as it is in memory: in one piece, or the header and the rest.
+#[test]
+fn the_pieces_of_a_frame_are_all_of_it() {
+    let bytes: Vec<u8> = (0..200u8).collect();
+    let whole = Packet::whole(bytes.clone());
+    assert_eq!(whole.segments(), Some((&bytes[..], &[][..])));
+    let shared = Packet::from_external(bytes.clone(), 64);
+    assert_eq!(shared.segments(), Some((&bytes[..64], &bytes[64..])));
+    // The rest of a stream's frame is only made when it is asked for.
+    let d = datagram(1000, false, 1);
+    let lazy = Packet::data(eth_for(&d, None), &d, 1500, 0, 1042, 64);
+    assert_eq!(lazy.segments(), None);
 }
 
 /// Measurement, not a check: building the fragments of a 64000 B IPv4 datagram lazily

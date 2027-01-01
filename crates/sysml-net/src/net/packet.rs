@@ -60,9 +60,7 @@ impl BufferPool {
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut buf) = free.pop() {
             buf.clear();
-            if buf.capacity() < capacity {
-                buf.reserve(capacity);
-            }
+            buf.reserve(capacity);
             buf
         } else {
             self.allocated.fetch_add(1, Ordering::Relaxed);
@@ -203,8 +201,9 @@ pub struct EthAddr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PayloadDesc {
     /// Fragment `frag` of a UDP datagram `d`, fragmented for `mtu`: enough to regenerate the
-    /// bytes past `tail_start` lazily.
+    /// bytes past `tail_start` lazily. `eth` is as the talker built it.
     Data {
+        eth: EthAddr,
         d: Datagram,
         mtu: u32,
         frag: usize,
@@ -223,7 +222,6 @@ pub struct Packet {
     window: Window,
     /// Frame length without FCS, after padding.
     wire_len: usize,
-    eth: EthAddr,
     payload: PayloadDesc,
     /// The datagram's UDP checksum (data packets), for the bytes past the window.
     udp_csum: u16,
@@ -286,28 +284,6 @@ fn min_header_len(bytes: &[u8]) -> usize {
     hdr.min(bytes.len())
 }
 
-fn parse_eth_addr(bytes: &[u8]) -> EthAddr {
-    match (bytes.get(0..6), bytes.get(6..12)) {
-        (Some(dst), Some(src)) => {
-            let tagged = bytes.get(12..14) == Some(&[0x81, 0x00][..]) && bytes.len() >= 16;
-            let tag = tagged.then(|| {
-                let tci = be16(bytes, 14);
-                ((tci >> 13) as u8, tci & 0x0fff)
-            });
-            EthAddr {
-                dst: dst.try_into().unwrap(),
-                src: src.try_into().unwrap(),
-                tag,
-            }
-        }
-        _ => EthAddr {
-            dst: [0; 6],
-            src: [0; 6],
-            tag: None,
-        },
-    }
-}
-
 impl Packet {
     /// Fragment `frag` of datagram `d`, padded to `wire_len` bytes (the simulator's frame bytes
     /// minus the FCS), keeping the first `depth` bytes. Headers present in the fragment are
@@ -342,8 +318,8 @@ impl Packet {
         Packet {
             window,
             wire_len: full,
-            eth,
             payload: PayloadDesc::Data {
+                eth,
                 d: *d,
                 mtu,
                 frag,
@@ -355,12 +331,10 @@ impl Packet {
 
     /// A packet whose whole frame is kept (its window is the frame).
     pub fn whole(bytes: Vec<u8>) -> Packet {
-        let eth = parse_eth_addr(&bytes);
         let wire_len = bytes.len();
         Packet {
             wire_len,
             window: Window::from_vec(bytes),
-            eth,
             payload: PayloadDesc::Whole,
             udp_csum: 0,
         }
@@ -385,13 +359,11 @@ impl Packet {
         let slice = &buf.as_slice()[range.clone()];
         let total = slice.len();
         let head_len = depth.max(min_header_len(slice)).min(total);
-        let eth = parse_eth_addr(slice);
         let window = Window::from_slice(&slice[..head_len]);
         let tail = PayloadSlice::new(buf, range.start + head_len..range.end)?;
         Ok(Packet {
             window,
             wire_len: total,
-            eth,
             payload: PayloadDesc::Shared(tail),
             udp_csum: 0,
         })
@@ -454,27 +426,18 @@ impl Packet {
                 out
             }
             PayloadDesc::Data {
+                eth,
                 d,
                 mtu,
                 frag,
                 tail_start,
             } => {
-                let l = layout(&self.eth, d, *mtu, *frag, self.udp_csum);
-                let tail_needed = self.wire_len.saturating_sub(self.window.len());
-                let orig_len = (l.head.len() + l.body_len)
-                    .max(*tail_start)
-                    .max(tail_start.saturating_add(tail_needed));
-                let orig = render(&l, d, orig_len);
-                let mut out = Vec::with_capacity(self.wire_len);
+                let l = layout(eth, d, *mtu, *frag, self.udp_csum);
                 let wlen = self.window.len().min(self.wire_len);
+                let original = render(&l, d, tail_start + self.wire_len - wlen);
+                let mut out = Vec::with_capacity(self.wire_len);
                 out.extend_from_slice(&self.window[..wlen]);
-                let rem = self.wire_len.saturating_sub(out.len());
-                if rem > 0 {
-                    let src = &orig[*tail_start..];
-                    let take = rem.min(src.len());
-                    out.extend_from_slice(&src[..take]);
-                    out.resize(self.wire_len, 0);
-                }
+                out.extend_from_slice(&original[*tail_start..]);
                 out
             }
         }
@@ -712,7 +675,7 @@ impl Packet {
         }
         self.window.splice_at_12(4, &[]);
         let new_len = (self.wire_len.saturating_sub(4)).max(60);
-        if self.tail_is_empty() && self.window.len() < new_len {
+        if self.tail_is_empty() {
             self.window.pad_tail_zeros(new_len);
         }
         self.wire_len = new_len;
@@ -721,10 +684,7 @@ impl Packet {
 
     /// Replace an optional 802.1Q tag with an 8-byte monitor envelope without copying the payload.
     pub(crate) fn wrap_mirror_envelope(&mut self, prefix: [u8; 6]) -> bool {
-        if self.wire_len < 14
-            || self.window.len() < 14
-            || matches!(self.ethertype(), 0x8100 | 0x88a8 | 0x9100)
-        {
+        if self.window.len() < 14 || matches!(self.ethertype(), 0x8100 | 0x88a8 | 0x9100) {
             return false;
         }
         let (remove_len, tci) = match self.vlan() {
@@ -761,7 +721,7 @@ impl Packet {
         };
         self.window.splice_at_12(8, insert);
         let new_len = (self.wire_len.saturating_sub(removed)).max(60);
-        if self.tail_is_empty() && self.window.len() < new_len {
+        if self.tail_is_empty() {
             self.window.pad_tail_zeros(new_len);
         }
         self.wire_len = new_len;
@@ -773,12 +733,13 @@ impl Packet {
             PayloadDesc::Whole => true,
             PayloadDesc::Shared(s) => s.is_empty(),
             PayloadDesc::Data {
+                eth,
                 d,
                 mtu,
                 frag,
                 tail_start,
             } => {
-                let l = layout(&self.eth, d, *mtu, *frag, self.udp_csum);
+                let l = layout(eth, d, *mtu, *frag, self.udp_csum);
                 l.head.len() + l.body_len <= *tail_start
             }
         }
@@ -787,9 +748,7 @@ impl Packet {
     /// The ethertype (0 if the window is too short).
     pub fn ethertype(&self) -> u16 {
         let o = self.eth_len();
-        self.window
-            .get(o - 2..o)
-            .map_or(0, |_| be16(&self.window, o - 2))
+        self.window.get(o - 2..o).map_or(0, |b| be16(b, 0))
     }
 
     /// TCAM-style match: `(window[offset+i] & mask[i]) == (value[i] & mask[i])` for every byte.
@@ -904,28 +863,18 @@ static FILL: [u8; 502] = {
 
 /// Write UDP datagram bytes `start..start + dst.len()` (UDP offsets) into `dst`.
 fn fill_udp(dst: &mut [u8], d: &Datagram, start: usize, csum: u16) {
-    let header = udp_header(d, csum);
-    let meta = meta(d);
-    let mlen = (d.payload as usize).min(24);
-    let mut k = 0;
-    let mut j = start;
-    while k < dst.len() && j < 8 {
-        dst[k] = header[j];
-        k += 1;
-        j += 1;
-    }
-    while k < dst.len() && j - 8 < mlen {
-        dst[k] = meta[j - 8];
-        k += 1;
-        j += 1;
-    }
-    if k < dst.len() {
-        // The fill `(i % 251)` for payload index i = j - 8, copied from a table in slices.
-        let mut v = (j - 8) % 251;
-        for chunk in dst[k..].chunks_mut(251) {
-            chunk.copy_from_slice(&FILL[v..v + chunk.len()]);
-            v = (v + chunk.len()) % 251;
-        }
+    let mut first = [0u8; 32];
+    first[..8].copy_from_slice(&udp_header(d, csum));
+    first[8..].copy_from_slice(&meta(d));
+    let known = 8 + (d.payload as usize).min(24);
+    let from = start.min(known);
+    let n = (known - from).min(dst.len());
+    dst[..n].copy_from_slice(&first[from..from + n]);
+    // The fill `(i % 251)` for payload index i, copied from a table in slices.
+    let mut v = (start + n - 8) % 251;
+    for chunk in dst[n..].chunks_mut(251) {
+        chunk.copy_from_slice(&FILL[v..v + chunk.len()]);
+        v = (v + chunk.len()) % 251;
     }
 }
 
@@ -1084,7 +1033,7 @@ impl PartialEq for Window {
 
 impl Window {
     fn zeroed(n: usize) -> Self {
-        if n <= DEFAULT_WINDOW && n <= u8::MAX as usize {
+        if n <= DEFAULT_WINDOW {
             Window::Inline {
                 b: [0; HEADROOM + DEFAULT_WINDOW],
                 start: HEADROOM as u8,
@@ -1100,158 +1049,87 @@ impl Window {
     }
 
     fn from_slice(src: &[u8]) -> Self {
-        let n = src.len();
-        if n <= DEFAULT_WINDOW && n <= u8::MAX as usize {
-            let mut b = [0; HEADROOM + DEFAULT_WINDOW];
-            b[HEADROOM..HEADROOM + n].copy_from_slice(src);
-            Window::Inline {
-                b,
-                start: HEADROOM as u8,
-                len: n as u8,
-            }
-        } else {
-            let mut b = Vec::with_capacity(HEADROOM + n);
-            b.resize(HEADROOM, 0);
-            b.extend_from_slice(src);
-            Window::Heap {
-                b,
-                start: HEADROOM,
-                len: n,
-            }
-        }
+        let mut window = Self::zeroed(src.len());
+        window.copy_from_slice(src);
+        window
     }
 
     fn from_vec(bytes: Vec<u8>) -> Self {
         if bytes.len() <= DEFAULT_WINDOW {
-            Self::from_slice(&bytes)
-        } else {
-            let len = bytes.len();
-            Window::Heap {
-                b: bytes,
-                start: 0,
-                len,
-            }
+            return Self::from_slice(&bytes);
         }
+        let len = bytes.len();
+        let (b, start) = (bytes, 0);
+        Window::Heap { b, start, len }
     }
 
-    /// Replace `remove_len` bytes at offset 12 with `insert`, using leading headroom to avoid
-    /// allocation on grows and shifting the 12-byte MAC prefix right on shrinks.
+    /// The same bytes in a buffer of their own that can grow, with all of the headroom.
+    fn move_to_heap(&mut self) {
+        let len = self.len();
+        let mut b = Vec::with_capacity(HEADROOM + len);
+        b.resize(HEADROOM, 0);
+        b.extend_from_slice(self);
+        let start = HEADROOM;
+        *self = Window::Heap { b, start, len };
+    }
+
+    /// Replace `remove_len` bytes at offset 12 with `insert` (at most [`HEADROOM`]). Only the 12
+    /// bytes before them move: into the headroom, or back. What follows stays where it is.
     fn splice_at_12(&mut self, remove_len: usize, insert: &[u8]) {
-        let cur_len = self.len();
-        debug_assert!(cur_len >= 12 + remove_len);
-        let grow = insert.len() as isize - remove_len as isize;
+        debug_assert!(self.len() >= 12 + remove_len);
+        if self.start() + remove_len < insert.len() {
+            self.move_to_heap();
+        }
+        let old = self.start();
+        let new = old + remove_len - insert.len();
+        let len = self.len() + insert.len() - remove_len;
+        let b = match self {
+            Window::Inline { b, start, len: l } => {
+                (*start, *l) = (new as u8, len as u8);
+                &mut b[..]
+            }
+            Window::Heap { b, start, len: l } => {
+                (*start, *l) = (new, len);
+                &mut b[..]
+            }
+        };
+        b.copy_within(old..old + 12, new);
+        b[new + 12..][..insert.len()].copy_from_slice(insert);
+    }
+
+    fn start(&self) -> usize {
         match self {
-            Window::Inline { b, start, len } => {
-                let s = *start as usize;
-                let l = *len as usize;
-                if grow > 0 {
-                    let delta = grow as usize;
-                    if s >= delta && l + delta <= u8::MAX as usize {
-                        let new_s = s - delta;
-                        b.copy_within(s..s + 12, new_s);
-                        b[new_s + 12..new_s + 12 + insert.len()].copy_from_slice(insert);
-                        *start = new_s as u8;
-                        *len = (l + delta) as u8;
-                        return;
-                    }
-                    let new_len = l + delta;
-                    let mut v = Vec::with_capacity(HEADROOM + new_len);
-                    v.resize(HEADROOM, 0);
-                    v.extend_from_slice(&b[s..s + 12]);
-                    v.extend_from_slice(insert);
-                    v.extend_from_slice(&b[s + 12 + remove_len..s + l]);
-                    *self = Window::Heap {
-                        b: v,
-                        start: HEADROOM,
-                        len: new_len,
-                    };
-                } else if grow == 0 {
-                    b[s + 12..s + 12 + insert.len()].copy_from_slice(insert);
-                } else {
-                    let shrink = (-grow) as usize;
-                    let new_s = s + shrink;
-                    b.copy_within(s..s + 12, new_s);
-                    if !insert.is_empty() {
-                        b[new_s + 12..new_s + 12 + insert.len()].copy_from_slice(insert);
-                    }
-                    *start = new_s as u8;
-                    *len = (l - shrink) as u8;
-                }
-            }
-            Window::Heap { b, start, len } => {
-                let s = *start;
-                let l = *len;
-                if grow > 0 {
-                    let delta = grow as usize;
-                    if s >= delta {
-                        let new_s = s - delta;
-                        b.copy_within(s..s + 12, new_s);
-                        b[new_s + 12..new_s + 12 + insert.len()].copy_from_slice(insert);
-                        *start = new_s;
-                        *len = l + delta;
-                        return;
-                    }
-                    let new_len = l + delta;
-                    let mut v = Vec::with_capacity(HEADROOM + new_len);
-                    v.resize(HEADROOM, 0);
-                    v.extend_from_slice(&b[s..s + 12]);
-                    v.extend_from_slice(insert);
-                    v.extend_from_slice(&b[s + 12 + remove_len..s + l]);
-                    *b = v;
-                    *start = HEADROOM;
-                    *len = new_len;
-                } else if grow == 0 {
-                    b[s + 12..s + 12 + insert.len()].copy_from_slice(insert);
-                } else {
-                    let shrink = (-grow) as usize;
-                    let new_s = s + shrink;
-                    b.copy_within(s..s + 12, new_s);
-                    if !insert.is_empty() {
-                        b[new_s + 12..new_s + 12 + insert.len()].copy_from_slice(insert);
-                    }
-                    *start = new_s;
-                    *len = l - shrink;
-                }
-            }
+            Window::Inline { start, .. } => usize::from(*start),
+            Window::Heap { start, .. } => *start,
         }
     }
 
     /// Zero-extend the window to at least `min_len` bytes.
     fn pad_tail_zeros(&mut self, min_len: usize) {
-        if self.len() >= min_len {
+        let (from, to) = (self.start() + self.len(), self.start() + min_len);
+        if from >= to {
             return;
         }
         match self {
-            Window::Inline { b, start, len } => {
-                let s = *start as usize;
-                let l = *len as usize;
-                if s + min_len <= b.len() && min_len <= u8::MAX as usize {
-                    b[s + l..s + min_len].fill(0);
-                    *len = min_len as u8;
-                } else {
-                    let mut v = Vec::with_capacity(HEADROOM + min_len);
-                    v.resize(HEADROOM, 0);
-                    v.extend_from_slice(&b[s..s + l]);
-                    v.resize(HEADROOM + min_len, 0);
-                    *self = Window::Heap {
-                        b: v,
-                        start: HEADROOM,
-                        len: min_len,
-                    };
-                }
+            Window::Inline { b, len, .. } if to <= b.len() => {
+                b[from..to].fill(0);
+                *len = min_len as u8;
             }
-            Window::Heap { b, start, len } => {
-                let need = *start + min_len;
-                if b.len() < need {
-                    b.resize(need, 0);
-                } else {
-                    b[*start + *len..need].fill(0);
-                }
+            Window::Inline { .. } => {
+                self.move_to_heap();
+                self.pad_tail_zeros(min_len);
+            }
+            Window::Heap { b, len, .. } => {
+                b.truncate(from);
+                b.resize(to, 0);
                 *len = min_len;
             }
         }
     }
 }
+
+// The start and the length of a window in place are kept in a byte each.
+const _: () = assert!(HEADROOM + DEFAULT_WINDOW <= u8::MAX as usize);
 
 impl std::ops::Deref for Window {
     type Target = [u8];
@@ -1279,46 +1157,4 @@ impl std::ops::DerefMut for Window {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn headroom_overflow_falls_back_to_heap_preserving_shared_payload() {
-        let mut raw = vec![0u8; 1540];
-        raw[0..6].copy_from_slice(&[0x01, 0x00, 0x5e, 1, 2, 3]);
-        raw[6..12].copy_from_slice(&[0x02, 0, 0, 0, 0, 1]);
-        raw[12..14].copy_from_slice(&[0x08, 0x00]);
-        for (i, b) in raw[14..].iter_mut().enumerate() {
-            *b = i as u8;
-        }
-        let pool = BufferPool::new(4);
-        let mut buf = pool.acquire(raw.len());
-        buf.extend_from_slice(&raw);
-        let shared = pool.wrap(buf);
-        let mut pkt =
-            Packet::from_shared(Arc::clone(&shared), 0..raw.len(), DEFAULT_WINDOW).unwrap();
-        assert!(matches!(pkt.window, Window::Inline { .. }));
-        // Grow by 5 * 4 = 20 B (> HEADROOM = 16 B) to force Inline -> Heap fallback.
-        for tag in 1u16..=5 {
-            pkt.window.splice_at_12(0, &[0x81, 0x00, 0x00, tag as u8]);
-            pkt.wire_len += 4;
-            assert!(Arc::ptr_eq(pkt.payload_buf().unwrap(), &shared));
-        }
-        assert!(matches!(pkt.window, Window::Heap { .. }));
-        assert_eq!(pkt.wire_len(), raw.len() + 20);
-        let out = pkt.bytes();
-        assert_eq!(&out[0..12], &raw[0..12]);
-        assert_eq!(&out[32..], &raw[12..]);
-        // Trigger a second Heap overflow (> HEADROOM again) and verify it re-allocates cleanly.
-        for tag in 6u16..=10 {
-            pkt.window.splice_at_12(0, &[0x81, 0x00, 0x00, tag as u8]);
-            pkt.wire_len += 4;
-            assert!(Arc::ptr_eq(pkt.payload_buf().unwrap(), &shared));
-        }
-        assert_eq!(pkt.wire_len(), raw.len() + 40);
-        let out2 = pkt.bytes();
-        assert_eq!(&out2[52..], &raw[12..]);
-        drop((pkt, shared));
-        assert_eq!(pool.stats().recycled, 1);
-    }
-}
+mod tests;
