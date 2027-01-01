@@ -191,11 +191,7 @@ fn dotted(tokens: &[Token]) -> Vec<String> {
             [Token {
                 kind: Tok::Sym('.'),
                 ..
-            }, next @ ..]
-                if !dotted(next).is_empty() =>
-            {
-                rest = next
-            }
+            }, next @ ..] => rest = next,
             _ => break,
         }
     }

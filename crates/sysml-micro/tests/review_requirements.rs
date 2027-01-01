@@ -838,6 +838,10 @@ fn the_same_source_is_no_copy() {
     assert_eq!(copies("Source: contract, section 3, page 12", ""), 0);
     assert_eq!(copies("The motor stops at once", ""), 1);
     assert_eq!(copies("The motor stops at once", "refines R1"), 0);
+    let text = "The motor stops at once";
+    let computed = of(2, text, "").replace("{ }", "{ require time <= 2.0 [s] }");
+    let found = as_written(&[&of(1, text, ""), &computed]).findings;
+    assert!(found.iter().any(|f| code(f) == "req_copy"), "{found:#?}");
 }
 
 #[test]
@@ -883,6 +887,11 @@ fn the_parts_of_a_whole() {
         low(2, "Battery", "mass", 2.0),
     );
     let frame = low(3, "Frame", "mass", 2.5);
+    // Of two that are as strict, the first one is named.
+    let same = low(4, "Battery", "mass", 4.0);
+    let found = review(&[WHOLE, &loose, &same, &frame]).findings;
+    let found = found.iter().find(|f| code(f) == "req_parts_exceed_whole");
+    assert_eq!(found.unwrap().with[0].label, "R-11");
     assert_eq!(
         is_too_much(&[loose.clone(), tight.clone(), frame.clone()]),
         None

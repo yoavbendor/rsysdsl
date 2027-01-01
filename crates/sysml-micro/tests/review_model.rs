@@ -121,6 +121,64 @@ req Same "R-5" on Ship { attr plain = 1.0 [1]; require plain <= 2.0 and Ship.siz
     );
 }
 
+/// Each thing that is exposed keeps its name, and so does a value under the name that it is bound to.
+#[test]
+fn names_that_stay() {
+    becomes(
+        r#"pkg P {
+req A "R-1" on Lamp { exposes light, Fan.speed; require light <= 9.0 [W] }
+req B "R-2" on Lamp { exposes light, heat; require Lid.size <= 9.0 [m] }
+}"#,
+        r#"pkg P {
+req A "R-1" on Lamp { exposes light, Fan.speed; require light <= 9.0 [W] }
+req B "R-2" on Lamp {
+    attr Lid_size = 0.0 [m];
+    exposes light, heat; require Lid_size <= 9.0 [m] }
+
+  abstract part Lamp @tbd("named by R-1, R-2, not designed yet") {
+    out attr heat = TBD("limited by R-2") [TBD("no requirement says its unit")];
+    out attr light = TBD("limited by R-1, R-2") [W];
+  }
+
+  abstract part Fan @tbd("named by R-1, not designed yet") {
+    out attr speed = TBD("limited by R-1") [TBD("no requirement says its unit")];
+  }
+
+  abstract part Lid @tbd("named by R-2, not designed yet") {
+    attr size = TBD("limited by R-2") [m];
+  }
+}"#,
+    );
+    let bound = review(
+        "pkg P { part Box { attr own = 6.0 [kg]; attr more = 1.0 [kg]; satisfy A id: \"R-1\" (bind level = own) }
+req A \"R-1\" { attr level = 0.0 [kg]; require Box.own <= 5.0 [kg] and Box.more <= 3.0 [kg] } }",
+    );
+    let line = "require level <= 5.0 [kg] and Box_more <= 3.0 [kg]";
+    assert!(bound.model.contains(line), "{}", bound.model);
+}
+
+/// A kind of person that another package has.
+#[test]
+fn a_person_of_another_package() {
+    let text = "pkg Q { part Pilot {} }
+pkg P { req A \"R-1\" on Ship { stakeholder who : Q::Pilot; require size <= 3.0 [m] } }";
+    let model = review(text).model;
+    assert!(!model.contains("abstract part Q"), "{model}");
+}
+
+/// By mistake each is a kind of the other.
+#[test]
+fn kinds_of_each_other() {
+    let text = "pkg P { part A :> B {} part B :> A {}
+req R \"R-1\" on A { require x.y <= 3.0 [m] and z <= 3.0 [m] } }";
+    let names: Vec<_> = review(text).items[0]
+        .values
+        .iter()
+        .map(|v| v.name.clone())
+        .collect();
+    assert_eq!(names, ["x.y", "z"]);
+}
+
 /// What is said of it in the line of its package does not change whose it is.
 #[test]
 fn a_requirement_in_the_line_of_its_package() {
@@ -225,8 +283,48 @@ part Box { attr x = 1.0 [baz] }
     assert_eq!(of_line(3), ["power <= 4.0 [fuu]"]);
     assert_eq!(of_line(4).len(), 1);
     // Nothing is told of what the review added itself.
-    let added = |f: &&Finding| f.diagnostic.element.contains("Battery");
+    let added = |f: &&Finding| {
+        let element = &f.diagnostic.element;
+        element.starts_with("P::Motor") || element.starts_with("P::Battery")
+    };
     assert_eq!(review.findings.iter().filter(added).count(), 0);
+}
+
+/// Also where the names in the model are shorter than those in the text, and where something was added.
+#[test]
+fn a_finding_between_names_that_change() {
+    let text = r#"pkg P {
+req A "R-1" on Motor { require Motor.arm.size <= 3.0 [foo]; require Motor.arm.width <= 1.0 [bar]; require Motor.arm.depth >= 1.0 [baz] }
+}"#;
+    let review = review(text);
+    let found = review
+        .findings
+        .iter()
+        .filter(|f| f.diagnostic.code == "bad_unit_symbol");
+    let found: Vec<_> = found
+        .map(|f| marked(text, f))
+        .filter(|m| !m.is_empty())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "Motor.arm.size <= 3.0 [foo]",
+            "Motor.arm.width <= 1.0 [bar]",
+            "Motor.arm.depth >= 1.0 [baz]"
+        ]
+    );
+    // What was added stands behind the bracket that it was added to.
+    let places = review
+        .findings
+        .iter()
+        .map(|f| (f.diagnostic.col_start, f.diagnostic.col_end));
+    let bracket = Some(text.lines().nth(1).unwrap().find('{').unwrap() + 2);
+    let added = places.filter(|(start, end)| start == end && start.is_some());
+    assert!(
+        added.into_iter().all(|(start, _)| start == bracket),
+        "{:#?}",
+        review.findings
+    );
 }
 
 fn units(reqs: &str) -> Vec<(String, String)> {
@@ -262,6 +360,8 @@ fn the_unit_of_a_value() {
         ("x <= limit / limit", ""),
         ("limit <= sqrt(x)", ""),
         ("x <= sqrt(limit)", ""),
+        ("x <= limit * other", ""),
+        ("x <= other * limit", ""),
         ("x * limit <= 3.0 [V]", ""),
         ("limit / x <= 3.0 [V]", ""),
     ] {
@@ -297,6 +397,19 @@ fn the_unit_that_a_design_says() {
     assert_eq!(of(bound, "y"), "A");
 }
 
+/// A count that the design gives is no voltage.
+#[test]
+fn a_count_has_the_unit_one() {
+    let text = "pkg P { part Box { attr count = 3.0 [1] }
+req A \"R-1\" on Box { require x <= count }
+req B \"R-2\" on Box { require x <= 3.0 [V] } }";
+    let found = review(text).findings;
+    let other = found
+        .iter()
+        .filter(|f| f.diagnostic.code == "req_other_quantity");
+    assert_eq!(other.count(), 1, "{found:#?}");
+}
+
 /// Each pair of which nothing says the unit is asked for once, wherever it stands.
 #[test]
 fn a_question_for_the_unit() {
@@ -321,6 +434,11 @@ fn a_question_for_the_unit() {
     ] {
         assert_eq!(asked(formula), count, "{formula}");
     }
+    // The design has one of the two.
+    let design =
+        "pkg P {\npart Box { attr isHot = true }\nreq A \"R-1\" on Box { require isHot == x }\n}";
+    let found = review(design).findings;
+    assert!(found.iter().all(|f| f.diagnostic.code != "req_no_unit"));
 }
 
 /// Whose value a name is.

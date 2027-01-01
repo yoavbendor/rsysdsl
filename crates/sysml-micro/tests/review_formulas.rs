@@ -61,6 +61,8 @@ fn a_limit_is_the_same_in_every_way_to_write_it() {
         "mass <= (2500.0 [g] * 2.0) [g]",
         "mass <= (10000.0 [g] / 2.0) [g]",
         "mass <= (2.0 * 2500.0 [g]) [g]",
+        "mass <= (10000.0 / 2.0 [1]) [g]",
+        "mass <= (10000.0 * 0.5 [1]) [g]",
         "mass - mass + mass <= 5.0 [kg]",
         "not (mass > 5.0 [kg])",
         "not (not (mass <= 5.0 [kg]))",
@@ -80,6 +82,10 @@ fn a_limit_in_an_attribute_of_the_requirement() {
     assert_eq!(limit("attr limit = 5000.0 [g];"), AT_MOST_5);
     assert_eq!(limit("attr limit = 2.0 * 2500.0 [g];"), AT_MOST_5);
     assert_eq!(
+        limit("attr share = 0.5 [1]; attr limit = 10000.0 * share [g];"),
+        AT_MOST_5
+    );
+    assert_eq!(
         limit("attr half = 2.5 [kg]; attr limit = 2.0 * half [kg];"),
         AT_MOST_5
     );
@@ -90,6 +96,40 @@ fn a_limit_in_an_attribute_of_the_requirement() {
     assert_eq!(limit("attr limit = limit [kg];"), NOT_READ);
     let total = "attr total = mass + 0.0 [g]; require total <= 5000.0 [g]";
     assert_eq!(leaves(total), AT_MOST_5);
+}
+
+/// 10 in 2 ms are 5000 in a second, and that is not to be taken for kHz once more.
+#[test]
+fn a_rate_is_computed_once() {
+    let review = battery("require rate <= (10.0 / 2.0 [ms]) [kHz]");
+    let high = value(&review, "rate").high.as_ref().unwrap();
+    let unit = &value(&review, "rate").unit;
+    let hertz = if unit == "kHz" { 1000.0 } else { 1.0 };
+    assert!((high.at * hertz - 5000.0).abs() < 1e-6, "{high:?} {unit}");
+}
+
+/// A value of the requirement that is 0, and that nothing binds to a design.
+#[test]
+fn a_requirement_that_measures_nothing() {
+    let found = |body: &str| {
+        let text = format!("req A \"R-1\" on Tank {{ {body} }}");
+        let found = codes(&text).into_iter();
+        found.filter(|c| c == "req_measures_nothing").count()
+    };
+    let load = "attr load = 0.0 [kg]; attr limit = 5.0 [kg]; require ";
+    for formula in [
+        "load <= limit",
+        "limit >= load",
+        "not (load > limit)",
+        "load <= limit and isOn",
+        "isOn or load <= limit",
+    ] {
+        assert_eq!(found(&format!("{load}{formula}")), 1, "{formula}");
+    }
+    assert_eq!(found(&format!("{load}mass <= load")), 0);
+    let measured = "attr load = 0.0 [kg] @evidence; require load <= 5.0 [kg]";
+    assert_eq!(found(measured), 0);
+    assert_eq!(found("attr load = 3.0 [kg]; require load <= 5.0 [kg]"), 0);
 }
 
 #[test]
@@ -326,6 +366,7 @@ fn a_design_meets_a_limit_or_not() {
             true,
         ),
         // It is computed.
+        ("-6.0 [kg]", ">= 0.0 [kg]", false),
         ("-(-6.0) [kg]", "<= 5.0 [kg]", false),
         ("-(-6.0) [kg]", "<= 6.0 [kg]", true),
         ("cell + cell + cell [kg]", "<= 5.0 [kg]", false),

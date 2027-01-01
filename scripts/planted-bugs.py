@@ -65,6 +65,19 @@ CHECKED = (
         "small_mistakes",
     ],
 )
+# What the review of requirements says, and what a requirement is about.
+REVIEW = (
+    "sysml-micro",
+    [
+        "review_requirements",
+        "review_formulas",
+        "review_model",
+        "observability",
+        "requirements_on_a_part",
+        "analyze_via_msysml",
+    ],
+)
+
 CORE = {
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
@@ -104,6 +117,21 @@ CORE = {
     "crates/sysml-sim/src/bfs.rs": ("sysml-sim", []),
     "crates/sysml-analyze/src/ir_behavior.rs": ("sysml-micro", ["shared_planted_errors"]),
     "crates/sysml-analyze/src/freeze.rs": ("sysml-micro", ["shared_planted_errors"]),
+    "crates/sysml-micro/src/review/amounts.rs": REVIEW,
+    "crates/sysml-micro/src/review/applies.rs": REVIEW,
+    "crates/sysml-micro/src/review/compare.rs": REVIEW,
+    "crates/sysml-micro/src/review/complete.rs": REVIEW,
+    "crates/sysml-micro/src/review/levels.rs": REVIEW,
+    "crates/sysml-micro/src/review/limits.rs": REVIEW,
+    "crates/sysml-micro/src/review/mod.rs": REVIEW,
+    "crates/sysml-micro/src/review/names.rs": REVIEW,
+    "crates/sysml-micro/src/review/observe.rs": REVIEW,
+    "crates/sysml-micro/src/review/reqs.rs": REVIEW,
+    "crates/sysml-micro/src/review/tests_of.rs": REVIEW,
+    "crates/sysml-micro/src/review/words.rs": REVIEW,
+    "crates/sysml-micro/src/observable.rs": REVIEW,
+    "crates/sysml-micro/src/subject.rs": REVIEW,
+    "crates/sysml-micro/src/safety_labels.rs": REVIEW,
     # A network as text: what is read wrong here is simulated wrong, and passes.
     "crates/sysml-micro/src/net_block.rs": ("sysml-micro", []),
     "crates/sysml-net/src/net/text/line.rs": NETWORK_TEXT,
