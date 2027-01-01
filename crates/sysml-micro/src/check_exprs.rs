@@ -127,7 +127,7 @@ pub(crate) fn truths<'a>(
     are.filter_map(move |a| Some(format!("{prefix}{}", a.known_as()?)))
 }
 
-/// Values that are written as a formula (`attr p = u * i [W]`).
+/// What is written as a value: a formula (`attr p = u * i [W]`), a name, or true or false.
 fn check_values<'a>(
     idx: &SymIndex<'a>,
     calcs: &'a CalcSigs,
@@ -140,9 +140,6 @@ fn check_values<'a>(
         let (Some(name), Some(value)) = (a.known_as(), &a.value) else {
             continue;
         };
-        if !is_formula(a, value) {
-            continue;
-        }
         let elem = &format!("{owner}::{name}");
         let code = "mixed_units_value";
         let mut infer = Infer {
@@ -153,18 +150,41 @@ fn check_values<'a>(
             elem,
             diags,
         };
-        let got = infer.formula(value);
-        let declared = unit_named(a.unit.as_deref());
-        infer.same("=", (name, declared), (value.as_str(), got));
+        if is_formula(a, value) {
+            let got = infer.formula(value);
+            let declared = unit_named(a.unit.as_deref());
+            infer.same("=", (name, declared), (value.as_str(), got));
+        } else if a.type_name.as_deref() == Some("Boolean") {
+            infer.condition(value);
+        } else {
+            infer.formula(value);
+        }
+        if let (false, Some(unit)) = (is_of_numbers(a, value), stray_unit(a)) {
+            infer.error(
+                "unit_of_no_number",
+                format!(
+                    "`{}` is no number, but it has the unit `[{unit}]`",
+                    value.as_str()
+                ),
+                "remove the unit, or give a number",
+            );
+        }
     }
 }
 
 /// Whether `value` is computed: not a number, a text, or a value of an enumeration.
 pub(crate) fn is_formula(a: &AttributeUsage, value: &Formula) -> bool {
-    let is_number = matches!(a.type_name.as_deref(), None | Some("Real" | "Integer"));
-    is_number
+    is_of_numbers(a, value) && number(value).is_none()
+}
+
+fn is_of_numbers(a: &AttributeUsage, value: &Formula) -> bool {
+    matches!(a.type_name.as_deref(), None | Some("Real" | "Integer"))
         && !matches!(value.tree(), Ok(Expr::Str(_) | Expr::Bool(_)))
-        && number(value).is_none()
+}
+
+/// A unit that says something: `[1]` is none.
+fn stray_unit(a: &AttributeUsage) -> Option<&str> {
+    a.unit.as_deref().filter(|unit| *unit != "1")
 }
 
 /// The number that `value` is, if it is one: `5.0`, `-5.0`.

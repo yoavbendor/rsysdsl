@@ -490,3 +490,59 @@ fn not_needs_brackets() {
         assert!(found.fix.contains("not (t > 3.0)"), "{found:#?}");
     }
 }
+
+/// The problem of each finding of the quick check in an attribute of a part, and how to repair it.
+fn in_value(attr: &str) -> Vec<String> {
+    let text = format!(
+        "pkg P {{ enum Mode {{ Off, On, Standby }}\npart A {{ attr isOn : Boolean = true; attr m = 1.0 [kg]\nattr {attr}\n}} }}"
+    );
+    let report = sysml_micro::MicroSession::new().apply_patch(&text, false);
+    let errors = report.diagnostics.iter().filter(|d| d.line == Some(3));
+    let errors = errors.filter(|d| format!("{:?}", d.severity) == "Error");
+    errors
+        .map(|d| format!("{} -> {}", d.problem, d.fix))
+        .collect()
+}
+
+#[test]
+fn a_value_that_is_no_number_is_read_too() {
+    for good in [
+        "x : Boolean = isOn",
+        "x : Boolean = not isOn and m > 2.0 [kg]",
+        "x : Boolean = (m > 2000.0 [g]) or m < 0.5 [kg]",
+        "x : Boolean = TBD(\"open\")",
+        "x : Boolean",
+        "x : String = \"a b\"",
+        "x : Mode = Mode::Off",
+        "x = true [1]",
+        "x : Mode = P::Mode::Off",
+    ] {
+        assert_eq!(in_value(good), Vec::<String>::new(), "{good}");
+    }
+    for (bad, said) in [
+        ("x : Boolean = isOm", "unknown field `isOm`"),
+        ("x : Boolean = m", "`m` is a value, not true or false"),
+        ("x : Boolean = m > 2.0 [W]", "mismatch"),
+        ("x : Boolean = m > 2.0 [W] and isOn", "mismatch"),
+        ("x : Mode = Mode::On [kg]", "`Mode::On` is no number"),
+        ("x = true [kg]", "`true` is no number"),
+        ("x : Boolean = true 5", "`true 5` cannot be read"),
+        ("x : String = nobody", "unknown field `nobody`"),
+        ("x : String = \"a\" \"b\"", "cannot be read"),
+        ("x : Mode = Off", "did you mean `Mode::Off`?"),
+        ("x : Mode = Mode::Of", "did you mean `Mode::Off`?"),
+        ("x : Mode = Mode::Standbi", "did you mean `Mode::Standby`?"),
+        ("x : Mode = Mode::Broken", "declare the attribute"),
+    ] {
+        let found = in_value(bad);
+        assert!(
+            found.len() == 1 && found[0].contains(said),
+            "{bad}: {found:#?}"
+        );
+    }
+    let empty = sysml_micro::MicroSession::new()
+        .apply_patch("pkg P { part A { attr x : Boolean = } }", false);
+    assert!(empty.diagnostics[0]
+        .problem
+        .contains("write `true`, `false`, or a comparison"));
+}

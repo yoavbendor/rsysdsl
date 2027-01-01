@@ -95,6 +95,7 @@ pub const GROUPS: &[Group] = &[
         name: "Values and units",
         codes: codes! {
             "missing_unit" "A number has no unit, so nothing can check it." "Add `[kg]`, `[W]`, ..., `[1]` for a plain number, or `[TBD(\"reason\")]`.";
+            "unit_of_no_number" "Something that is no number has a unit." "Remove the unit, or give a number.";
             "bad_unit_symbol" "A unit is not known." "Use an SI symbol, or add `@custom_unit(\"reason\")`.";
             "bad_unit_not_in_omg" "A unit is not in the SI library of SysML." "Use the unit that the message names, and convert the value.";
             "bad_redefinition_unit" "An inherited value is redefined as another quantity." "Give the value in the inherited unit, or declare it under another name.";

@@ -390,6 +390,24 @@ Right:
 pkg P { part A { attr m = 1.0 [kg] } }
 ```
 
+### `unit_of_no_number`
+
+Something that is no number has a unit.
+
+fix: Remove the unit, or give a number.
+
+Wrong:
+
+```msysml
+pkg P { part Door { attr isOpen = true [kg] } }
+```
+
+Right:
+
+```msysml
+pkg P { part Door { attr isOpen = true } }
+```
+
 ### `bad_unit_symbol`
 
 A unit is not known.

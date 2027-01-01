@@ -441,7 +441,10 @@ pub(crate) fn parse_attr_decl(
     };
     let mut value = AttrValue::None;
     if c.eat_sym('=') {
-        value = parse_attr_value(c)?;
+        value = match type_name.as_deref() {
+            Some("Boolean") => parse_truth(c)?,
+            _ => parse_attr_value(c)?,
+        };
     }
     let unit = parse_opt_unit(c)?;
     let (mut custom_unit, mut budget_role, mut budget_aggregate, mut is_evidence) =
@@ -498,6 +501,20 @@ pub(crate) fn parse_opt_attr(
     let mut attr = parse_attr_decl(c, direction, doc.clone())?;
     attr.is_private = is_private;
     Ok(Some(attr))
+}
+
+/// What is true or false has no unit: in `mass > 2.0 [kg]` it is that of the number.
+fn parse_truth(c: &mut Cursor) -> Result<AttrValue, (usize, String)> {
+    let start = c.pos;
+    if c.eat_kw("TBD") {
+        c.pos = start;
+        return parse_attr_value(c);
+    }
+    let expr = parse_calc_expr(c, &[';', '}', ','])?;
+    if expr.trim().is_empty() {
+        return c.err("no value after `=`: write `true`, `false`, or a comparison");
+    }
+    Ok(AttrValue::Expr(expr))
 }
 
 pub(crate) fn parse_attr_value(c: &mut Cursor) -> Result<AttrValue, (usize, String)> {

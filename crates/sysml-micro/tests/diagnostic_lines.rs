@@ -50,6 +50,10 @@ fn what_is_wrong_is_marked_and_nothing_before_it() {
         "pkg P {\n  req R \"R1\" {\n    attr p = 1.0 [W]\n    /// Not more.\n    require q <= p // here\n  }\n}",
         "bad_constraint_field",
     );
+    at_marked_line(
+        "pkg P {\n  part A { attr y = 1.0 [W] }\n  action Go(a: &mut A) {\n    /// Of zz.\n    a.zz = 1.0 // here\n  }\n}",
+        "unknown_action_field",
+    );
 }
 
 #[test]

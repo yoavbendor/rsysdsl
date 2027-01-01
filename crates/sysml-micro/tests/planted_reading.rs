@@ -281,6 +281,7 @@ attr v : String = \"b\"
         assert!(text.contains(doc), "no {doc}\n{text}");
     }
     assert!(text.contains("abs(- 2.0)"), "{text}");
+    assert!(text.contains("y : Boolean default true {"), "{text}");
 }
 
 #[test]
@@ -318,9 +319,20 @@ step Done
 fn what_is_open_says_so_in_sysml() {
     for tag in ["@tbd", "@TBD"] {
         let text = sysml(&format!(
-            "pkg P {{ part A {tag}(\"no supplier yet\") {{}} }}"
+            "pkg P {{
+port Plug {tag}(\"open plug\") {{}}
+item Water {tag}(\"open water\") {{}}
+interface Link {tag}(\"open link\") {{ end a : Plug end b : ~Plug }}
+part A {tag}(\"open part\") {{ port p : Plug }}
+part B {{ port p : ~Plug }}
+part W {{ part a : A part b : B connect a.p -> b.p {tag}(\"open wire\") }}
+state S on A {tag}(\"open state\") {{ initial off mode off }}
+}}"
         ));
-        assert!(text.contains("no supplier yet"), "{text}");
+        for what in ["plug", "water", "link", "part", "wire", "state"] {
+            let reason = format!("reason = \"open {what}\"");
+            assert!(text.contains(&reason), "no {reason}\n{text}");
+        }
     }
     let report = check("pkg P { part A @tbd() {} }");
     let found = report
