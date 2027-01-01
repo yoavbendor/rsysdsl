@@ -862,6 +862,22 @@ fn payload_slice_and_pool_grow() {
     let s2 = PayloadSlice::new(Arc::clone(&backing), 20..120).unwrap();
     assert_eq!(s1, s2);
     assert_eq!(s1.range(), 20..120);
+
+    // The same bytes in another buffer are equal, and not the same place.
+    let copy = PayloadBuf::new((0u8..200).collect());
+    let same = PayloadSlice::new(Arc::clone(&copy), 20..120).unwrap();
+    assert!(s1 == same && !s1.ptr_eq(&same) && s1.ptr_eq(&s2));
+    assert!(s1 != PayloadSlice::new(Arc::clone(&copy), 21..121).unwrap());
+    assert!(*copy == *backing && *copy != *PayloadBuf::new(vec![0; 200]));
+    assert!(!copy.is_empty() && !s1.is_empty());
+    assert!(PayloadSlice::new(copy, 7..7).unwrap().is_empty());
+
+    // A pool keeps as many buffers as it was told to.
+    let pool = BufferPool::new(1);
+    let two = [pool.wrap(vec![1]), pool.wrap(vec![2])];
+    drop(two);
+    let stats = pool.stats();
+    assert_eq!((stats.retained, stats.recycled), (1, 1));
 }
 
 #[test]

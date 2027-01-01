@@ -45,6 +45,14 @@ SWITCH_CPU = (
         *["cut_through", "service_discovery"],
     ],
 )
+# What is in a frame, and what a switch's rules do with it.
+FRAMES = (
+    "sysml-net",
+    [
+        *["packet_edits", "packet_window", "packet_buffer_and_cells", "tcam_egress", "tcam_ingress"],
+        *["traffic_telemetry", "coverage_hardening", "external_injection_coverage"],
+    ],
+)
 # What is refused in a `.msysml` model.
 CHECKED = (
     "sysml-micro",
@@ -110,6 +118,8 @@ CORE = {
     "crates/sysml-net/src/sim/cpu.rs": PROCESSOR,
     "crates/sysml-net/src/sim/sizes.rs": PROCESSOR,
     # What a switch's CPU does, and where copies of a frame go.
+    "crates/sysml-net/src/net/packet.rs": FRAMES,
+    "crates/sysml-net/src/sim/classify.rs": FRAMES,
     "crates/sysml-net/src/sim/igmp.rs": SWITCH_CPU,
     "crates/sysml-net/src/sim/mcast.rs": SWITCH_CPU,
     "crates/sysml-net/src/sim/mcu.rs": SWITCH_CPU,

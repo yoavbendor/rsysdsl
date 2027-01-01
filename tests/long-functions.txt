@@ -94,7 +94,6 @@ sysml-net/src/feed.rs PcapNgFeeder::enqueue_packet 62
 sysml-net/src/feed.rs PcapNgFeeder::poll_tx_bytes 69
 sysml-net/src/net/import.rs import_requirements 61
 sysml-net/src/net/lower.rs lower_streams 74
-sysml-net/src/net/packet.rs Window::splice_at_12 79
 sysml-net/src/net/vocabulary.rs to_sysml 67
 sysml-net/src/sim/bound.rs NetSim::burst_report 104
 sysml-net/src/sim/bound.rs NetSim::locked_backlog 62
