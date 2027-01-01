@@ -12,10 +12,7 @@ use sysml_ir::names::closest;
 use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{
-    ActionUsage, Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, Severity,
-    StateUsage, TbdPhase,
-};
+use sysml_ir::{Model, Package, PackageMember, Severity, TbdPhase};
 
 use crate::audit::{
     apply_maturity, audit_model_with_lib, audit_units_with_lib, AuditReport, ReadinessSummary,
@@ -768,7 +765,9 @@ fn build_model_atlas(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_ir::{ActionDef, ItemDef, PortDef, RequirementDef, SatisfyStmt};
+    use sysml_ir::{
+        ActionDef, ActionUsage, ItemDef, PartDef, PartUsage, PortDef, RequirementDef, SatisfyStmt,
+    };
 
     #[test]
     fn a_finding_of_the_lint_has_a_category() {
