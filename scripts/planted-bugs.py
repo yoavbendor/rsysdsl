@@ -100,11 +100,19 @@ REVIEW = (
 
 # The report of `rsysdsl review`, as a whole.
 REPORT = ("sysml-micro,sysml-analyze", ["review_report"])
+# The style rules, and the table from each requirement to what satisfies and tests it.
+STYLE = ("sysml-analyze", ["style_warnings", "trace_table"])
 
 CORE = {
     "crates/sysml-analyze/src/review.rs": REPORT,
     "crates/sysml-analyze/src/review/unused.rs": REPORT,
     "crates/sysml-analyze/src/advice.rs": REPORT,
+    "crates/sysml-analyze/src/lint.rs": STYLE,
+    "crates/sysml-analyze/src/lint/shape.rs": STYLE,
+    "crates/sysml-analyze/src/lint/steps.rs": STYLE,
+    "crates/sysml-analyze/src/lint/reuse.rs": STYLE,
+    "crates/sysml-analyze/src/trace.rs": STYLE,
+    "crates/sysml-analyze/src/trace/index.rs": STYLE,
     "crates/sysml-core/src/units.rs": ("sysml-core", []),
     "crates/sysml-core/src/quantity.rs": ("sysml-core", []),
     "crates/sysml-core/src/one_unit.rs": ("sysml-core", []),

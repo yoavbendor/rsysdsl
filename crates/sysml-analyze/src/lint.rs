@@ -503,11 +503,6 @@ fn state_machine_findings(pkg_name: &str, sd: &StateDef) -> Vec<LintFinding> {
         if ts.len() < 2 {
             continue;
         }
-        let guarded = ts.iter().filter(|t| t.guard.is_some()).count();
-        let unguarded = ts.len() - guarded;
-        if guarded == 0 && unguarded < 2 {
-            continue;
-        }
         let guards: Vec<String> = ts
             .iter()
             .map(|t| match &t.guard {
@@ -1174,38 +1169,33 @@ fn shares_ancestor(a: &str, b: &str, parents: &BTreeMap<String, Vec<String>>) ->
     anc_a.contains(b) || anc_b.contains(a) || !anc_a.is_disjoint(&anc_b)
 }
 
+/// Whether a word of `name` says that it has no unit: `gearRatio`, and not `acceleration`.
 fn is_dimensionless_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [
-        "ratio",
-        "efficiency",
-        "factor",
+    // As it is written, or with an `s`.
+    const WORDS: [&str; 20] = [
+        "ratio", "albedo", "index", "count", "num", "number", "pct", "gain", "duty", "teeth",
+        "gear", "stage", "channel", "db", "noise", "sound", "ph", "cop", "margin", "factor",
+    ];
+    // What a word begins with.
+    const STARTS: [&str; 7] = [
+        "efficien",
         "coeff",
-        "albedo",
-        "emissivity",
-        "index",
-        "count",
-        "num",
+        "emissiv",
         "fraction",
         "percent",
-        "pct",
-        "gain",
-        "duty",
-        "teeth",
-        "gears",
-        "stages",
-        "channels",
-        "eccentricity",
-        "db",
+        "eccentric",
         "decibel",
-        "noise",
-        "sound",
-        "ph",
-        "cop",
-        "margin",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+    ];
+    let mut words = name_tokens(name);
+    // `dB` and `pH` are one word.
+    let pairs = words.windows(2).map(|w| w.concat());
+    let pairs: Vec<_> = pairs.filter(|w| w == "db" || w == "ph").collect();
+    words.extend(pairs);
+    words.iter().any(|word| {
+        WORDS.contains(&word.as_str())
+            || word.strip_suffix('s').is_some_and(|w| WORDS.contains(&w))
+            || STARTS.iter().any(|start| word.starts_with(start))
+    })
 }
 
 /// A requirement as its package and its name: `Rules::Cold` for `Plant::Rules::'Cold'`.
@@ -1533,7 +1523,7 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
     fn record_action_usage(au: &ActionUsage, performed: &mut BTreeSet<String>) {
         if let Some(ty) = &au.type_name {
             performed.insert(last(ty).to_string());
-        } else if !au.name.is_empty() {
+        } else {
             performed.insert(last(&au.name).to_string());
         }
         if let Some(r) = &au.references {

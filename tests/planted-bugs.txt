@@ -75,3 +75,6 @@ crates/sysml-micro/src/parse_util.rs: replace + with * in Cursor::bump  # behind
 crates/sysml-micro/src/session.rs: replace Clock::now -> Self with Default::default()  # the clock of the browser, which has none
 crates/sysml-micro/src/session.rs: replace Clock::elapsed_us -> u64 with 1  # the clock of the browser, which has none
 crates/sysml-analyze/src/advice.rs: replace += with -= in without_rust_in_brackets  # the depth counts down from 0 and back
+crates/sysml-analyze/src/lint/reuse.rs: replace > with >= in repeated_attributes  # what one part declares is not in two branches, asked after it
+crates/sysml-analyze/src/lint/steps.rs: replace || with && in Runs<'a>::skipped_by  # no step lies between a state and itself, or before the start
+crates/sysml-analyze/src/lint/steps.rs: replace || with && in Runs<'a>::detour  # no step lies between a state and itself, or before the start

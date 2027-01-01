@@ -8,11 +8,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use sysml_ir::names::last_bare;
-use sysml_ir::{
-    Formula, Model, Package, PackageMember, PartDef, RequirementDef, RequirementUsage, Verdict,
-    VerificationReport,
-};
+use sysml_ir::{Formula, Model, Verdict, VerificationReport};
+
+mod index;
+use index::{upper_first, Index};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TraceRow {
@@ -97,30 +96,8 @@ fn trace_matrix(
     model: &Model,
     verification: Option<&VerificationReport>,
 ) -> TraceMatrix {
-    let mut req_defs: Vec<(String, &RequirementDef)> = Vec::new();
-    let mut part_defs: BTreeMap<String, &PartDef> = BTreeMap::new();
-    // req_name_or_id -> set of satisfying part/path labels
-    let mut req_satisfiers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut modeled_calcs: Vec<String> = Vec::new();
-    let mut total_actions = 0usize;
-    let mut total_performs = 0usize;
-    let mut total_states = 0usize;
-
-    for pkg in &model.packages {
-        index_pkg(
-            pkg,
-            &mut req_defs,
-            &mut part_defs,
-            &mut req_satisfiers,
-            &mut modeled_calcs,
-            &mut total_actions,
-            &mut total_performs,
-            &mut total_states,
-        );
-    }
-
-    // Build part -> transitive `perform action` allocations via `:>` specialization & sub-parts
-    let part_performs = build_part_performs(&part_defs);
+    let mut index = Index::default();
+    model.packages.iter().for_each(|pkg| index.add(pkg));
 
     // Index verification verdicts by req_id and req_name
     let mut verdicts_by_key: BTreeMap<&str, &sysml_ir::VerificationVerdict> = BTreeMap::new();
@@ -131,65 +108,40 @@ fn trace_matrix(
         }
     }
 
-    let mut rows = Vec::with_capacity(req_defs.len());
+    let mut rows = Vec::with_capacity(index.reqs.len());
     let mut satisfied_count = 0usize;
     let mut constrained_count = 0usize;
     let mut verified_pass = 0usize;
+    let mut limits_passed = 0usize;
     let mut verified_fail = 0usize;
     let mut unverified = 0usize;
     let mut placeholder_evidence = 0usize;
     let mut hollow_requirements = 0usize;
     let ledger = sysml_ir::tbd::collect_tbd_ledger(model);
 
-    for (pkg_name, rdef) in &req_defs {
+    for (pkg_name, rdef) in &index.reqs {
         let req_id = rdef.short_name.clone().unwrap_or_else(|| rdef.name.clone());
         if !rdef.require_constraints.is_empty() {
             constrained_count += 1;
         }
 
-        let mut sat_set: BTreeSet<String> = BTreeSet::new();
-        if let Some(s) = req_satisfiers.get(&rdef.name) {
-            sat_set.extend(s.iter().cloned());
-        }
-        if let Some(s) = req_satisfiers.get(&req_id) {
-            sat_set.extend(s.iter().cloned());
-        }
-        if !sat_set.is_empty() {
+        let satisfiers = index.satisfiers_of(rdef);
+        if !satisfiers.is_empty() {
             satisfied_count += 1;
         }
-        let satisfied_by: Vec<String> = sat_set.into_iter().collect();
-
-        // Collect allocated functions (`perform action`) reachable from satisfying parts/paths,
-        // walking from the most specific leaf part up to its enclosing logical owner.
+        // The functions of the parts, and the names that an open point of the requirement or of
+        // these parts has in it.
         let mut alloc_fns: BTreeSet<String> = BTreeSet::new();
-        for sat in &satisfied_by {
-            for seg in sat.split('.').rev() {
-                let pascal = upper_first(seg);
-                let mut matched = false;
-                for key in [seg, pascal.as_str()] {
-                    if let Some(fns) = part_performs.get(key) {
-                        if !fns.is_empty() {
-                            alloc_fns.extend(fns.iter().cloned());
-                            matched = true;
-                        }
-                    }
-                }
-                if matched {
-                    break;
-                }
+        let mut owners = BTreeSet::from([rdef.name.clone()]);
+        for satisfier in &satisfiers {
+            let stops = index.stops(satisfier);
+            alloc_fns.extend(index.functions(&stops));
+            for stop in stops {
+                owners.extend([upper_first(&stop.name), stop.name]);
+                owners.extend(stop.types);
             }
         }
-
-        // TBDs on the requirement itself or on / within a satisfying part (matched by the
-        // simple names of the requirement and of each satisfier path segment).
-        let mut owners: BTreeSet<String> = BTreeSet::new();
-        owners.insert(rdef.name.clone());
-        for sat in &satisfied_by {
-            for seg in sat.split(['.', ':']).filter(|s| !s.is_empty()) {
-                owners.insert(seg.to_string());
-                owners.insert(upper_first(seg));
-            }
-        }
+        let satisfied_by: BTreeSet<String> = satisfiers.into_iter().map(|s| s.path).collect();
         let tbds: Vec<String> = ledger
             .iter()
             .filter(|e| e.element.split("::").any(|seg| owners.contains(seg)))
@@ -212,7 +164,10 @@ fn trace_matrix(
         let (verification_status, verification_scenario, evidence) = match verdict {
             Some(v) => {
                 match v.status {
-                    Verdict::Pass => verified_pass += 1,
+                    Verdict::Pass => {
+                        verified_pass += 1;
+                        limits_passed += usize::from(!rdef.require_constraints.is_empty());
+                    }
                     Verdict::Fail | Verdict::Error => verified_fail += 1,
                     Verdict::Unknown | Verdict::NotApplicable => unverified += 1,
                 }
@@ -259,7 +214,7 @@ fn trace_matrix(
             rationale: rdef.rationale.clone(),
             constraints: rdef.require_constraints.clone(),
             refines,
-            satisfied_by,
+            satisfied_by: satisfied_by.into_iter().collect(),
             allocated_functions: alloc_fns.into_iter().collect(),
             verification_status,
             verification_scenario,
@@ -282,7 +237,7 @@ fn trace_matrix(
     let verification_coverage_pct = if constrained_count == 0 {
         100.0
     } else {
-        round1((verified_pass as f64 / constrained_count as f64) * 100.0)
+        round1((limits_passed as f64 / constrained_count as f64) * 100.0)
     };
 
     TraceMatrix {
@@ -296,16 +251,16 @@ fn trace_matrix(
             verified_fail,
             unverified,
             verification_coverage_pct,
-            total_parts: part_defs.len(),
-            total_actions,
-            total_perform_allocations: total_performs,
-            total_calcs: modeled_calcs.len(),
-            total_state_defs: total_states,
+            total_parts: index.parts.len(),
+            total_actions: index.actions,
+            total_perform_allocations: index.performs,
+            total_calcs: index.calcs.len(),
+            total_state_defs: index.states,
             placeholder_evidence,
             hollow_requirements,
             tbd_count: ledger.len(),
         },
-        modeled_calcs,
+        modeled_calcs: index.calcs,
         rows,
     }
 }
@@ -448,139 +403,6 @@ fn csv_escape(s: &str) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn index_pkg<'a>(
-    pkg: &'a Package,
-    req_defs: &mut Vec<(String, &'a RequirementDef)>,
-    part_defs: &mut BTreeMap<String, &'a PartDef>,
-    req_satisfiers: &mut BTreeMap<String, BTreeSet<String>>,
-    modeled_calcs: &mut Vec<String>,
-    total_actions: &mut usize,
-    total_performs: &mut usize,
-    total_states: &mut usize,
-) {
-    let mut pkg_usage_to_def: BTreeMap<String, String> = BTreeMap::new();
-    for member in &pkg.members {
-        if let PackageMember::RequirementUsage(ru) = member {
-            if let Some(ty) = &ru.type_name {
-                pkg_usage_to_def.insert(ru.name.clone(), last_bare(ty).to_string());
-            }
-        }
-    }
-    for member in &pkg.members {
-        match member {
-            PackageMember::Package(sub) => index_pkg(
-                sub,
-                req_defs,
-                part_defs,
-                req_satisfiers,
-                modeled_calcs,
-                total_actions,
-                total_performs,
-                total_states,
-            ),
-            PackageMember::RequirementDef(r) => {
-                req_defs.push((pkg.name.clone(), r));
-            }
-            PackageMember::PartDef(p) => {
-                part_defs.insert(p.name.clone(), p);
-                *total_performs += p.performs.len();
-                for s in &p.satisfies {
-                    let target = s.by.clone().unwrap_or_else(|| p.name.clone());
-                    req_satisfiers
-                        .entry(last_bare(&s.requirement).to_string())
-                        .or_default()
-                        .insert(target);
-                }
-                for ru in &p.requirements {
-                    index_req_usage(ru, req_satisfiers);
-                }
-            }
-            PackageMember::RequirementUsage(ru) => {
-                index_req_usage(ru, req_satisfiers);
-            }
-            PackageMember::Satisfy(s) => {
-                let target = s.by.clone().unwrap_or_else(|| pkg.name.clone());
-                let key = last_bare(&s.requirement).to_string();
-                let def_key = pkg_usage_to_def.get(&key).cloned().unwrap_or(key);
-                req_satisfiers.entry(def_key).or_default().insert(target);
-            }
-            PackageMember::ActionDef(_) => {
-                *total_actions += 1;
-            }
-            PackageMember::StateDef(_) => {
-                *total_states += 1;
-            }
-            PackageMember::CalcDef(c) => {
-                modeled_calcs.push(format!("{}::{}", pkg.name, c.name));
-            }
-            _ => {}
-        }
-    }
-}
-
-fn index_req_usage(ru: &RequirementUsage, req_satisfiers: &mut BTreeMap<String, BTreeSet<String>>) {
-    let mut usage_to_def: BTreeMap<String, String> = BTreeMap::new();
-    for nested in &ru.nested_requirements {
-        if let Some(ty) = &nested.type_name {
-            usage_to_def.insert(nested.name.clone(), last_bare(ty).to_string());
-        }
-        index_req_usage(nested, req_satisfiers);
-    }
-    for s in &ru.satisfies {
-        let key = last_bare(&s.requirement).to_string();
-        let def_key = usage_to_def.get(&key).cloned().unwrap_or(key);
-        let target = s.by.clone().unwrap_or_else(|| ru.name.clone());
-        req_satisfiers.entry(def_key).or_default().insert(target);
-    }
-}
-
-fn build_part_performs(
-    part_defs: &BTreeMap<String, &PartDef>,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut out = BTreeMap::new();
-    for name in part_defs.keys() {
-        let mut visited = BTreeSet::new();
-        let mut fns = BTreeSet::new();
-        collect_performs_recursive(name, part_defs, &mut visited, &mut fns);
-        out.insert(name.clone(), fns);
-    }
-    out
-}
-
-fn collect_performs_recursive(
-    name: &str,
-    part_defs: &BTreeMap<String, &PartDef>,
-    visited: &mut BTreeSet<String>,
-    out: &mut BTreeSet<String>,
-) {
-    let simple = last_bare(name).to_string();
-    if !visited.insert(simple.clone()) {
-        return;
-    }
-    let Some(pd) = part_defs.get(&simple) else {
-        return;
-    };
-    for perf in &pd.performs {
-        if let Some(ty) = &perf.action_type {
-            out.insert(last_bare(ty).to_string());
-        } else if let Some(n) = &perf.name {
-            out.insert(n.clone());
-        }
-    }
-    for base in &pd.specializes {
-        collect_performs_recursive(base, part_defs, visited, out);
-    }
-}
-
-fn upper_first(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        None => String::new(),
-        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
     }
 }
 

@@ -454,9 +454,29 @@ mod tests {
             &["washing Clear draining"],
             &["draining Again heating"],
             &["washing Open paused", "paused Close washing"],
+            // The steps come after all.
+            &["filling Flood draining", "draining Again heating"],
         ] {
             assert_eq!(cycle_with(more), [""; 0], "{more:?}");
         }
+        // The same event leads to two states: dry or not.
+        for more in [
+            &["filling Done draining"][..],
+            &["filling Done flooded", "flooded Next draining"],
+        ] {
+            let ways = [
+                "idle Start filling",
+                "filling Done heating",
+                "heating Next washing",
+                "washing Next draining",
+                "draining Next finished",
+            ];
+            let found = skipped_steps("M", &machine(&[&ways, more].concat()));
+            assert_eq!(found.len(), 0, "{more:?}: {found:#?}");
+        }
+        // Another state where the event leads elsewhere is no choice.
+        let found = cycle_with(&["filling Flood draining", "rinsing Flood idle"]);
+        assert_eq!(found.len(), 1, "{found:#?}");
     }
 
     #[test]
