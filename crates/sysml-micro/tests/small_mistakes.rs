@@ -902,7 +902,7 @@ fn nothing_computes_with_true_or_false() {
         "if isOn then isHot else b.isOpen",
         "mode == Mode::On",
         "not isHot",
-        "if isOn then 1.0 [kg] else m",
+        "if isOn then m else 2.0 * m",
     ] {
         let report = check(&with(right));
         assert!(report.ok, "{right}: {:#?}", report.diagnostics);
