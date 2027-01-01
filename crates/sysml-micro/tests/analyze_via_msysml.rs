@@ -186,6 +186,44 @@ fn a_safety_goal_can_be_unfinished() {
     assert_eq!(goals, [("A", ""), ("B", "ASIL_B")]);
 }
 
+/// The names of a safety goal and of the two sides are as SysML has them, in any package.
+#[test]
+fn a_safety_goal_in_a_package_of_another() {
+    let text = SAFETY_MODEL.replace("ASIL_D", "AsilD");
+    let rows = |text: &str| {
+        let model = model_from(text);
+        let of = |name: &str| model.packages.iter().find(|p| p.name == name);
+        let inner = of("Top").and_then(|top| {
+            top.members.iter().find_map(|m| match m {
+                sysml_ir::PackageMember::Package(inner) => Some(inner),
+                _ => None,
+            })
+        });
+        let package = inner.or(of("BrakeSafety")).unwrap();
+        let goals = package.members.iter().filter_map(|m| match m {
+            sysml_ir::PackageMember::RequirementDef(r) => Some(r.safety_goal.clone()?.asil),
+            _ => None,
+        });
+        let sides = package.members.iter().filter_map(|m| match m {
+            sysml_ir::PackageMember::PartDef(d) => Some(&d.asil_decompositions),
+            _ => None,
+        });
+        let sides = sides.flatten();
+        let sides = sides.map(|d| format!("{} {} {}", d.goal, d.left_part, d.right_part));
+        (goals.collect::<Vec<_>>(), sides.collect::<Vec<_>>())
+    };
+    let expected = (
+        vec!["ASIL_D".to_string(), "ASIL_B".to_string()],
+        vec!["SG-1 PrimaryPath BackupPath".to_string()],
+    );
+    assert_eq!(rows(&text), expected);
+    assert_eq!(rows(&format!("pkg Top {{ {text} }}")), expected);
+    // Another requirement of the same name is no safety goal.
+    let other = "pkg Zoo { req SG_STOP \"R-9\" {} }";
+    assert_eq!(rows(&format!("{other} {text}")), expected);
+    assert_eq!(rows(&format!("{text} {other}")), expected);
+}
+
 /// The names of the definitions in a model, or in a part of it.
 fn names(model: &sysml_ir::Model) -> Vec<&str> {
     use sysml_ir::PackageMember::*;
