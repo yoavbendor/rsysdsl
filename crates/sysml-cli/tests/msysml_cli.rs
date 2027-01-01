@@ -954,3 +954,26 @@ fn cli_explain_says_what_a_code_of_a_finding_means() {
     assert_eq!(status, 2, "{out}");
     assert!(out.contains("did you mean"), "{out}");
 }
+
+/// The tool reads the model back from its SysML. The report has to be that of the library, which
+/// `sysml-micro/tests/review_report.rs` checks.
+#[test]
+fn the_review_of_a_msysml_model_is_that_of_the_library_and_speaks_msysml() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sysml-micro/tests/fixtures");
+    let file = fixtures.join("review_report.msysml");
+    let wanted = std::fs::read_to_string(fixtures.join("review_report.md")).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(bin_path())
+            .args(args)
+            .arg(&file)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let said = run(&["review", "--maturity", "concept"]);
+    let body = |text: &str| text.split_once('\n').unwrap().1.trim_end().to_string();
+    assert_eq!(body(&said), body(&wanted));
+    let lint = run(&["lint"]);
+    assert!(lint.contains("tautological_requirement"), "{lint}");
+    assert!(!lint.contains("#[sysml"), "{lint}");
+}

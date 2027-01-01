@@ -12,10 +12,7 @@ use sysml_ir::names::closest;
 use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
-use sysml_ir::{
-    ActionUsage, Model, Package, PackageMember, PartDef, PartUsage, PortionUsage, Severity,
-    StateUsage, TbdPhase,
-};
+use sysml_ir::{Model, Package, PackageMember, Severity, TbdPhase};
 
 use crate::audit::{
     apply_maturity, audit_model_with_lib, audit_units_with_lib, AuditReport, ReadinessSummary,
@@ -215,23 +212,9 @@ fn review_model_inner(
     // 4. Merge findings from audit, lint, and cross-view checks
     let mut findings: Vec<ReviewFinding> = Vec::new();
 
+    let packages = package_names(model);
     for af in &audit.findings {
-        let (category, fix) = audit_finding_category_and_fix(&af.rule, &af.message, &model_symbols);
-        findings.push(ReviewFinding {
-            id: String::new(),
-            severity: af.severity,
-            code: af.rule.clone(),
-            category: category.to_string(),
-            package: af
-                .element
-                .split("::")
-                .next()
-                .unwrap_or(&model_name)
-                .to_string(),
-            element: af.element.clone(),
-            issue: af.message.clone(),
-            fix,
-        });
+        findings.push(audit_finding(af, &trace, &packages, &model_symbols));
     }
 
     for lf in &lint.findings {
@@ -465,8 +448,8 @@ pub fn render_review_markdown(report: &ReviewReport) -> String {
 
 fn lint_code_category(code: &str) -> &'static str {
     match code {
-        "unconnected_port" | "untyped_connection" | "unclassified_interfaces" => "connectivity",
-        "inherited_std_default" | "missing_unit" => "tbd",
+        "unconnected_port" | "untyped_connections" | "unclassified_interfaces" => "connectivity",
+        "inherited_std_default" | "missing_physical_unit" => "tbd",
         "E003" | "E004" | "W001" | "missing_safe_state" => "safety",
         "paper_satisfy" | "tautological_requirement" => "traceability",
         "unreachable_state" | "dead_end_state" | "overlapping_guards" | "skipped_steps"
@@ -475,77 +458,16 @@ fn lint_code_category(code: &str) -> &'static str {
     }
 }
 
-/// Category and fix of an audit rule that has one fix.
-pub fn audit_rule_fix(rule: &str) -> Option<(&'static str, &'static str)> {
-    Some(match rule {
-        "orphan-requirement" => ("traceability",
-            "Add `#[sysml::satisfy(req = ReqType, id = \"...\")]` on a realizing `#[sysml::part]`.",
-        ),
-        "requirement-not-satisfied" => (
-            "traceability",
-            "Change the design until it meets the requirement and write `satisfy`, or agree with its stakeholder on what it can meet.",
-        ),
-        "tbd-overdue" | "overdue-tbd" => (
-            "tbd",
-            "Replace the overdue `tbd_value` / `#[sysml::tbd]` with the verified source value or update `resolve_by` if deferred.",
-        ),
-        "hollow-requirement" | "hollow-requirement-strict" => (
-            "traceability",
-            "Mark the measured attribute `#[sysml::attr(unit = \"...\", evidence)]` (with no default) instead of copying the limit value.",
-        ),
-        "uncoupled-requirement" => (
-            "traceability",
-            "Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`.",
-        ),
-        "prose-only-requirement" => (
-            "traceability",
-            "Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic(\"...\")]`, refine with child requirements, or mark `#[sysml::tbd(reason = \"...\")]`.",
-        ),
-        "no-requirements" => (
-            "traceability",
-            "Add `#[sysml::requirement(id = \"...\")]` definitions and `#[sysml::satisfy]` links on realizing parts.",
-        ),
-        "tautological-requirement" => (
-            "traceability",
-            "Mark measured attributes `#[sysml::attr(..., evidence)]` (without a default) or bind them via `#[sysml::satisfy(..., bind(...))]`.",
-        ),
-        "missing-safe-state" => (
-            "safety",
-            "Add a matching state variant to the relevant `#[sysml::state]` enum or align `safe_state = \"...\"` with the modeled safe state name.",
-        ),
-        "unverified-release-requirement" => (
-            "traceability",
-            "Supply a `VerificationReport` with passing verdicts covering every constrained requirement (`--verify`).",
-        ),
-        "duplicate-requirement-id" => (
-            "traceability",
-            "Assign a unique `id = \"...\"` to each `#[sysml::requirement(id = \"...\")]` across the model.",
-        ),
-        "requirement-evaluation-error" => (
-            "validity",
-            "Align attribute names and SI unit dimensions in `#[sysml::require_constraint(...)]`.",
-        ),
-        "requirement-not-judged" => (
-            "validity",
-            "Correct the value that the part supplies (`bind(...)`): name an attribute that the part has, in a unit of the same kind.",
-        ),
-        "requirement-fails" => (
-            "traceability",
-            "Compare both values with the source document. Correct the one that was copied wrongly; if both are right, report the conflict. Never adjust a value to make the requirement pass.",
-        ),
-        _ => return None,
-    })
-}
-
 fn audit_finding_category_and_fix(
-    code: &str,
-    message: &str,
+    f: &crate::finding::AuditFinding,
     symbols: &BTreeSet<String>,
 ) -> (&'static str, String) {
-    if let Some((category, fix)) = audit_rule_fix(code) {
-        return (category, fix.to_string());
+    let message = &f.message;
+    if let Some((category, _)) = crate::advice::audit_rule_fix(&f.rule) {
+        return (category, crate::advice::audit_fix(f));
     }
-    if let Some(hint) = fuzzy_unresolved_hint(message, symbols) {
+    let hint = crate::advice::hint(message).or_else(|| fuzzy_unresolved_hint(message, symbols));
+    if let Some(hint) = hint {
         ("validity", hint)
     } else if message.to_lowercase().contains("import") {
         (
@@ -561,31 +483,73 @@ fn audit_finding_category_and_fix(
     }
 }
 
-/// Extract an unresolved identifier from an Open-MBEE diagnostic and suggest the closest symbol.
-fn fuzzy_unresolved_hint(message: &str, symbols: &BTreeSet<String>) -> Option<String> {
-    let bytes = message.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\'' || bytes[i] == b'`' {
-            let delim = bytes[i] as char;
-            if let Some(rel_end) = message[i + 1..].find(delim) {
-                let candidate = &message[i + 1..i + 1 + rel_end];
-                if !candidate.is_empty() && !candidate.chars().any(char::is_whitespace) {
-                    if !symbols.contains(candidate) {
-                        if let Some(best) = closest(candidate, symbols.iter().map(String::as_str)) {
-                            return Some(format!(
-                                "Did you mean `{best}` instead of `{candidate}`? Update the reference or import its package."
-                            ));
-                        }
-                    }
-                    i += 1 + rel_end + 1;
-                    continue;
-                }
+fn audit_finding(
+    f: &crate::finding::AuditFinding,
+    trace: &crate::trace::TraceMatrix,
+    packages: &BTreeSet<&str>,
+    symbols: &BTreeSet<String>,
+) -> ReviewFinding {
+    let (category, fix) = audit_finding_category_and_fix(f, symbols);
+    // That of a requirement is `<id> (<name>)`.
+    let name = f.element.trim_end_matches(')').split_once(" (");
+    let row = name.and_then(|(_, name)| trace.rows.iter().find(|r| r.req_name == name));
+    let package = match row {
+        Some(row) => row.package.as_str(),
+        None if f.element.contains("::") => package_of(&f.element, packages),
+        None => "",
+    };
+    ReviewFinding {
+        id: String::new(),
+        severity: f.severity,
+        code: f.rule.clone(),
+        category: category.to_string(),
+        package: package.to_string(),
+        element: f.element.clone(),
+        issue: f.message.clone(),
+        fix,
+    }
+}
+
+fn package_names(model: &Model) -> BTreeSet<&str> {
+    fn walk<'a>(pkg: &'a Package, out: &mut BTreeSet<&'a str>) {
+        out.insert(&pkg.name);
+        for m in &pkg.members {
+            if let PackageMember::Package(sub) = m {
+                walk(sub, out);
             }
         }
-        i += 1;
     }
-    None
+    let mut out = BTreeSet::new();
+    model.packages.iter().for_each(|p| walk(p, &mut out));
+    out
+}
+
+/// The innermost package of `Plant::Rules::Open::limit`: `Rules`.
+fn package_of<'a>(path: &'a str, packages: &BTreeSet<&str>) -> &'a str {
+    let parts = path.split("::");
+    let inside = parts.take_while(|part| packages.contains(part));
+    let first = path.split("::").next().unwrap_or_default();
+    inside.last().unwrap_or(first)
+}
+
+/// Extract an unresolved identifier from an Open-MBEE diagnostic and suggest the closest symbol.
+fn fuzzy_unresolved_hint(message: &str, symbols: &BTreeSet<String>) -> Option<String> {
+    // What stands between two quotes: also the text after one name and before the next, which has spaces.
+    let between = |quote: char| {
+        let pieces: Vec<&str> = message.split(quote).collect();
+        let inner = pieces.len().saturating_sub(2);
+        pieces.into_iter().skip(1).take(inner)
+    };
+    let mut names = between('\'').chain(between('`'));
+    names.find_map(|name| {
+        if name.contains(char::is_whitespace) || symbols.contains(name) {
+            return None;
+        }
+        let best = closest(name, symbols.iter().map(String::as_str))?;
+        Some(format!(
+            "Did you mean `{best}` instead of `{name}`? Update the reference or import its package."
+        ))
+    })
 }
 
 fn collect_model_symbols(model: &Model) -> BTreeSet<String> {
@@ -640,11 +604,7 @@ fn collect_model_symbols(model: &Model) -> BTreeSet<String> {
 fn collect_verified_reqs(model: &Model) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     fn record(req: &str, out: &mut BTreeSet<String>) {
-        let trimmed = req.trim();
-        if !trimmed.is_empty() {
-            out.insert(trimmed.to_string());
-            out.insert(last(trimmed).to_string());
-        }
+        out.insert(crate::lint::normalize_req_ref(req));
     }
     fn walk(pkg: &Package, out: &mut BTreeSet<String>) {
         if pkg.is_library {
@@ -679,13 +639,9 @@ fn collect_verified_reqs(model: &Model) -> BTreeSet<String> {
 }
 
 fn row_is_verified(r: &crate::trace::TraceRow, verified_in_ir: &BTreeSet<String>) -> bool {
-    r.verification_scenario.is_some()
-        || matches!(
-            r.verification_status.as_str(),
-            "PASS" | "VERIFIED" | "pass" | "verified"
-        )
-        || verified_in_ir.contains(&r.req_name)
-        || verified_in_ir.contains(&format!("{}::{}", r.package, r.req_name))
+    verified_in_ir.contains(&r.req_name)
+        || verified_in_ir.contains(&r.req_id)
+        || verified_in_ir.contains(&format!("{}::{}", r.package, last(&r.req_name)))
 }
 
 /// Cross-view & hygiene findings (`unperformed_action` is reported via `lint_model`):
@@ -701,7 +657,8 @@ fn cross_view_and_hygiene_findings(
         if row.satisfied_by.is_empty() || row_is_verified(row, verified_in_ir) {
             continue;
         }
-        let name = &row.req_name;
+        // One of two with the same name has its package before it already.
+        let name = last(&row.req_name);
         findings.push(ReviewFinding {
             id: String::new(),
             severity: Severity::Info,
@@ -721,17 +678,23 @@ fn cross_view_and_hygiene_findings(
     findings
 }
 
+fn tbds_by_package(model: &Model, tbds: &[sysml_ir::tbd::TbdEntry]) -> BTreeMap<String, usize> {
+    let packages = package_names(model);
+    let mut out = BTreeMap::new();
+    for t in tbds {
+        let package = package_of(&t.element, &packages).to_string();
+        *out.entry(package).or_default() += 1;
+    }
+    out
+}
+
 fn build_model_atlas(
     model: &Model,
     trace: &crate::trace::TraceMatrix,
     tbds: &[sysml_ir::tbd::TbdEntry],
     verified_in_ir: &BTreeSet<String>,
 ) -> Vec<PackageAtlasRow> {
-    let mut tbd_by_pkg: BTreeMap<String, usize> = BTreeMap::new();
-    for t in tbds {
-        let pkg = t.element.split("::").next().unwrap_or("").to_string();
-        *tbd_by_pkg.entry(pkg).or_default() += 1;
-    }
+    let tbd_by_pkg = tbds_by_package(model, tbds);
     let mut sat_by_pkg: BTreeMap<String, usize> = BTreeMap::new();
     let mut ver_by_pkg: BTreeMap<String, usize> = BTreeMap::new();
     for r in &trace.rows {
@@ -802,7 +765,44 @@ fn build_model_atlas(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sysml_ir::{ActionDef, ItemDef, PortDef, RequirementDef, SatisfyStmt};
+    use sysml_ir::{
+        ActionDef, ActionUsage, ItemDef, PartDef, PartUsage, PortDef, RequirementDef, SatisfyStmt,
+    };
+
+    #[test]
+    fn a_finding_of_the_lint_has_a_category() {
+        let of_category = [
+            (
+                "connectivity",
+                "unconnected_port untyped_connections unclassified_interfaces",
+            ),
+            ("tbd", "inherited_std_default missing_physical_unit"),
+            ("safety", "E003 E004 W001 missing_safe_state"),
+            ("traceability", "paper_satisfy tautological_requirement"),
+            (
+                "cross_view",
+                "unreachable_state unperformed_action unused_calc",
+            ),
+            ("hierarchy", "orphan_part_def"),
+        ];
+        for (category, codes) in of_category {
+            for code in codes.split(' ') {
+                assert!(sysml_ir::codes::find(code).is_some(), "{code}");
+                assert_eq!(lint_code_category(code), category, "{code}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_unknown_name_is_a_misspelling() {
+        let known = ["Motor", "Motors"].map(String::from).into();
+        let hint = |message: &str| fuzzy_unresolved_hint(message, &known);
+        assert_eq!(hint("'Motor' is abstract"), None);
+        assert_eq!(hint("not 'Motor ' here"), None);
+        assert_eq!(hint("don't use Motr"), None);
+        let found = hint("`Motor` has no 'Motorz'").unwrap();
+        assert!(found.contains("`Motor` instead of `Motorz`"), "{found}");
+    }
 
     #[test]
     fn review_reports_atlas_cross_view_findings_ignore_and_verdict() {

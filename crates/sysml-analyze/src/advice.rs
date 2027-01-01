@@ -4,7 +4,6 @@
 use sysml_ir::Severity;
 
 use crate::finding::AuditFinding;
-use crate::review::audit_rule_fix;
 
 /// What to do about one finding of the audit.
 pub fn audit_fix(f: &AuditFinding) -> String {
@@ -18,14 +17,120 @@ pub fn audit_fix(f: &AuditFinding) -> String {
     if let Some((_, fix)) = audit_rule_fix(&f.rule) {
         return fix.to_string();
     }
-    let hint = snake_redefines_hint(&f.message)
-        .or_else(|| redefines_type_hint(&f.message))
-        .or_else(|| taken_name_hint(&f.message))
-        .or_else(|| private_hint(&f.message));
-    hint.unwrap_or_else(|| match f.severity {
+    hint(&f.message).unwrap_or_else(|| match f.severity {
         Severity::Error => "check imports (`#[sysml::import(\"SI::*\")]`, `ScalarValues::*`) and package layer order.".into(),
         _ => "resolve OMG stdlib warning (use `#[sysml::port(redefines)]` when reusing inherited ports).".into(),
     })
+}
+
+/// Category and fix of an audit rule that has one fix.
+pub fn audit_rule_fix(rule: &str) -> Option<(&'static str, &'static str)> {
+    Some(match rule {
+        "orphan-requirement" => ("traceability",
+            "Add `#[sysml::satisfy(req = ReqType, id = \"...\")]` on a realizing `#[sysml::part]`.",
+        ),
+        "requirement-not-satisfied" => (
+            "traceability",
+            "Change the design until it meets the requirement and write `satisfy`, or agree with its stakeholder on what it can meet.",
+        ),
+        "tbd-overdue" | "overdue-tbd" => (
+            "tbd",
+            "Replace the overdue `tbd_value` / `#[sysml::tbd]` with the verified source value or update `resolve_by` if deferred.",
+        ),
+        "hollow-requirement" | "hollow-requirement-strict" => (
+            "traceability",
+            "Mark the measured attribute `#[sysml::attr(unit = \"...\", evidence)]` (with no default) instead of copying the limit value.",
+        ),
+        "uncoupled-requirement" => (
+            "traceability",
+            "Add `bind(req_attr = self.path)` / `bind(req_attr = budget(role))` on `#[sysml::satisfy]` or link a `#[sysml::verification]` case with `#[sysml::verify]`.",
+        ),
+        "prose-only-requirement" => (
+            "traceability",
+            "Add `#[sysml::require_constraint(...)]`, `#[sysml::require_logic(\"...\")]`, refine with child requirements, or mark `#[sysml::tbd(reason = \"...\")]`.",
+        ),
+        "no-requirements" => (
+            "traceability",
+            "Add `#[sysml::requirement(id = \"...\")]` definitions and `#[sysml::satisfy]` links on realizing parts.",
+        ),
+        "tautological-requirement" => (
+            "traceability",
+            "Mark measured attributes `#[sysml::attr(..., evidence)]` (without a default) or bind them via `#[sysml::satisfy(..., bind(...))]`.",
+        ),
+        "missing-safe-state" => (
+            "safety",
+            "Add a matching state variant to the relevant `#[sysml::state]` enum or align `safe_state = \"...\"` with the modeled safe state name.",
+        ),
+        "unverified-release-requirement" => (
+            "traceability",
+            "Supply a `VerificationReport` with passing verdicts covering every constrained requirement (`--verify`).",
+        ),
+        "duplicate-requirement-id" => (
+            "traceability",
+            "Assign a unique `id = \"...\"` to each `#[sysml::requirement(id = \"...\")]` across the model.",
+        ),
+        "requirement-evaluation-error" => (
+            "validity",
+            "Align attribute names and SI unit dimensions in `#[sysml::require_constraint(...)]`.",
+        ),
+        "requirement-not-judged" => (
+            "validity",
+            "Correct the value that the part supplies (`bind(...)`): name an attribute that the part has, in a unit of the same kind.",
+        ),
+        "requirement-fails" => (
+            "traceability",
+            "Compare both values with the source document. Correct the one that was copied wrongly; if both are right, report the conflict. Never adjust a value to make the requirement pass.",
+        ),
+        _ => return None,
+    })
+}
+
+/// What to do about a message of the validator that we know.
+pub(crate) fn hint(message: &str) -> Option<String> {
+    snake_redefines_hint(message)
+        .or_else(|| redefines_type_hint(message))
+        .or_else(|| taken_name_hint(message))
+        .or_else(|| private_hint(message))
+}
+
+/// `fix` for who writes `.msysml`: many of a `rule` are written for the Rust form.
+pub fn in_msysml(rule: &str, fix: &str) -> String {
+    let satisfy = fix
+        .split_once("`#[sysml::satisfy(req = ")
+        .and_then(|(_, rest)| {
+            let (name, rest) = rest.split_once(", id = \"")?;
+            Some((name, rest.split_once("\")]`")?.0))
+        });
+    if let Some((name, id)) = satisfy {
+        return format!("write `satisfy {name} id: \"{id}\"` in the part that meets it");
+    }
+    let fix = without_rust_in_brackets(fix);
+    match sysml_ir::codes::find(rule) {
+        Some(code) if is_rust(&fix) => code.fix.to_string(),
+        _ => fix,
+    }
+}
+
+fn is_rust(text: &str) -> bool {
+    let signs = ["#[", "`pub ", "unit = \"", "redefines = \""];
+    signs.iter().any(|sign| text.contains(sign))
+}
+
+/// `check imports (#[sysml::import("SI::*")]) and layers` is `check imports and layers`.
+fn without_rust_in_brackets(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(start) = rest.find(" (") {
+        let mut depth = 0;
+        let end = rest[start..].char_indices().find_map(|(i, c)| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            (c == ')' && depth == 0).then_some(start + i + 1)
+        });
+        let Some(end) = end else { break };
+        let is_dropped = is_rust(&rest[start..end]);
+        out.push_str(&rest[..if is_dropped { start } else { end }]);
+        rest = &rest[end..];
+    }
+    out + rest
 }
 
 /// `redefines = "hull_thickness"` passes the compile-time ancestor check (which accepts both the
@@ -125,6 +230,69 @@ mod tests {
         });
         let line = "`#[sysml::satisfy(req = MaxMass, id = \"SYS-REQ-001\")]`";
         assert!(fix.contains(line), "{fix}");
+    }
+
+    #[test]
+    fn who_writes_msysml_reads_no_rust() {
+        let orphan = "add `#[sysml::satisfy(req = MaxMass, id = \"SYS-1\")]` on the realizing #[sysml::part].";
+        let wrong_way = "Use `A` (or `B` (so)) in a port (`#[sysml::out_item]`/`#[sysml::in_item]`) or remove it.";
+        let imports = "check imports (`#[sysml::import(\"SI::*\")]`, `A`) and package layer order.";
+        for (rule, fix, wanted) in [
+            (
+                "orphan-requirement",
+                orphan,
+                "write `satisfy MaxMass id: \"SYS-1\"` in the part that meets it",
+            ),
+            (
+                "unused_definition",
+                wrong_way,
+                "Use `A` (or `B` (so)) in a port or remove it.",
+            ),
+            (
+                "openmbee:error:x",
+                imports,
+                "check imports and package layer order.",
+            ),
+            (
+                "unperformed_action",
+                "Allocate it with `#[sysml::perform(...)]`.",
+                "Let a part or state perform it, or remove it.",
+            ),
+            (
+                "missing_physical_unit",
+                "Add `unit = \"...\"`.",
+                "Give it the unit of the source, or mark it TBD.",
+            ),
+            (
+                "missing_doc",
+                "Add a line (not closed",
+                "Add a line (not closed",
+            ),
+            ("no_such_rule", "Write `#[x]`.", "Write `#[x]`."),
+        ] {
+            assert_eq!(in_msysml(rule, fix), wanted);
+        }
+    }
+
+    #[test]
+    fn a_private_value_and_a_wrong_import_have_their_own_advice() {
+        let of = |severity, message: &str| {
+            audit_fix(&AuditFinding {
+                rule: "openmbee:x".into(),
+                severity,
+                element: "m.sysml:5:15".into(),
+                message: message.into(),
+            })
+        };
+        let private = of(Severity::Error, "`P::A::level` exists but is private");
+        assert!(private.contains("`out attr level`"), "{private}");
+        let start = "`start` duplicates the inherited member name from `StateAction`";
+        assert!(of(Severity::Error, start).contains("(`Starting`)"));
+        // A path is no field of a Rust struct.
+        let path = "unresolved reference `Hull::wall_mm` in redefinition";
+        assert!(of(Severity::Error, path).starts_with("check imports"));
+        assert!(of(Severity::Error, "what").starts_with("check imports"));
+        assert!(of(Severity::Warning, "what").starts_with("resolve OMG stdlib warning"));
     }
 
     #[test]

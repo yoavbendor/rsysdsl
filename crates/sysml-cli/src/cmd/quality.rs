@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use sysml_analyze::advice::in_msysml;
 use sysml_analyze::{
     audit_model_with_lib, audit_units_with_lib, build_safety_report, build_trace_matrix,
     check_tbd_ratchet, discover_omg_stdlib, lint_model, render_lint_markdown,
@@ -170,7 +171,12 @@ pub(crate) struct LintArgs {
 
 pub(crate) fn cmd_lint(a: LintArgs, tool: &Tool) -> Outcome {
     let loaded = a.source.load(tool)?;
-    let report = lint_model(loaded.label, &loaded.model);
+    let mut report = lint_model(loaded.label, &loaded.model);
+    if a.source.is_msysml() {
+        for f in &mut report.findings {
+            f.suggestion = in_msysml(&f.code, &f.suggestion);
+        }
+    }
     show(
         &report,
         a.format,
@@ -254,10 +260,15 @@ pub(crate) fn cmd_review(a: ReviewArgs, tool: &Tool) -> Outcome {
         maturity: a.maturity.map(Into::into),
         ignore_codes: a.ignore.into_iter().collect(),
     };
-    let report = match &loaded.units {
+    let mut report = match &loaded.units {
         Some(units) => review_units(loaded.label, units, &loaded.model, &opts),
         None => review_model(loaded.label, &loaded.model, &opts),
     };
+    if a.source.is_msysml() {
+        for f in &mut report.findings {
+            f.fix = in_msysml(&f.code, &f.fix);
+        }
+    }
     show(
         &report,
         a.format,
