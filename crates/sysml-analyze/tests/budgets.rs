@@ -336,6 +336,8 @@ fn what_one_part_counts_for() {
         counts("n", "2.0 [kg]", "mass")
     ));
     assert_eq!((r.mass.contributors, r.mass.hot_spots.len()), (2, 1));
+    let r = budget(&format!("part def A {{ {} }}", efficiency("0.75")));
+    assert_eq!(r.waste_heat.contributors, 0);
     // A time that is to count for nothing is no stage.
     let r = budget(&format!(
         "part def A {{ {} }}",
@@ -344,6 +346,81 @@ fn what_one_part_counts_for() {
     assert_eq!(
         (r.timing.critical_path_ms, r.timing.unresolved.len()),
         (0.0, 0)
+    );
+}
+
+#[test]
+fn a_price_has_a_currency() {
+    let r = budget(&format!(
+        "part def A {{ {} }}",
+        counts("c", "7.0 [USD]", "cost")
+    ));
+    assert_eq!((r.cost.total, r.cost.status), (7.0, Verdict::Pass));
+}
+
+/// 10 ms and then 20 ms: the second sets the pace, with 50 in a second.
+#[test]
+fn against_the_limits_of_time() {
+    let model = format!("package P {{ {} part def R {{ {PAIR} }} }}", stages());
+    let model = sysml_lift::lift_sysml_source("m.sysml", &model).model;
+    for (max_ms, min_fps, status) in [
+        (Some(30.0), None, Verdict::Pass),
+        (Some(29.9), None, Verdict::Fail),
+        (None, Some(50.0), Verdict::Pass),
+        (None, Some(50.1), Verdict::Fail),
+        (Some(40.0), Some(60.0), Verdict::Fail),
+        (None, None, Verdict::NotApplicable),
+    ] {
+        let limits = BudgetLimits {
+            max_latency_ms: max_ms,
+            min_fps,
+            ..Default::default()
+        };
+        let t = analyze_budgets(&model, &limits).timing;
+        assert_eq!(
+            (t.status, t.pipeline_fps),
+            (status, Some(50.0)),
+            "{max_ms:?} {min_fps:?}"
+        );
+        assert_eq!(
+            t.latency_margin_ms,
+            max_ms.map(|max| ((max - 30.0) * 100.0_f64).round() / 100.0)
+        );
+    }
+}
+
+/// A single unit, such as the one with a serial number, is not a second product.
+#[test]
+fn a_single_unit_is_at_the_top_only_alone() {
+    let unit = |rest: &str| {
+        let r = cells(&format!(
+            "individual part def SN1 {{ part c : Cell; }} {rest}"
+        ));
+        (r.roots.join(" "), r.mass.total)
+    };
+    assert_eq!(unit(""), ("SN1".to_string(), 2.0));
+    assert_eq!(
+        unit("part def B { part c : Cell[2]; }"),
+        ("B".to_string(), 4.0)
+    );
+}
+
+/// What a test has measured is no part of the design.
+#[test]
+fn a_measured_value_is_not_summed() {
+    let measured = "attribute :>> m = 9.0 [kg] { doc /* [evidence] on the scale */ }";
+    let r = cells(&format!("part c : Cell {{ {measured} }}"));
+    assert_eq!((r.mass.total, r.mass.contributors), (0.0, 0));
+}
+
+#[test]
+fn every_definition_is_in_the_index() {
+    let model = "package P { part def A; package In { part def B; } }";
+    let model = sysml_lift::lift_sysml_source("m.sysml", model).model;
+    let index = sysml_analyze::roles::RoleIndex::new(&model);
+    assert_eq!(
+        index.defs().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+        ["A", "B"]
     );
 }
 
@@ -569,6 +646,13 @@ fn the_report_as_text() {
     }
     // The heat has no limit, and mass has nothing to tell.
     assert_eq!(text.matches("- unknown: ").count(), 4, "{text}");
+    // A limit that is broken is broken, whatever else is open.
+    let heavy = counts("h", "20.0 [kg]", "mass");
+    let text = render_budget_markdown(&budget(&format!("part def A {{ {heavy} {open} }}")));
+    assert!(
+        text.contains("[FAIL] (1 contributors)") && !text.contains("cannot be summed"),
+        "{text}"
+    );
     let text = render_budget_markdown(&cells(""));
     assert!(
         text.contains("[PASS] (1 contributors) — hot spots: `Cell` (100.0%)\n- **power:**"),
