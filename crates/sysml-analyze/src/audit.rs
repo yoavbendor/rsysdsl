@@ -356,9 +356,11 @@ fn build_audit_report(
     val: crate::validate::ValidationReport,
     strict: bool,
 ) -> AuditReport {
-    sysml_ir::scope::analyze(model, |model| {
+    let report = sysml_ir::scope::analyze(model, |model| {
         audit_report(model, verification, val, strict)
-    })
+    });
+    sysml_ir::codes::assert_registered(report.findings.iter().map(|f| f.rule.as_str()));
+    report
 }
 
 fn audit_report(

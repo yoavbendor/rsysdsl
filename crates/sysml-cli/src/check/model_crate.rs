@@ -131,6 +131,7 @@ impl ModelCrate {
             format!("fix: verify `{emitter}` builds and writes valid SysML via build_model().");
         Ok(Some(CheckDiagnostic {
             file: Some("src/bin/emit.rs".into()),
+            code: Some("emit_failed".into()),
             ..CheckDiagnostic::new("emit", Severity::Error, message, fix)
         }))
     }
@@ -169,7 +170,10 @@ impl ModelCrate {
             self.line_to_add(),
             self.name.replace('-', "_")
         );
-        let warning = || CheckDiagnostic::new("checks", Severity::Warning, message.into(), fix);
+        let warning = || CheckDiagnostic {
+            code: Some("unchecked_model".into()),
+            ..CheckDiagnostic::new("checks", Severity::Warning, message.into(), fix)
+        };
         (!self.has_line()).then(warning)
     }
 

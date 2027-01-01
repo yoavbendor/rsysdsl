@@ -145,6 +145,7 @@ pub fn check_ir_behavior(model: &Model) -> Vec<IrDiagnostic> {
 }
 
 fn diag(code: &str, element: String, hint: &str, message: String, fix: String) -> IrDiagnostic {
+    sysml_ir::codes::assert_registered([code]);
     IrDiagnostic {
         code: code.into(),
         severity: Severity::Error,

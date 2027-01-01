@@ -5,6 +5,7 @@ use sysml_analyze::ModelAspect;
 use sysml_view::{ViewerTheme, ViewerView};
 
 mod analysis;
+mod explain;
 mod io;
 mod product_line;
 mod quality;
@@ -12,6 +13,7 @@ mod requirements;
 mod sim;
 
 pub(crate) use analysis::*;
+pub(crate) use explain::*;
 pub(crate) use io::*;
 pub(crate) use product_line::*;
 pub(crate) use quality::*;
