@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sysml_core::units::{check_unit, DimVal, UnitCheck};
-use sysml_ir::names::last;
+use sysml_ir::names::{last, owner_and_name};
 use sysml_ir::{
     ActionDef, AttributeUsage, BudgetRole, CalcDef, InterfaceDef, ItemDef, Model, Package,
     PackageMember, PartDef, PartUsage, PortDef, RequirementDef, StateDef, VerificationDef,
@@ -62,6 +62,8 @@ pub(crate) struct SymIndex<'a> {
     pub user_actions: Vec<(String, &'a ActionDef)>,
     /// Requirements that a verification case or another part of the model says to verify.
     pub verified: BTreeSet<&'a str>,
+    /// Each enumeration with its values.
+    enums: BTreeMap<&'a str, &'a [String]>,
 }
 
 /// Whether the user wrote the package, also one that is a `library`.
@@ -155,8 +157,19 @@ impl<'a> SymIndex<'a> {
             PackageMember::CalcDef(c) => {
                 self.kinds.insert(c.name.clone(), DefKind::Calc);
             }
+            PackageMember::EnumDef(e) => {
+                self.enums.insert(&e.name, &e.variants);
+            }
             _ => {}
         }
+    }
+
+    /// Whether `name` is a value of an enumeration: `Mode::Off`.
+    pub fn is_choice(&self, name: &str) -> bool {
+        owner_and_name(name).is_some_and(|(of, value)| {
+            let values = self.enums.get(last(of));
+            values.is_some_and(|values| values.iter().any(|v| v == value))
+        })
     }
 
     pub fn kind_of(&self, name: &str) -> Option<DefKind> {

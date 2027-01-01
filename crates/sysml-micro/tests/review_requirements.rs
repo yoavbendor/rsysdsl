@@ -705,3 +705,198 @@ fn the_example_of_the_guide() {
     assert_eq!(review.requirements[1].comes_from, ["SYS-001"]);
     assert_eq!(review.requirements[0].stakeholders, ["Customer"]);
 }
+
+/// The review of `lines`, each with the text that it has.
+fn as_written(lines: &[&str]) -> RequirementReview {
+    review_requirements(&format!("pkg P {{\n{}\n}}", lines.join("\n")))
+}
+
+/// The fix of the finding `code` in `lines`.
+fn fix(lines: &[&str], code: &str) -> String {
+    let mut found = as_written(lines).findings.into_iter().map(|f| f.diagnostic);
+    let found = found.find(|d| d.code == code);
+    found.unwrap_or_else(|| panic!("{lines:?}")).fix
+}
+
+#[test]
+fn the_advice_fits_the_word() {
+    let told = |text: &str| {
+        let line = format!("req A \"R-1\" on Motor @rationale(\"{text}\") {{ }}");
+        fix(&[&line], "req_not_testable")
+    };
+    for word in ["fast", "quickly"] {
+        let fix = told(&format!("It starts {word}"));
+        assert!(fix.contains("`require Motor.time <= 2.0 [s]`"), "{fix}");
+    }
+    assert!(told("It is light").contains("`require Motor.mass <= 5.0 [kg]`"));
+    assert!(told("It is nice").contains("`require Motor.value <= limit`"));
+}
+
+/// A requirement about no item whose text names one.
+#[test]
+fn the_item_that_a_text_speaks_of() {
+    let told = |text: &str| {
+        let line = format!("req A \"R-9\" @rationale(\"{text}\") {{ }}");
+        fix(&[MASS, &line], "req_about_nothing")
+    };
+    for (text, item) in [
+        ("when it rains, the battery is off", "Battery"),
+        ("now the Pump stops", "Pump"),
+        ("now the (Pump) stops", "Pump"),
+        ("It is so. And the Pump stops", "Pump"),
+    ] {
+        let fix = told(text);
+        assert!(fix.contains(&format!("on {item}`")), "{text}: {fix}");
+    }
+    for text in [
+        "It works. Then it stops",
+        "the USB is on",
+        "the Io is on",
+        "the pump stops",
+    ] {
+        let fix = told(text);
+        assert!(fix.contains("on Item {"), "{text}: {fix}");
+    }
+}
+
+#[test]
+fn a_requirement_with_the_name_of_an_item() {
+    let named = r#"req Motor "R-1" on Motor { require mass <= 5.0 [kg] }"#;
+    let found = review(&[named]).findings;
+    assert_eq!(code(&found[0]), "req_named_as_item");
+    let other = r#"req Motor "R-1" on Wheel { require mass <= 5.0 [kg] }"#;
+    finds(&[other], &[]);
+}
+
+#[test]
+fn names_that_differ_a_little() {
+    let is_one = |a: &str, b: &str| {
+        let of = |name: &str, id: u8, value: &str| {
+            format!("req R{id} \"R-{id}\" on {name} {{ require {value} <= 5.0 [kg] }}")
+        };
+        let found = review(&[&of(a, 1, "mass"), &of(b, 2, "load")]).findings;
+        found.iter().any(|f| code(f) == "req_items_alike")
+    };
+    for other in [
+        "Bettery", "Battrey", "Batery", "Batttery", "Batteri", "battery", "Bat_tery",
+    ] {
+        assert!(
+            is_one("Battery", other) && is_one(other, "Battery"),
+            "{other}"
+        );
+    }
+    for (a, b) in [
+        ("Pablor", "Pedlor"),
+        ("Charger", "Chragex"),
+        ("Battery", "Batte"),
+        ("Motor", "Rotors"),
+        ("SensorA", "Sensors"),
+        ("SensorA", "SensorB"),
+        ("Sensor1", "Sensor2"),
+        ("Sens1or", "Sens2or"),
+        ("Fan", "Van"),
+    ] {
+        assert!(!is_one(a, b) && !is_one(b, a), "{a} {b}");
+    }
+}
+
+#[test]
+fn amounts_in_a_text_and_in_a_limit() {
+    let none: [String; 0] = [];
+    for (text, limit) in [
+        ("It gives 2.01 MW.", "require power <= 2010000.0 [W]"),
+        ("It works from -20 °C on.", "require temp >= -20.0 [°C]"),
+        ("It works from -20 °C on.", "require temp >= (-20.0) [°C]"),
+        ("At most 3 metres per second.", "require speed <= 3.0 [m/s]"),
+        (
+            "At most 7.2 kilometres per hour.",
+            "require speed <= 2.0 [m/s]",
+        ),
+    ] {
+        assert_eq!(told(text, limit), none, "{text}");
+    }
+    for (text, limit) in [
+        ("It gives 2.02 MW.", "require power <= 2010000.0 [W]"),
+        ("It works from 20 °C on.", "require temp >= -20.0 [°C]"),
+        ("At most 5 metres per second.", "require speed <= 3.0 [m/s]"),
+    ] {
+        assert_eq!(told(text, limit).len(), 1, "{text}");
+    }
+}
+
+/// Two that come from the same place are two; and a lower one can have the text of the higher one.
+#[test]
+fn the_same_source_is_no_copy() {
+    let of = |id: u8, text: &str, more: &str| {
+        format!("req R{id} \"R-{id}\" on Motor {more} @rationale(\"{text}\") {{ }}")
+    };
+    let copies = |text: &str, more: &str| {
+        let found = as_written(&[&of(1, text, ""), &of(2, text, more)]).findings;
+        found.iter().filter(|f| code(f) == "req_copy").count()
+    };
+    assert_eq!(copies("Source: contract, section 3, page 12", ""), 0);
+    assert_eq!(copies("The motor stops at once", ""), 1);
+    assert_eq!(copies("The motor stops at once", "refines R1"), 0);
+}
+
+#[test]
+fn requirements_that_come_from_each_other() {
+    let a = r#"req A "R-1" on Drone refines B { require mass <= 5.0 [kg] }"#;
+    let b = r#"req B "R-2" on Drone refines C { require mass <= 5.0 [kg] }"#;
+    let c = r#"req C "R-3" on Drone refines B { require mass <= 5.0 [kg] }"#;
+    let review = review(&[a, b, c]);
+    assert!(review.findings.iter().all(|f| code(f) != "req_copy"));
+}
+
+/// What the strictest limit of each part adds up to.
+#[test]
+fn the_parts_of_a_whole() {
+    let low = |id: usize, item: &str, value: &str, limit: f64| {
+        format!(
+            "req L{id} \"R-1{id}\" on {item} refines Whole {{ require {value} <= {limit:?} [kg] }}"
+        )
+    };
+    let is_too_much = |parts: &[String]| {
+        let mut lines = vec![WHOLE];
+        lines.extend(parts.iter().map(String::as_str));
+        let found = review(&lines).findings;
+        let found = found.iter().find(|f| code(f) == "req_parts_exceed_whole");
+        found.map(|f| {
+            let (before, _) = f.diagnostic.problem.split_once(" % above").unwrap();
+            before.to_string()
+        })
+    };
+    let items = ["Battery", "Frame", "Propeller"];
+    let three = items.map(|item| low(item.len(), item, "mass", 2.0));
+    let problem = is_too_much(&three).unwrap();
+    assert!(problem.ends_with(" are 20"), "{problem}");
+    assert_eq!(is_too_much(&three[..2]), None);
+    assert_eq!(is_too_much(&[low(1, "Battery", "mass", 9.0)]), None);
+    let payload = [
+        low(1, "Battery", "payload", 9.0),
+        low(2, "Frame", "payload", 9.0),
+    ];
+    assert_eq!(is_too_much(&payload), None);
+    let (loose, tight) = (
+        low(1, "Battery", "mass", 4.0),
+        low(2, "Battery", "mass", 2.0),
+    );
+    let frame = low(3, "Frame", "mass", 2.5);
+    assert_eq!(
+        is_too_much(&[loose.clone(), tight.clone(), frame.clone()]),
+        None
+    );
+    assert_eq!(is_too_much(&[tight, loose, frame]), None);
+}
+
+/// A wish, and what nobody can test, need no test.
+#[test]
+fn who_needs_a_test() {
+    let test = "verify Weigh on Drone { verifies Whole; pass if mass <= 5.0 [kg]; }";
+    let long = r#"req Long "R-2" on Drone { require length <= 1.0 [m] }"#;
+    finds(&[WHOLE, long, test], &[("req_no_test", 3)]);
+    let wish = long.replace(" {", " @strength(goal) {");
+    finds(&[WHOLE, &wish, test], &[]);
+    let vague = r#"req Long "R-2" on Drone { }"#;
+    finds(&[WHOLE, vague, test], &[("req_not_testable", 3)]);
+}

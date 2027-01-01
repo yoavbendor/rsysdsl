@@ -85,9 +85,6 @@ impl<'a> Features<'a> {
                     let all = named(&d.attributes).chain(parts);
                     (&d.name, all.collect(), &d.specializes)
                 }
-                PackageMember::ItemDef(d) => {
-                    (&d.name, named(&d.attributes).collect(), &d.specializes)
-                }
                 PackageMember::RequirementDef(d) => {
                     (&d.name, named(&d.attributes).collect(), &d.specializes)
                 }

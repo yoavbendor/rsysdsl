@@ -41,10 +41,28 @@ pub(crate) fn complete(source: &str, script: &MicroScript, reqs: &Requirements) 
             edits.extend(in_requirement(reqs, r, &tokens[span.start..span.end]));
         }
     }
-    let items = new_items(reqs);
-    for (path, items) in &items {
-        let package = script.source.defs.iter().rev().find(|d| d.path == *path);
-        if let Some(end) = package.map(|d| &tokens[d.end - 1]) {
+    let NewItems {
+        by_package,
+        imports,
+    } = new_items(reqs);
+    let package = |path: &str| {
+        let span = script.source.defs.iter().rev().find(|d| d.path == *path);
+        span.map(|d| &tokens[d.start..d.end])
+    };
+    for (path, home) in &imports {
+        let mut all = package(path).into_iter().flatten();
+        if let Some(open) = all.find(|t| t.kind == Tok::Sym('{')) {
+            edits.push(Edit {
+                line: open.line,
+                col: open.col_end,
+                old: 0,
+                new: format!(" import {home}::*;"),
+                pretty: format!("\n  import {home}::*;"),
+            });
+        }
+    }
+    for (path, items) in &by_package {
+        if let Some(end) = package(path).and_then(<[Token]>::last) {
             edits.push(Edit {
                 line: end.line,
                 col: end.col_start,
@@ -58,7 +76,7 @@ pub(crate) fn complete(source: &str, script: &MicroScript, reqs: &Requirements) 
     Complete {
         model: apply(source, &edits, |e| &e.pretty),
         for_check: apply(source, &edits, |e| &e.new),
-        added: items
+        added: by_package
             .values()
             .flatten()
             .filter_map(|i| name_of(i))
@@ -218,9 +236,31 @@ fn attr(name: &str, kind: &Kind, reason: Option<&str>) -> String {
     }
 }
 
-/// By the package that names them first: the text of each item that nothing models.
-fn new_items(reqs: &Requirements) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+/// What nothing models.
+#[derive(Default)]
+struct NewItems {
+    /// The text of each item, in the package that it gets.
+    by_package: BTreeMap<String, Vec<String>>,
+    /// A package that names items of another one, and that one.
+    imports: BTreeSet<(String, String)>,
+}
+
+/// The innermost package that `paths` are all in; the first of them if there is none.
+fn shared_package<'p>(paths: &[&'p str]) -> &'p str {
+    let first = paths.first().copied().unwrap_or_default();
+    let owner = |path: &&'p str| owner_and_name(path).map(|(owner, _)| owner);
+    std::iter::successors(Some(first), owner)
+        .find(|home| paths.iter().all(|path| is_inside(path, home)))
+        .unwrap_or(first)
+}
+
+fn is_inside(path: &str, package: &str) -> bool {
+    let rest = path.strip_prefix(package);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+}
+
+fn new_items(reqs: &Requirements) -> NewItems {
+    let mut out = NewItems::default();
     let mut seen = BTreeSet::new();
     let exposed: Vec<_> = reqs.all.iter().flat_map(|r| reqs.exposed(r)).collect();
     for r in reqs.all.iter().chain(&reqs.concerns) {
@@ -232,7 +272,8 @@ fn new_items(reqs: &Requirements) -> BTreeMap<String, Vec<String>> {
             }
             let by = |r: &&Requirement| r.items.contains(item) || r.people().any(|p| p == item);
             let all = reqs.all.iter().chain(&reqs.concerns);
-            let labels: Vec<_> = all.filter(by).map(|r| r.label()).collect();
+            let all: Vec<_> = all.filter(by).collect();
+            let labels: Vec<_> = all.iter().map(|r| r.label()).collect();
             let mut values: NewValues = BTreeMap::new();
             for r in &reqs.all {
                 for (q, kind) in r.quantities.iter().filter(|(q, _)| q.item == *item) {
@@ -245,12 +286,17 @@ fn new_items(reqs: &Requirements) -> BTreeMap<String, Vec<String>> {
                     known.1.push(r.label());
                 }
             }
-            let package = owner_and_name(&r.path).map_or("", |(owner, _)| owner);
-            out.entry(package.to_string()).or_default().push(new_item(
-                item,
-                &labels.join(", "),
-                &values,
-            ));
+            let paths = all.iter().filter_map(|r| owner_and_name(&r.path));
+            let paths: Vec<_> = paths.map(|(package, _)| package).collect();
+            let home = shared_package(&paths);
+            let others = paths.iter().filter(|path| !is_inside(path, home));
+            out.imports
+                .extend(others.map(|path| (path.to_string(), home.to_string())));
+            let text = new_item(item, &labels.join(", "), &values);
+            out.by_package
+                .entry(home.to_string())
+                .or_default()
+                .push(text);
         }
     }
     out

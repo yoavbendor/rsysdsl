@@ -403,6 +403,10 @@ impl<'a> Requirements<'a> {
                 Named::Local(_) | Named::Literal(_) => {}
             },
             Expr::Neg(e) | Expr::WithUnit(e, _) => self.values(r, e, kind, out),
+            // `not mass > 5.0 [kg]` is `(not mass) > 5.0 [kg]`; the checks of every model tell it.
+            Expr::Not(e) if matches!(kind, Kind::Unit(unit) if unit != "1") => {
+                self.values(r, e, kind, out);
+            }
             Expr::Bin(BinOp::Add | BinOp::Sub, a, b) | Expr::Range(a, b) => {
                 self.values(r, a, kind, out);
                 self.values(r, b, kind, out);

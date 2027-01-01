@@ -45,6 +45,9 @@ impl<'a> Env<'a> {
         if let Some(known) = self.values.get(&path.join(".")) {
             return Some(*known);
         }
+        if matches!(path, [name] if idx.is_choice(name)) {
+            return Some(DimVal::WILDCARD);
+        }
         self.in_parts(path, |part, inner| idx.value_unit(part, inner))
             .map(|u| unit_named(Some(u)))
     }
