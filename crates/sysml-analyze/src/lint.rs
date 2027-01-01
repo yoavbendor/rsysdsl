@@ -1523,7 +1523,7 @@ fn unperformed_action_findings(model: &Model) -> Vec<LintFinding> {
     fn record_action_usage(au: &ActionUsage, performed: &mut BTreeSet<String>) {
         if let Some(ty) = &au.type_name {
             performed.insert(last(ty).to_string());
-        } else if !au.name.is_empty() {
+        } else {
             performed.insert(last(&au.name).to_string());
         }
         if let Some(r) = &au.references {
