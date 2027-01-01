@@ -345,3 +345,36 @@ fn bytes_are_changed_up_to_the_end_of_the_window() {
     assert_eq!(one(99), Some(0x3f));
     assert_eq!(one(100), None);
 }
+
+/// A switch keeps the headers of a frame, all of them and no more, however few bytes its rules read.
+#[test]
+fn the_window_holds_the_headers() {
+    for f in every_frame() {
+        let eth = if f.tag.is_some() { 18 } else { 14 };
+        let ip = match (f.v4(), f.more_header) {
+            (true, false) => 20,
+            (true, true) => 24,
+            (false, false) => 40,
+            (false, true) => 48,
+        };
+        let l4 = if f.protocol == 17 { 8 } else { 20 };
+        let b = f.bytes();
+        let window = |length: usize| {
+            let packet = Packet::from_external(b[..length].to_vec(), 0);
+            assert_eq!(packet.bytes(), b[..length]);
+            packet.window().len()
+        };
+        assert_eq!(window(b.len()), eth + ip + l4, "{b:x?}");
+        // Of a frame that is cut off, what is there. It has ports if it has the first 8 bytes of
+        // their header.
+        for length in 0..b.len() {
+            let mut packet = Packet::whole(b[..length].to_vec());
+            let changed = packet.edit(&PacketEdit::DstPort(80), 0);
+            assert_eq!(changed, length >= eth + ip + 8, "{length}");
+            assert!(window(length) <= eth + ip + l4);
+            if length <= 14 {
+                assert_eq!(window(length), length);
+            }
+        }
+    }
+}

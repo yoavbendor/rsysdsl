@@ -352,6 +352,26 @@ fn each_stage_has_its_own_first_match() {
     );
 }
 
+/// When a frame is spread over its period, each datagram has its own time: in its bytes, and as the start
+/// of its latency.
+#[test]
+fn datagrams_that_are_spread_out_have_their_own_time() {
+    let paced = VIDEO.replace("single_burst", "paced");
+    let net = lab("", &paced);
+    let stamps: Vec<u32> = data(&net, "a", Direction::Ingress)[..6]
+        .iter()
+        .map(|b| u32::from_be_bytes(b[50..54].try_into().unwrap()))
+        .collect();
+    let (s, _) = run(&net);
+    let gaps: Vec<u32> = stamps.windows(2).map(|w| w[1] - w[0]).collect();
+    let gap = gaps[0];
+    assert!((2000..=3400).contains(&gap), "{stamps:?}");
+    // Those of one frame are evenly apart, to the microsecond.
+    assert!(gaps[1].abs_diff(gap) <= 1, "{stamps:?}");
+    assert!(s.streams[0].latency_max_s.unwrap() < 1e-3);
+    assert!(s.streams[0].frame_span_max_s.unwrap() > 4e-3);
+}
+
 // ---- queues and gPTP ----
 
 /// The longest time (s) that a queue of `sw.b` was not empty.
@@ -510,6 +530,124 @@ fn a_rule_can_match_up_to_the_parser_depth() {
     rule.value = vec![0; 2];
     rule.mask = vec![0; 2];
     assert_eq!(last(&run(&net).1, "lab.sw.tcam[r].hits"), 60.0);
+}
+
+/// Lines for the rule `r`, with what `change` makes of it.
+fn lab_with(rules: &str, rest: &str, change: impl Fn(&mut TcamRule)) -> Network {
+    let mut net = lab(rules, rest);
+    let bridge = net.part_mut::<Bridge>("sw").unwrap();
+    change(bridge.tcam.iter_mut().find(|r| r.name == "r").unwrap());
+    net
+}
+
+/// A rule can see an untagged frame as one with a tag of zeros, so that every field has one place.
+#[test]
+fn a_rule_can_look_at_untagged_frames_as_if_they_had_a_tag() {
+    const RULES: &str = "rule in [a] vlan 100 -> set untagged\n    rule r egress [b] -> count";
+    const SMALL: &str = "stream video cam.eth -> ecu.eth vlan 100 pcp 3 { bytes 10 }";
+    let went = frames(&lab(RULES, SMALL), "b", Direction::Egress);
+    assert!(went.iter().any(|b| is_gptp(b)) && went.iter().any(|b| !is_gptp(b)));
+    assert!(went.iter().all(|b| vlan(b).is_none()));
+    let first = went.iter().find(|b| !is_gptp(b)).unwrap();
+    assert_eq!(first.len(), 60);
+    let as_tagged = |b: &[u8]| [&b[..12], &[0; 4], &b[12..]].concat();
+    let seen = as_tagged(first);
+
+    let check = |at: usize, value: Vec<u8>, mask: Vec<u8>| {
+        let hit = |b: &&Vec<u8>| {
+            let b = as_tagged(b);
+            let there = b.get(at..at + value.len());
+            let same = |((b, v), m): ((&u8, &u8), &u8)| b & m == v & m;
+            there.is_some_and(|b| b.iter().zip(&value).zip(&mask).all(same))
+        };
+        let wanted = went.iter().filter(hit).count();
+        let net = lab_with(RULES, SMALL, |r| {
+            r.normalize_untagged = true;
+            (r.offset, r.value, r.mask) = (at as u16, value.clone(), mask.clone());
+        });
+        let hits = last(&run(&net).1, "lab.sw.tcam[r].hits");
+        assert_eq!(hits, wanted as f64, "{at}: {value:x?} & {mask:x?}");
+        wanted
+    };
+    for at in [0, 6, 11, 12, 15, 16, 17, 30, 63] {
+        let byte = seen[at];
+        assert!(check(at, vec![byte], vec![0xff]) > 0);
+        assert!(check(at, vec![byte ^ 1], vec![0xff]) < went.len());
+        // Only the bits of the mask count.
+        assert!(check(at, vec![byte ^ 0xf0], vec![0x0f]) > 0);
+    }
+    // From in front of the tag to behind it.
+    assert!(check(10, seen[10..20].to_vec(), vec![0xff; 10]) > 0);
+    assert!(check(10, seen[10..20].to_vec(), vec![0; 10]) == went.len());
+    // One byte more than such a short frame has.
+    assert!(check(60, vec![0; 4], vec![0; 4]) > 0);
+    let past = went.iter().filter(|b| b.len() > 60).count();
+    assert_eq!(check(60, vec![0; 5], vec![0; 5]), past);
+}
+
+/// Which queue a frame waits in after a rule on the way in chose the fifth: that of a priority which
+/// is written on the way out, else the same.
+#[test]
+fn a_priority_that_is_written_decides_the_queue() {
+    let queue = |change: &dyn Fn(&mut TcamRule)| {
+        let rules = "rule in [a] vlan 100 -> requeue 5\n    rule r egress [b] vlan 100 -> count";
+        let net = lab_with(rules, VIDEO, change);
+        let (s, _) = run(&net);
+        let port = s.ports.iter().find(|p| p.path == "lab.sw.egress[b]");
+        let queues = &port.unwrap().queues;
+        let used = queues.iter().filter(|q| q.frames >= 60);
+        let used: Vec<_> = used.map(|q| q.path.clone()).collect();
+        let priority = vlan(&data(&net, "b", Direction::Egress)[0]).unwrap().0;
+        (used, priority)
+    };
+    let is = |queue: u8, pcp: u8| (vec![format!("lab.sw.egress[b].queues[{queue}]")], pcp);
+    let edit = |edit: PacketEdit| queue(&move |r| r.edits = vec![edit.clone()]);
+    let tag = |value: u8| PacketEdit::Bytes {
+        offset: 14,
+        value: vec![value],
+        mask: vec![0xe0],
+    };
+    assert_eq!(queue(&|_| ()), is(5, 3));
+    assert_eq!(edit(PacketEdit::Dscp(9)), is(5, 3));
+    assert_eq!(edit(PacketEdit::Vlan(200)), is(5, 3));
+    assert_eq!(edit(tag(3 << 5)), is(5, 3));
+    assert_eq!(edit(tag(6 << 5)), is(6, 6));
+    assert_eq!(edit(PacketEdit::Pcp(6)), is(6, 6));
+    // The one that it had already, too.
+    assert_eq!(edit(PacketEdit::Pcp(3)), is(3, 3));
+    assert_eq!(queue(&|r| r.action = TcamAction::SetPcp(6)), is(6, 6));
+}
+
+/// A counter that rules share counts what they let through.
+#[test]
+fn a_shared_counter_leaves_out_what_is_dropped() {
+    let count = |action: TcamAction| {
+        let net = lab_with("rule r egress [b] vlan 100 -> count", VIDEO, |r| {
+            r.counter = Some(7);
+            r.action = action.clone();
+        });
+        let (_, obs) = run(&net);
+        let shared = obs.id("lab.sw.tcamCounters[7]").map(|id| obs.get(id));
+        (last(&obs, "lab.sw.tcam[r].hits"), shared)
+    };
+    assert_eq!(count(TcamAction::Count), (60.0, Some(60.0)));
+    assert_eq!(count(TcamAction::Drop), (60.0, Some(0.0)));
+}
+
+/// A frame that a rule made shorter is shorter on the wire.
+#[test]
+fn a_tag_that_is_gone_takes_no_time() {
+    let sent = |rule: &str| {
+        let (s, _) = run(&lab(rule, VIDEO));
+        let port = s.ports.iter().find(|p| p.path == "lab.sw.egress[b]");
+        port.unwrap().utilization
+    };
+    let (with, without) = (
+        sent("rule r egress [b] vlan 100 -> count"),
+        sent("rule r egress [b] vlan 100 -> set untagged"),
+    );
+    let bits = (with - without) * 100e6 * 0.2;
+    assert!((bits - 60.0 * 4.0 * 8.0).abs() < 1.0, "{bits}");
 }
 
 #[test]
