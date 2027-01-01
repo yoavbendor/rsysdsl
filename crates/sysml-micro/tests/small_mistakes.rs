@@ -777,7 +777,7 @@ fn a_comparison_says_itself_that_it_is_true_or_false() {
         ),
         (
             "if isOn then true else 2.0",
-            "`if isOn then true else 2.0` is a value, not true or false",
+            "`true` is true or false, and the other branch of `if` needs a number",
         ),
         ("m > 2.0 [W]", "dimension mismatch in `>`"),
         (
@@ -852,4 +852,61 @@ fn a_redefined_attribute_has_the_type_of_the_first() {
     }
     let report = check(&format!("{base} attr :>> mass = TBD(\"why\") }} }}"));
     assert_eq!(report.diagnostics[0].code, "missing_unit", "{report:#?}");
+}
+
+/// What is true or false is no number: nothing computes with it or compares it with one.
+#[test]
+fn nothing_computes_with_true_or_false() {
+    let with = |value: &str| {
+        format!(
+            "pkg P {{ enum Mode {{ Off, On }} part A {{ part b : B; attr isHot : Boolean = true;
+               attr isOn = true; attr mode : Mode = Mode::On; attr m = 2.0 [kg]; attr n = 3.0 [1]; attr x = {value} }}
+             part B {{ attr isOpen : Boolean = false }} }}"
+        )
+    };
+    let code = "truth_as_number";
+    for (wrong, named) in [
+        ("isHot + 1.0", "isHot"),
+        ("1.0 - isHot", "isHot"),
+        ("m * isOn", "isOn"),
+        ("n / (n > 2.0)", "n > 2.0"),
+        ("true + 1.0", "true"),
+        ("b.isOpen * 2.0", "b.isOpen"),
+        ("-isHot", "isHot"),
+        ("abs(isHot)", "isHot"),
+        ("max(n, isHot)", "isHot"),
+        ("isHot == 1.0", "isHot"),
+        ("n != isHot", "isHot"),
+        ("isHot == Mode::On", "isHot"),
+        ("isHot < isOn", "isHot"),
+        ("if isOn then isHot else 2.0", "isHot"),
+        ("(if isOn then 2.0 [kg] else isHot) + m", "isHot"),
+        ("m + ((isHot) [kg] + m)", "isHot"),
+    ] {
+        let all = found(&with(wrong), code);
+        assert!(!all.is_empty(), "{wrong} is not refused");
+        assert!(
+            all[0]
+                .problem
+                .contains(&format!("`{named}` is true or false")),
+            "{:#?}",
+            all[0]
+        );
+    }
+    for right in [
+        "(if isHot then 1.0 else 0.0) + n",
+        "isHot and n > 2.0",
+        "isHot == isOn",
+        "isHot != (n > 2.0)",
+        "isHot == true",
+        "if isOn then isHot else b.isOpen",
+        "mode == Mode::On",
+        "not isHot",
+        "if isOn then 1.0 [kg] else m",
+    ] {
+        let report = check(&with(right));
+        assert!(report.ok, "{right}: {:#?}", report.diagnostics);
+    }
+    // A name that is nowhere is told once.
+    assert_eq!(found(&with("isHot == nowhere"), code).len(), 0);
 }

@@ -118,6 +118,10 @@ pkg P { part A { attr x = 1.0 [W]; attr y = x * 2.0 [1] } }
 pkg P { req R "R-1" { attr a = 1.0 [W]; attr b = 2.0 [W]; require a + b } }
 -- right
 pkg P { req R "R-1" { attr a = 1.0 [W]; attr b = 2.0 [W]; require a <= b } }
+== truth_as_number
+pkg P { part Lamp { attr isHot : Boolean = true; attr load = isHot + 1.0 [1] } }
+-- right
+pkg P { part Lamp { attr isHot : Boolean = true; attr load = (if isHot then 1.0 else 0.0) + 1.0 [1] } }
 == bad_call_count
 pkg P { calc a(x: W) -> W { x } calc c(x: W) -> W { a(x, x) } }
 -- right

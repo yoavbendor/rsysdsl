@@ -109,6 +109,7 @@ pub const GROUPS: &[Group] = &[
             "not_a_number" "A value is not a number at the start, perhaps by a division by zero." "Give the divisor a value that is not 0.";
             "value_cycle" "A value is computed from itself." "Give one of the values as a number.";
             "not_a_condition" "A value stands where true or false is needed." "Compare it: `power > 3.0`.";
+            "truth_as_number" "Something true or false stands where a number is needed." "Say which numbers it stands for: `if isHot then 1.0 else 0.0`.";
         },
     },
     Group {
