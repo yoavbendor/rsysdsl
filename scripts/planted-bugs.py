@@ -102,7 +102,7 @@ REVIEW = (
 REPORT = ("sysml-micro,sysml-analyze", ["review_report"])
 # The style rules, and the table from each requirement to what satisfies and tests it.
 STYLE = ("sysml-analyze", ["style_warnings", "trace_table"])
-DESIGNS = ("sysml-analyze", ["refute", "audit_gates", "satisfied_requirements"])
+DESIGNS = ("sysml-analyze", ["refute", "audit_gates", "requirements_on_a_part"])
 
 CORE = {
     "crates/sysml-analyze/src/review.rs": REPORT,

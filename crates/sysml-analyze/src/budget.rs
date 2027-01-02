@@ -311,6 +311,12 @@ impl SubTree {
     }
 }
 
+/// What a part of a package is called: by its type if it has no name.
+fn top_name(u: &PartUsage) -> String {
+    let of_type = || u.type_names.first().map(|t| last(t).to_string());
+    part_key(u).or_else(of_type).unwrap_or_default()
+}
+
 static NO_TYPE: LazyLock<PartDef> = LazyLock::new(PartDef::default);
 
 /// Walks the part-usage tree from the top-level context part(s) (C1.6): a definition's role
@@ -336,19 +342,24 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
             total.absorb(sub, 1);
         }
         for u in usages {
-            let def = self.def_of(u.type_names.first());
-            let name = part_key(u).unwrap_or_else(|| def.name.clone());
-            let attrs: Vec<&AttributeUsage> = u.attributes.iter().collect();
-            let nested: Vec<&PartUsage> = u.nested_parts.iter().collect();
-            let sub = self.usage(def, &attrs, &nested, &name, &mut Vec::new());
-            let count = instance_count(u.multiplicity.as_ref());
-            if count.is_err() {
-                total.unknown_count(&sub, &name, u);
-            }
-            total.absorb(sub, count.unwrap_or_else(|lower| lower));
-            roots.push(name);
+            self.top(u, &mut total);
+            roots.push(top_name(u));
         }
         (total, roots)
+    }
+
+    /// Adds the part `u` of a package to `total`.
+    fn top(&mut self, u: &'a PartUsage, total: &mut SubTree) {
+        let def = self.def_of(u.type_names.first());
+        let name = top_name(u);
+        let attrs: Vec<&AttributeUsage> = u.attributes.iter().collect();
+        let nested: Vec<&PartUsage> = u.nested_parts.iter().collect();
+        let sub = self.usage(def, &attrs, &nested, &name, &mut Vec::new());
+        let count = instance_count(u.multiplicity.as_ref());
+        if count.is_err() {
+            total.unknown_count(&sub, &name, u);
+        }
+        total.absorb(sub, count.unwrap_or_else(|lower| lower));
     }
 
     /// The definition `name`. A part without one holds only what it says itself: `NO_TYPE`.
@@ -625,22 +636,43 @@ pub(crate) struct SubtreeTotals {
     pub open: [Vec<String>; 4],
 }
 
-pub(crate) fn subtree_totals(idx: &RoleIndex<'_>, def: &PartDef) -> SubtreeTotals {
+pub(crate) fn subtree_totals(idx: &RoleIndex<'_>, name: &str) -> SubtreeTotals {
+    let Some(def) = idx.get(name) else {
+        return SubtreeTotals {
+            totals: [0.0; 4],
+            open: DOMS.map(|_| vec![format!("`{name}` is not a part definition")]),
+        };
+    };
+    totals_of(idx, |walker| {
+        walker.usage(def, &[], &[], &def.name, &mut Vec::new())
+    })
+}
+
+/// The totals of the part or the part definition `name` at the top of the model.
+pub(crate) fn top_totals(idx: &RoleIndex<'_>, model: &Model, name: &str) -> SubtreeTotals {
+    let mut parts = find_roots(model).1;
+    parts.retain(|u| top_name(u) == name);
+    if parts.is_empty() {
+        return subtree_totals(idx, name);
+    }
+    totals_of(idx, |walker| {
+        let mut total = SubTree::default();
+        parts.iter().for_each(|u| walker.top(u, &mut total));
+        total
+    })
+}
+
+fn totals_of<'i, 'a>(
+    idx: &'i RoleIndex<'a>,
+    sum: impl FnOnce(&mut UsageWalker<'i, 'a>) -> SubTree,
+) -> SubtreeTotals {
     let mut walker = UsageWalker {
         idx,
         reached: BTreeSet::new(),
         issues: Vec::new(),
         overlaps: Default::default(),
     };
-    let mut stack = Vec::new();
-    // `def` comes from the same index, so the lifetimes line up through a re-lookup.
-    let Some(def) = idx.get(&def.name) else {
-        return SubtreeTotals {
-            totals: [0.0; 4],
-            open: DOMS.map(|_| vec![format!("`{}` is not a part definition", def.name)]),
-        };
-    };
-    let sub = walker.usage(def, &[], &[], &def.name, &mut stack);
+    let sub = sum(&mut walker);
     let mut out = SubtreeTotals {
         totals: [0.0; 4],
         open: Default::default(),
@@ -665,13 +697,25 @@ pub(crate) fn subtree_totals(idx: &RoleIndex<'_>, def: &PartDef) -> SubtreeTotal
     out
 }
 
-/// Names of the top-level context part definitions (see [`BudgetReport::roots`]).
-pub(crate) fn root_names(model: &Model) -> Vec<String> {
-    find_roots(model)
-        .0
-        .into_iter()
-        .map(|d| d.name.clone())
-        .collect()
+/// The parts at the top of the model by name (see [`BudgetReport::roots`]), each with the
+/// definitions that it starts from.
+pub(crate) fn roots(model: &Model) -> Vec<(String, Vec<String>)> {
+    let (defs, usages) = find_roots(model);
+    let defs = defs.iter().map(|d| (d.name.clone(), vec![d.name.clone()]));
+    let usages = usages.into_iter().map(|u| {
+        let mut types = Vec::new();
+        types_in(u, &mut types);
+        (top_name(u), types)
+    });
+    defs.chain(usages).collect()
+}
+
+/// Adds the types of `u` and of the parts that are written in it.
+pub(crate) fn types_in(u: &PartUsage, out: &mut Vec<String>) {
+    if !u.is_ref {
+        out.extend(u.type_names.first().map(|t| last(t).to_string()));
+        u.nested_parts.iter().for_each(|n| types_in(n, out));
+    }
 }
 
 /// Analyze cross-domain budgets, DAG critical-path latency, pipeline FPS bottleneck, and top-3

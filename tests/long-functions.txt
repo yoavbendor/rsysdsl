@@ -6,8 +6,8 @@ sysml-analyze/src/budget.rs UsageWalker::instance 114
 sysml-analyze/src/budget.rs build_rollup 64
 sysml-analyze/src/budget.rs render_budget_markdown 98
 sysml-analyze/src/codependence.rs render_codependence_markdown 87
-sysml-analyze/src/design_space.rs DesignSpace::evaluate_model 96
-sysml-analyze/src/design_space.rs DesignSpace::new 154
+sysml-analyze/src/design_space.rs DesignSpace::evaluate_model 92
+sysml-analyze/src/design_space.rs DesignSpace::new 149
 sysml-analyze/src/design_space.rs resolve_range 65
 sysml-analyze/src/expr_eval.rs Evaluator::binary 63
 sysml-analyze/src/ir_validate.rs validate 81

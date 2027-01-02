@@ -35,10 +35,11 @@ use sysml_ir::{
     SatisfyStmt, Verdict,
 };
 
-use crate::budget::subtree_totals;
+use crate::budget::{top_totals, types_in};
 use crate::expr_eval::{Evaluator, RequirementScope};
 use crate::numbers::rounded;
 use crate::roles::{attr_key, AttrValue, RoleIndex};
+use crate::satisfied_parts::{as_definitions, requirement_label};
 use sysml_ir::expr::{render, BinOp, Expr};
 use sysml_ir::is_sysml_std_package;
 
@@ -552,28 +553,23 @@ impl<'m> DesignSpace<'m> {
         let ranges = ranges.collect::<Result<Vec<_>, _>>()?;
 
         // Roots and contexts.
-        let roots = root_defs(model);
+        let roots = crate::budget::roots(model);
         let contexts: Vec<String> = if !opts.contexts.is_empty() {
             for c in &opts.contexts {
-                if idx.get(c).is_none() {
-                    return Err(format!(
-                        "--context `{c}` is not a part definition of the model"
-                    ));
+                if idx.get(c).is_none() && !roots.iter().any(|(name, _)| name == c) {
+                    return Err(format!("--context `{c}` is not a part of the model"));
                 }
             }
             opts.contexts.clone()
         } else {
             // Roots holding a variation usage; else roots reaching a ranged definition; else all.
             let pick = |names: BTreeSet<String>| -> Vec<String> {
-                roots
-                    .iter()
-                    .filter(|r| {
-                        reachable_types(&idx, r, true)
-                            .iter()
-                            .any(|t| names.contains(t))
-                    })
-                    .cloned()
-                    .collect()
+                let holds = |types: &Vec<String>| {
+                    let all = reachable_types(&idx, types.clone(), true);
+                    all.iter().any(|t| names.contains(t))
+                };
+                let found = roots.iter().filter(|(_, types)| holds(types));
+                unique(found.map(|(name, _)| name.clone()))
             };
             let by_var = pick(variations.iter().map(|v| v.variation.clone()).collect());
             let by_range = pick(ranges.iter().map(|r: &RangeAxis| r.owner.clone()).collect());
@@ -582,7 +578,7 @@ impl<'m> DesignSpace<'m> {
             } else if !by_range.is_empty() {
                 by_range
             } else {
-                roots.clone()
+                unique(roots.into_iter().map(|(name, _)| name))
             }
         };
 
@@ -595,9 +591,9 @@ impl<'m> DesignSpace<'m> {
                 let Some(req) = reqs.get(last(&s.requirement)).copied() else {
                     continue;
                 };
-                let rid = req.short_name.clone().unwrap_or_else(|| req.name.clone());
+                let rid = req.short_name.as_ref().unwrap_or(&req.name);
                 if s.bindings.is_empty() && req.reads_of_subject().is_empty() {
-                    let label = format!("{rid} ({}) satisfied by {}", req.name, d.name);
+                    let label = format!("{} satisfied by {}", requirement_label(req), d.name);
                     if !unbound_requirements.contains(&label) {
                         unbound_requirements.push(label);
                     }
@@ -640,7 +636,7 @@ impl<'m> DesignSpace<'m> {
                         constraint: text,
                         source: ConstraintSource::Requirement {
                             requirement: req.name.clone(),
-                            label: format!("{rid} ({})", req.name),
+                            label: requirement_label(req),
                             satisfied_by: d.name.clone(),
                             index: i,
                             satisfy,
@@ -746,9 +742,14 @@ impl<'m> DesignSpace<'m> {
         out
     }
 
-    /// The requirements that some part supplies with values.
-    pub(crate) fn requirements(&self) -> impl Iterator<Item = &str> {
-        self.constraints.iter().map(|c| c.requirement_label())
+    /// Name and label of the requirements that some part supplies with values.
+    pub(crate) fn requirements(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.constraints.iter().filter_map(|c| match &c.source {
+            ConstraintSource::Requirement {
+                requirement, label, ..
+            } => Some((requirement.as_str(), label.as_str())),
+            ConstraintSource::Total { .. } => None,
+        })
     }
 
     /// The requirements' constraints that no point meets.
@@ -855,11 +856,7 @@ impl<'m> DesignSpace<'m> {
         // Totals of the context roots.
         let mut sums = [Some(0.0f64); 4];
         for c in &self.contexts {
-            let Some(def) = idx.get(c) else {
-                sums = [None; 4];
-                continue;
-            };
-            let t = subtree_totals(&idx, def);
+            let t = top_totals(&idx, m, c);
             for (sum, (total, open)) in sums.iter_mut().zip(t.totals.iter().zip(&t.open)) {
                 *sum = sum.filter(|_| open.is_empty()).map(|s| s + total);
             }
@@ -1013,12 +1010,15 @@ pub(crate) fn with_satisfiers(
     model: &Model,
     opts: SpaceOptions,
 ) -> Result<(Option<Model>, SpaceOptions), String> {
-    let definitions = crate::satisfied_parts::as_definitions(model);
+    let definitions = as_definitions(model);
     let contexts = match &definitions {
         Some(_) => DesignSpace::new(model, &opts)?.contexts,
         None => opts.contexts,
     };
-    Ok((definitions, SpaceOptions { contexts, ..opts }))
+    Ok((
+        definitions.map(|d| d.model),
+        SpaceOptions { contexts, ..opts },
+    ))
 }
 
 /// Resolve `--range Def.attr` / `Def.part.attr` against the model.
@@ -1130,16 +1130,20 @@ pub(crate) fn set_attribute(m: &mut Model, owner: &str, attr: &str, v: f64, unit
     }
 }
 
-/// Top-level context parts (same rule as `budget`, see [`crate::budget`]).
-fn root_defs(model: &Model) -> Vec<String> {
-    crate::budget::root_names(model)
+/// `names` in their order, each once.
+fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    names.filter(|n| seen.insert(n.clone())).collect()
 }
 
-/// Definition names reachable from `root` over owned part usages (variation definitions
-/// included when `with_variations`, their variants too).
-fn reachable_types(idx: &RoleIndex<'_>, root: &str, with_variations: bool) -> BTreeSet<String> {
+/// Definition names reachable from those in `stack` over owned part usages (variation
+/// definitions included when `with_variations`, their variants too).
+fn reachable_types(
+    idx: &RoleIndex<'_>,
+    mut stack: Vec<String>,
+    with_variations: bool,
+) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
-    let mut stack = vec![root.to_string()];
     while let Some(n) = stack.pop() {
         if !seen.insert(n.clone()) {
             continue;
@@ -1157,6 +1161,7 @@ fn reachable_types(idx: &RoleIndex<'_>, root: &str, with_variations: bool) -> BT
             if let Some(t) = p.type_name.as_deref() {
                 stack.push(last(t).to_string());
             }
+            p.nested_parts.iter().for_each(|n| types_in(n, &mut stack));
         }
     }
     seen
@@ -1165,8 +1170,8 @@ fn reachable_types(idx: &RoleIndex<'_>, root: &str, with_variations: bool) -> BT
 /// Concrete definitions reached from every root at an instantiated point.
 fn reachable_from_roots(idx: &RoleIndex<'_>, m: &Model) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for r in root_defs(m) {
-        out.extend(reachable_types(idx, &r, false));
+    for (_, types) in crate::budget::roots(m) {
+        out.extend(reachable_types(idx, types, false));
     }
     out
 }

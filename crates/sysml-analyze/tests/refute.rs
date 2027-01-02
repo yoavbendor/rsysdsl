@@ -512,6 +512,115 @@ fn the_whole_report() {
     assert_eq!(text.split_once("satisfied by Car\n").unwrap().1, PASSED);
 }
 
+/// Parts that stand in the package itself weigh what they weigh.
+#[test]
+fn a_part_in_the_package_is_a_root() {
+    let witness = |body: &str, kg: f64| {
+        let r = refuted(&format!("{} {body}", batteries()), &mass_limit(kg));
+        assert_eq!(r.contexts, ["car"], "{body}");
+        r.witness_variants
+    };
+    assert_eq!(witness("part car { part b : Battery; }", 2.0), ["light"]);
+    assert_eq!(
+        witness("part def Car; part car : Car { part b : Battery; }", 2.0),
+        ["light"]
+    );
+    assert_eq!(
+        witness(
+            "part def Car { part b : Battery; } part car : Car { part c : Battery; }",
+            2.0
+        ),
+        ["light"]
+    );
+    assert_eq!(
+        witness("part def Car { part b : Battery; } part car[3] : Car;", 2.0),
+        [""; 0]
+    );
+    assert_eq!(
+        witness("part def Car { part b : Battery; } part car[3] : Car;", 3.0),
+        ["light"]
+    );
+}
+
+/// What a part satisfies is judged wherever the part is used, also below one without a type.
+#[test]
+fn a_part_is_found_wherever_it_is_used() {
+    for used in [
+        "part box : Box;",
+        "part shelf { part box : Box; }",
+        "part def Shelf { part row { part box : Box; } }",
+        "part def Shelf; part shelf : Shelf { part box : Box; }",
+    ] {
+        let body = format!(
+            "{} part def Box {{ attribute a = 2.0; {} }} {used}",
+            under("R", "<=", "1.0"),
+            satisfied("R", "", "a"),
+        );
+        let r = refuted(&body, &options(&["Box.a=2..3"], 2));
+        assert_eq!(r.status, Verdict::Fail, "{used}: {r:#?}");
+    }
+}
+
+#[test]
+fn a_strict_limit_that_is_just_reached() {
+    for (op, want) in [
+        ("<", "from `2` to **more than `2`**"),
+        (">", "from `2` to **less than `2`**"),
+    ] {
+        let body = format!(
+            "{} part def Box {{ attribute a = 2.0; attribute b = 1.0; {} }}",
+            under("R", op, "2.0"),
+            satisfied("R", "", "a"),
+        );
+        let text = render_refute_markdown(&refuted(&body, &options(&["Box.b=2..3"], 2)));
+        assert!(text.contains(want), "{text}");
+    }
+}
+
+/// An assumption that does not hold makes the requirement ask for nothing.
+#[test]
+fn an_assumption_decides_if_a_requirement_applies() {
+    for (assumed, want) in [
+        ("v > 1.5", Verdict::Pass),
+        ("v > 0.5", Verdict::Fail),
+        ("w > 0.5", Verdict::Unknown),
+        // Listed as not evaluated; nothing is left to search.
+        ("v > nothing", Verdict::NotApplicable),
+    ] {
+        let body = format!(
+            "requirement def R {{ attribute v {EVIDENCE} attribute w {EVIDENCE} attribute limit = 0.5; \
+             assume constraint {{ {assumed} }} require constraint {{ v <= limit }} }} \
+             part def Box {{ attribute a = 1.0; attribute b = 1.0; {} }}",
+            satisfied("R", "", "a")
+        );
+        let r = refuted(&body, &options(&["Box.b=1..2"], 2));
+        assert_eq!(r.status, want, "{assumed}: {r:#?}");
+    }
+}
+
+#[test]
+fn a_constraint_is_shown_as_it_is_meant() {
+    let body = format!(
+        "requirement def R {{ attribute v {EVIDENCE} attribute limit = 9.0; \
+         require constraint {{ ((v + 1.0) * 2.0 <= limit * (limit + 1.0)) and ((v <= limit) or (v > 3.0)) }} }} \
+         part def Box {{ attribute a = 1.0; {} }}",
+        satisfied("R", " by self", "a")
+    );
+    let r = refuted(&body, &options(&["Box.a=1..2"], 2));
+    let text: Vec<_> = r
+        .active_constraints
+        .iter()
+        .map(|c| (c.id.as_str(), c.constraint.as_str()))
+        .collect();
+    assert_eq!(
+        text,
+        [
+            ("R@Box#1", "((v + 1) * 2) <= (limit * (limit + 1))"),
+            ("R@Box#2", "(v <= limit) or (v > 3)"),
+        ]
+    );
+}
+
 const FAILED: &str = "\
 # Requirement Feasibility & Refutation Report
 

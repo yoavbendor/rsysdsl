@@ -98,9 +98,10 @@ pub struct RelaxationSuggestion {
     pub current_limit: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_limit: Option<f64>,
-    /// The constraint is `<` or `>`: the limit has to go beyond `required_limit`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub strict: bool,
+    /// `more than` or `less than` if the constraint is `<` or `>`: the limit has to go beyond
+    /// `required_limit`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub beyond: String,
     /// Smallest violation to forgive (>= 0), in `unit`.
     pub delta: f64,
     pub unit: String,
@@ -117,14 +118,11 @@ impl RelaxationSuggestion {
         let unit = &self.unit;
         let change = match (self.current_limit, self.required_limit) {
             (Some(now), Some(then)) => {
-                let beyond = match (self.strict, then > now) {
-                    (false, _) => "",
-                    (true, true) => "more than ",
-                    (true, false) => "less than ",
-                };
                 let limit = self.limit_attribute.as_deref().unwrap_or("limit");
                 let (now, then) = (format!("{now} {unit}"), format!("{then} {unit}"));
                 let (now, then) = (now.trim_end(), then.trim_end());
+                let beyond = Some(&self.beyond).filter(|b| !b.is_empty());
+                let beyond = beyond.map(|b| format!("{b} ")).unwrap_or_default();
                 format!("(`{limit}`) from `{now}` to **{beyond}`{then}`**")
             }
             _ => {
@@ -416,7 +414,12 @@ fn relaxation(ev: &Evaluated<'_>, core: &[usize], c: usize) -> Option<Relaxation
         limit_attribute: sc.limit_attribute.clone(),
         current_limit: sc.limit_value.map(rounded),
         required_limit: required.map(rounded),
-        strict: sc.is_strict(),
+        beyond: match sc.is_strict() {
+            false => "",
+            true if sc.limit_sign > 0.0 => "more than",
+            true => "less than",
+        }
+        .to_string(),
         delta: rounded(need),
         unit: sc.unit.clone(),
         witness_variant: ev.space.point_id(&ev.points[point]),

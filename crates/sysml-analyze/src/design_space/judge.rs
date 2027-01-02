@@ -101,7 +101,7 @@ fn bound_value(
         let what = format!("binding `{} = {expr}` at `{name}`", b.attribute);
         return value.map(Some).map_err(|e| format!("{what}: {e}"));
     };
-    let t = subtree_totals(idx, inst);
+    let t = subtree_totals(idx, name);
     let d = match role {
         BudgetRole::Mass => 0,
         BudgetRole::Power => 1,

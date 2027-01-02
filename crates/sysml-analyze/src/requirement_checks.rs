@@ -38,9 +38,13 @@ pub(crate) fn findings(
     strict: bool,
 ) -> Vec<AuditFinding> {
     let definitions = satisfied_parts::as_definitions(model);
-    let model = definitions.as_ref().unwrap_or(model);
+    let model = definitions.as_ref().map_or(model, |d| &d.model);
     let space = DesignSpace::new(model, &SpaceOptions::default()).ok();
-    let supplied: BTreeSet<&str> = space.iter().flat_map(|s| s.requirements()).collect();
+    // With a copy of a requirement, the requirement itself is supplied.
+    let copied = |name| definitions.as_ref()?.copies.get(name);
+    let supplied = space.iter().flat_map(|s| s.requirements());
+    let supplied = supplied.map(|(name, label)| copied(name).map_or(label, String::as_str));
+    let supplied: BTreeSet<&str> = supplied.collect();
     let mut findings = Vec::new();
     for e in evaluations {
         let is_supplied = supplied.contains(e.requirement.as_str());
