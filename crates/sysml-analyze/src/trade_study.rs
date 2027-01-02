@@ -120,9 +120,6 @@ pub fn run_trade_study_with(
 
 fn trade_study(model: &Model, ev: &Evaluated<'_>) -> Result<TradeStudyReport, String> {
     let space = &ev.space;
-    let base = analyze_budgets(model, &BudgetLimits::default());
-    let mut untracked = base.mass.untracked.clone();
-    untracked.extend(base.power.untracked.iter().cloned());
 
     let mut points: Vec<TradePoint> = ev
         .points
@@ -211,10 +208,15 @@ fn trade_study(model: &Model, ev: &Evaluated<'_>) -> Result<TradeStudyReport, St
         unevaluated: ev.unevaluated.clone(),
         unbound: ev.unbound.clone(),
         unbound_requirements: space.unbound_requirements.clone(),
-        untracked,
+        untracked: untracked(model),
         unsaid: unsaid_amounts(space),
         points,
     })
+}
+
+fn untracked(model: &Model) -> Vec<UntrackedAttr> {
+    let base = analyze_budgets(model, &BudgetLimits::default());
+    [base.mass.untracked, base.power.untracked].concat()
 }
 
 fn trade_point(
@@ -459,6 +461,24 @@ fn some_point_fits(points: &[TradePoint]) -> Verdict {
     }
 }
 
+/// What the totals leave out, a line for each.
+fn not_in_the_totals(r: &TradeStudyReport) -> String {
+    let untracked = r.untracked.iter().map(|u| {
+        format!(
+            "- **Untracked (no budget role):** `{}.{}` [{}]\n",
+            u.element, u.attribute, u.unit
+        )
+    });
+    let unsaid = r.unsaid.iter().map(|u| {
+        let (variation, variant, role) = (&u.variation, &u.variant, &u.role);
+        format!(
+            "- **Warning:** `{variant}` of `{variation}` says no {role}, and another choice does: \
+             it counts as 0. Give it its {role}, or `0.0` if it has none.\n"
+        )
+    });
+    untracked.chain(unsaid).collect()
+}
+
 /// Render [`TradeStudyReport`] as Markdown.
 pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
     let mut out = String::new();
@@ -497,19 +517,7 @@ pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
     for u in &r.unbound_requirements {
         out.push_str(&format!("- **No binding:** {u}\n"));
     }
-    for u in &r.untracked {
-        out.push_str(&format!(
-            "- **Untracked (no budget role):** `{}.{}` [{}]\n",
-            u.element, u.attribute, u.unit
-        ));
-    }
-    for u in &r.unsaid {
-        let (variation, variant, role) = (&u.variation, &u.variant, &u.role);
-        out.push_str(&format!(
-            "- **Warning:** `{variant}` of `{variation}` says no {role}, and another choice does: \
-             it counts as 0. Give it its {role}, or `0.0` if it has none.\n"
-        ));
-    }
+    out.push_str(&not_in_the_totals(r));
     out.push('\n');
     let f = |v: Option<f64>, unit: &str| {
         v.map(|x| format!("{} {unit}", rounded(x)).trim_end().to_string())
