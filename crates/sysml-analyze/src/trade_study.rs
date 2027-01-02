@@ -155,9 +155,7 @@ fn trade_study(model: &Model, ev: &Evaluated<'_>) -> Result<TradeStudyReport, St
         ));
     }
     let feasible: Vec<usize> = (0..points.len()).filter(|&i| points[i].feasible).collect();
-    objectives.retain(|(_, g, _)| {
-        !feasible.is_empty() && feasible.iter().all(|&i| g(&points[i]).is_some())
-    });
+    objectives.retain(|(_, g, _)| feasible.iter().all(|&i| g(&points[i]).is_some()));
     // Constant objectives decide nothing; leave them out of the list.
     objectives.retain(|(_, g, _)| {
         let vals: Vec<f64> = feasible.iter().filter_map(|&i| g(&points[i])).collect();

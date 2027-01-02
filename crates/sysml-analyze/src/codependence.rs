@@ -328,10 +328,9 @@ fn tensions(drivers: &Drivers, i: usize, j: usize) -> Vec<TensionDriver> {
         let (Some(a), Some(b)) = (largest(entries, i), largest(entries, j)) else {
             continue;
         };
-        let kind = match a * b {
-            both if both < 0.0 => "competing",
-            both if both > 0.0 => "synergistic",
-            _ => continue,
+        let kind = match a.signum() == b.signum() {
+            true => "synergistic",
+            false => "competing",
         };
         out.push(TensionDriver {
             parameter: parameter.clone(),

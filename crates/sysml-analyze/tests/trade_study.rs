@@ -91,6 +91,22 @@ fn the_best_points() {
     );
 }
 
+/// What one of them does not say is not compared.
+#[test]
+fn a_mass_that_is_not_known() {
+    let body = format!(
+        "part def A {{ {} {} }} part def B {{ {} }} \
+         variation part def Battery {{ variant part vA : A; variant part vB : B; }} \
+         part def Car {{ part b : Battery; }}",
+        role("m", "1.0 [kg]", "mass"),
+        role("c", "9.0", "cost"),
+        role("c", "5.0", "cost"),
+    );
+    let r = study(&body, &TradeOptions::default());
+    assert_eq!(r.objectives, ["min unit_cost_usd"]);
+    assert_eq!(best(&r), ["vB"]);
+}
+
 /// The margin to a limit is to be large, whatever way the limit goes.
 #[test]
 fn the_margin_counts() {
@@ -187,6 +203,14 @@ fn what_moves_the_mass() {
     );
     // `idle` is tried too; what is 0 stays so.
     assert_eq!(r.parameters_evaluated, 3);
+}
+
+/// What counts is how much of the whole it moves.
+#[test]
+fn what_moves_a_very_small_mass() {
+    let body = format!("part def Chip {{ {} }}", role("m", "0.000001 [kg]", "mass"));
+    let r = what_if(&body, &TradeOptions::default());
+    assert_eq!(drivers(&r), [("Chip.m".to_string(), 9e-7, 1.1e-6, 2e-7)]);
 }
 
 /// The ends of a range are what it is tried at.

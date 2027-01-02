@@ -85,6 +85,21 @@ fn values_that_help_both() {
     assert_eq!(r.coupled_pairs, 0);
 }
 
+/// What is worse stands first.
+#[test]
+fn a_tension_stands_before_the_others() {
+    let body = format!(
+        "requirement def A; requirement def B; {} {} part def Box {{ attribute w = 2.0; {} {} }} \
+         part def Other {{ satisfy A; satisfy B; }}",
+        limit("Low", "<=", 5.0),
+        limit("High", ">=", 1.0),
+        by("Low", "w"),
+        by("High", "w"),
+    );
+    let expected = ["Low-High: competing", "A-B: coupled"];
+    assert_eq!(pairs(&report(&body, &[])), expected);
+}
+
 /// No battery is right for both.
 #[test]
 fn requirements_that_cannot_hold_together() {
