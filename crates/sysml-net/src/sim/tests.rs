@@ -227,6 +227,53 @@ fn trim_preview_samples_caps_both_latency_vectors() {
     assert_eq!(s.e2e_latencies_ns.first().copied(), Some(11_904));
 }
 
+/// Copies to a port whose cable is off, and to one that sends: no place stays taken.
+#[test]
+fn a_copy_that_finds_no_link_gives_its_share_of_the_buffer_back() {
+    use crate::net::{reference::EcuPart, Bridge, Network};
+    use crate::spec::{L2Forwarding, VlanDomain};
+    for off in [&["r1", "r2"][..], &["r1"], &["r2"]] {
+        let mut net = Network::new("slots");
+        let ports: Vec<String> = (1..=3).map(|i| format!("p{i}")).collect();
+        let vlan = VlanDomain {
+            fid: 1,
+            ports: ports.clone(),
+        };
+        let l2 = L2Forwarding {
+            vlans: [(1, vlan)].into(),
+            pvids: ports.iter().map(|p| (p.clone(), 1)).collect(),
+            flood_broadcast: ports,
+            ..L2Forwarding::default()
+        };
+        let sw = Bridge {
+            l2: Some(l2),
+            ..Bridge::with_ports(3)
+        };
+        net.add_node("sw", sw);
+        for (name, port) in [("tx", "p1"), ("r1", "p2"), ("r2", "p3")] {
+            net.add_node(name, EcuPart::default());
+            net.connect(name, (name, "eth"), ("sw", port));
+        }
+        for cable in off {
+            net.link_mut(cable).unwrap().disconnected_at_s = Some(Seconds(1e-6));
+        }
+        net.sim.duration_s = ms(10.0);
+        net.sim.warmup_s = Seconds(0.0);
+        let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
+        let raw = make_ipv4_udp_frame([0xff; 6], [2, 0, 0, 0, 0, 1], None, 1000);
+        for i in 1..=20 {
+            let pkt = Arc::new(Packet::from_external(raw.clone(), 128));
+            sim.inject_external(i * 100_000, "tx", "eth", pkt, 0)
+                .unwrap();
+        }
+        assert_eq!(sim.run().external_delivered, 20 * (2 - off.len() as u64));
+        let sw = &sim.nodes[sim.spec.node_index("sw").unwrap()];
+        assert_eq!(sw.shared_used, 0, "{off:?}");
+        assert_eq!(sw.shared_slots.len(), 1, "{off:?}");
+        assert_eq!(sw.free_shared_slots, [0], "{off:?}");
+    }
+}
+
 #[test]
 fn shared_slots_are_recycled_and_mirror_envelope_is_zero_copy() {
     use crate::net::packet::{BufferPool, DEFAULT_WINDOW};
