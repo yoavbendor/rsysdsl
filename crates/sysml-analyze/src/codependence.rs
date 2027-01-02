@@ -2,7 +2,7 @@
 //!
 //! Combines four orthogonal coupling signals between requirements in a `sysml_ir::Model`:
 //! 1. **UNSAT core conflicts** via [`crate::refute::refute_requirements`]
-//! 2. **Opposite-sign sensitivity tension** via [`crate::trade_study::run_what_if`]
+//! 2. **Opposite-sign sensitivity tension** via [`crate::trade_study::run_what_if_with`]
 //! 3. **Structural & refinement coupling** via [`crate::blast_radius::compute_blast_radius`]
 //! 4. **Logic-statement symbol overlap** (`Logic: ...` predicates and constant terms)
 
@@ -13,12 +13,11 @@ use sysml_ir::names::last_bare;
 use serde::{Deserialize, Serialize};
 use sysml_ir::{Model, Package, PackageMember, RequirementDef, Verdict};
 
-use crate::blast_radius::{compute_blast_radius, BlastRadiusReport};
-use crate::budget::BudgetLimits;
+use crate::blast_radius::{compute_blast_radius, direct_refinements, requirements_called};
 use crate::logic_lines::{extract_logic_lines, extract_logic_symbols};
 use crate::numbers::rounded;
 use crate::refute::{refute_requirements, RefuteLimits};
-use crate::trade_study::run_what_if;
+use crate::trade_study::all_drivers;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TensionDriver {
@@ -69,11 +68,10 @@ pub struct CodependenceReport {
 }
 
 struct ReqEntry<'a> {
-    pkg_name: String,
-    qpkg: String,
+    /// `Package::Name`.
+    key: String,
     label: String,
     def: &'a RequirementDef,
-    blast: BlastRadiusReport,
     satisfied_by: BTreeSet<String>,
     bindings: BTreeSet<String>,
     budget_contributors: BTreeSet<String>,
@@ -82,11 +80,7 @@ struct ReqEntry<'a> {
     logic_terms: BTreeSet<String>,
 }
 
-fn collect_reqs<'a>(
-    pkg: &'a Package,
-    prefix: &str,
-    out: &mut Vec<(&'a str, String, &'a RequirementDef)>,
-) {
+fn collect_reqs<'a>(pkg: &'a Package, prefix: &str, out: &mut Vec<(String, &'a RequirementDef)>) {
     if pkg.comes_with_the_tool() {
         return;
     }
@@ -98,7 +92,7 @@ fn collect_reqs<'a>(
     for m in &pkg.members {
         match m {
             PackageMember::Package(sub) => collect_reqs(sub, &qpkg, out),
-            PackageMember::RequirementDef(r) => out.push((pkg.name.as_str(), qpkg.clone(), r)),
+            PackageMember::RequirementDef(r) => out.push((qpkg.clone(), r)),
             _ => {}
         }
     }
@@ -109,113 +103,45 @@ fn normalize_binding_path(raw: &str) -> &str {
     trimmed.strip_prefix("self.").unwrap_or(trimmed)
 }
 
-fn req_matches_ref(entry: &ReqEntry<'_>, raw: &str, case_insensitive: bool) -> bool {
-    let trimmed = raw.trim();
-    let eq = |a: &str, b: &str| {
-        if case_insensitive {
-            a.eq_ignore_ascii_case(b)
-        } else {
-            a == b
-        }
-    };
-    if trimmed.contains("::") {
-        let full_q = format!("{}::{}", entry.qpkg, entry.def.name);
-        let local_q = format!("{}::{}", entry.pkg_name, entry.def.name);
-        if eq(trimmed, &full_q) || eq(trimmed, &local_q) {
-            return true;
-        }
-        if let Some(short) = &entry.def.short_name {
-            return eq(trimmed, &format!("{}::{short}", entry.qpkg))
-                || eq(trimmed, &format!("{}::{short}", entry.pkg_name))
-                || eq(trimmed, &format!("{}::'{short}'", entry.qpkg))
-                || eq(trimmed, &format!("{}::'{short}'", entry.pkg_name));
-        }
-        false
-    } else {
-        let simp = last_bare(trimmed);
-        eq(simp, &entry.def.name) || entry.def.short_name.as_deref().is_some_and(|s| eq(simp, s))
+impl ReqEntry<'_> {
+    /// Is it the requirement `name`? Names are unique here, with or without their package.
+    fn is_called(&self, name: &str) -> bool {
+        let name = last_bare(name);
+        self.def.name == name || self.def.short_name.as_deref() == Some(name)
     }
 }
 
-fn resolve_req_query(reqs: &[ReqEntry<'_>], query: &str) -> Result<usize, String> {
-    let q = query.trim();
-    let q_unquoted = q.trim_matches('\'');
-    let mut matches = Vec::new();
-    for (idx, r) in reqs.iter().enumerate() {
-        let short_match = r
-            .def
-            .short_name
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case(q) || s.eq_ignore_ascii_case(q_unquoted));
-        let name_match = r.def.name.eq_ignore_ascii_case(q);
-        let qname_match = format!("{}::{}", r.qpkg, r.def.name).eq_ignore_ascii_case(q)
-            || format!("{}::{}", r.pkg_name, r.def.name).eq_ignore_ascii_case(q);
-        if short_match || name_match || qname_match {
-            matches.push(idx);
-        }
-    }
-    match matches.len() {
-        1 => Ok(matches[0]),
-        0 => Err(q.to_string()),
-        _ => Err(format!("{q} (ambiguous)")),
-    }
-}
-
-fn match_constraint_id_to_reqs(cid: &str, reqs: &[ReqEntry<'_>]) -> Vec<usize> {
-    if cid.starts_with("CLI-") {
-        return Vec::new();
-    }
-    let without_atom = cid.split('#').next().unwrap_or(cid).trim();
-    let (req_part, part_hint) = match without_atom.split_once('@') {
-        Some((r, p)) => (r.trim(), Some(p.trim())),
-        None => (without_atom, None),
-    };
-    let mut hits: Vec<usize> = (0..reqs.len())
-        .filter(|&i| req_matches_ref(&reqs[i], req_part, true))
-        .collect();
-    if hits.is_empty() && req_part.contains("::") {
-        let simp = last_bare(req_part);
-        hits = (0..reqs.len())
-            .filter(|&i| req_matches_ref(&reqs[i], simp, true))
-            .collect();
-    }
-    if hits.len() > 1 {
-        if let Some(part) = part_hint {
-            let narrowed: Vec<usize> = hits
-                .iter()
-                .copied()
-                .filter(|&i| reqs[i].satisfied_by.iter().any(|s| s == part))
-                .collect();
-            if !narrowed.is_empty() {
-                return narrowed;
-            }
-        }
-    }
-    hits
-}
-
-fn has_direct_refinement(a: &ReqEntry<'_>, b: &ReqEntry<'_>) -> bool {
-    let refines_one_way = |src: &ReqEntry<'_>, dst: &ReqEntry<'_>| -> bool {
-        let via_refine = src.def.refinements.iter().any(|rf| {
-            let client = last_bare(&rf.client);
-            let client_ok = rf.client.trim().is_empty()
-                || client == src.def.name
-                || src.def.short_name.as_deref() == Some(client);
-            client_ok && req_matches_ref(dst, &rf.supplier, false)
+/// The place in `reqs` of the requirement that a user means by `query`.
+fn resolve_req_query(model: &Model, reqs: &[ReqEntry<'_>], query: &str) -> Result<usize, String> {
+    let query = query.trim();
+    let found = requirements_called(model, query);
+    let [name] = &found[..] else {
+        return Err(match found.is_empty() {
+            true => query.to_string(),
+            false => format!("{query} (ambiguous)"),
         });
-        let via_spec = src
-            .def
-            .specializes
-            .iter()
-            .any(|sp| req_matches_ref(dst, sp, false));
-        let via_blast_up = src
-            .blast
-            .refines_upstream
-            .iter()
-            .any(|up| req_matches_ref(dst, up, false));
-        via_refine || via_spec || via_blast_up
     };
-    refines_one_way(a, b) || refines_one_way(b, a)
+    let mut places = reqs.iter();
+    let place = places.position(|r| r.key == *name);
+    place.ok_or_else(|| query.to_string())
+}
+
+/// The requirements that the design space means by `R-1@Pack#2`; none for a limit of its own.
+fn match_constraint_id_to_reqs(id: &str, reqs: &[ReqEntry<'_>]) -> Vec<usize> {
+    let Some((name, part)) = id.split_once('@') else {
+        return Vec::new();
+    };
+    let part = part.split('#').next().unwrap_or(part);
+    let called = (0..reqs.len()).filter(|i| reqs[*i].is_called(name));
+    let called: Vec<usize> = called.collect();
+    // Two can share an id: the one that the part satisfies.
+    let of_part = called.iter().copied();
+    let of_part = of_part.filter(|i| reqs[*i].satisfied_by.contains(part));
+    let of_part: Vec<usize> = of_part.collect();
+    match of_part.is_empty() {
+        true => called,
+        false => of_part,
+    }
 }
 
 fn set_intersection(a: &BTreeSet<String>, b: &BTreeSet<String>) -> Vec<String> {
@@ -256,15 +182,27 @@ fn codependence(
     }
     let raw = raw.into_iter();
     let reqs: Vec<ReqEntry<'_>> = raw
-        .map(|(pkg_name, qpkg, def)| ReqEntry::new(model, pkg_name, qpkg, def))
+        .map(|(qpkg, def)| ReqEntry::new(model, qpkg, def))
         .collect();
     let drivers = drivers(model, &reqs, delta_pct);
     let in_conflict = in_conflict(model, &reqs);
-    let (chosen, missing_requirements) = chosen_pairs(&reqs, req_queries);
+    let refinements = direct_refinements(model);
+    let (chosen, missing_requirements) = chosen_pairs(model, &reqs, req_queries);
     let shows_independent = req_queries.len() > 1;
     let mut pairs: Vec<_> = chosen
         .into_iter()
-        .map(|(i, j)| coupling(&reqs, (i, j), &in_conflict, tensions(&drivers, i, j)))
+        .map(|(i, j)| {
+            let (a, b) = (reqs[i].key.clone(), reqs[j].key.clone());
+            let refines = [(a.clone(), b.clone()), (b, a)];
+            let is_refined = refines.iter().any(|pair| refinements.contains(pair));
+            coupling(
+                &reqs,
+                (i, j),
+                &in_conflict,
+                is_refined,
+                tensions(&drivers, i, j),
+            )
+        })
         .filter(|p| shows_independent || p.relationship != "independent")
         .collect();
     let key = |p: &RequirementPairCoupling| {
@@ -289,8 +227,9 @@ fn codependence(
 }
 
 impl<'a> ReqEntry<'a> {
-    fn new(model: &Model, pkg_name: &str, qpkg: String, def: &'a RequirementDef) -> Self {
-        let blast = compute_blast_radius("", model, &format!("{qpkg}::{}", def.name));
+    fn new(model: &Model, qpkg: String, def: &'a RequirementDef) -> Self {
+        let key = format!("{qpkg}::{}", def.name);
+        let blast = compute_blast_radius("", model, &key);
         let values = blast.bound_attributes.iter();
         let values =
             values.map(|b| format!("{}.{}", b.part, normalize_binding_path(&b.design_path)));
@@ -300,7 +239,6 @@ impl<'a> ReqEntry<'a> {
         let logic_lines = extract_logic_lines(def.doc.as_deref());
         let (logic_predicates, logic_terms) = extract_logic_symbols(&logic_lines);
         Self {
-            pkg_name: pkg_name.to_string(),
             label: match &def.short_name {
                 Some(id) => format!("{id} ({})", def.name),
                 None => def.name.clone(),
@@ -309,9 +247,8 @@ impl<'a> ReqEntry<'a> {
             bindings: values.chain(budgets).collect(),
             budget_contributors: blast.budget_contributors.iter().cloned().collect(),
             states_and_safety: behavior.cloned().collect(),
-            qpkg,
+            key,
             def,
-            blast,
             logic_predicates,
             logic_terms,
         }
@@ -322,9 +259,8 @@ impl<'a> ReqEntry<'a> {
 type Drivers = BTreeMap<String, Vec<(usize, f64)>>;
 
 fn drivers(model: &Model, reqs: &[ReqEntry<'_>], delta_pct: f64) -> Drivers {
-    let what_if = run_what_if(model, delta_pct, &BudgetLimits::default());
     let mut out = Drivers::new();
-    for d in &what_if.top_drivers {
+    for d in all_drivers(model, delta_pct) {
         let delta = rounded(d.high_total - d.low_total);
         let constraint = d.affected_metric.strip_prefix("margin ");
         let Some(constraint) = constraint.filter(|_| delta != 0.0) else {
@@ -349,10 +285,14 @@ fn in_conflict(model: &Model, reqs: &[ReqEntry<'_>]) -> BTreeSet<usize> {
 
 /// The pairs to look at, and the queries that name no requirement: all pairs without a query,
 /// those with one requirement for one query, those among the named ones for more.
-fn chosen_pairs(reqs: &[ReqEntry<'_>], queries: &[String]) -> (Vec<(usize, usize)>, Vec<String>) {
+fn chosen_pairs(
+    model: &Model,
+    reqs: &[ReqEntry<'_>],
+    queries: &[String],
+) -> (Vec<(usize, usize)>, Vec<String>) {
     let (mut named, mut missing) = (Vec::new(), Vec::new());
     for query in queries {
-        match resolve_req_query(reqs, query) {
+        match resolve_req_query(model, reqs, query) {
             Ok(i) if named.contains(&i) => {}
             Ok(i) => named.push(i),
             Err(message) => missing.push(message),
@@ -407,6 +347,7 @@ fn coupling(
     reqs: &[ReqEntry<'_>],
     (i, j): (usize, usize),
     in_conflict: &BTreeSet<usize>,
+    direct_refinement: bool,
     sensitivity_drivers: Vec<TensionDriver>,
 ) -> RequirementPairCoupling {
     let (a, b) = (&reqs[i], &reqs[j]);
@@ -415,7 +356,7 @@ fn coupling(
         req_b: b.label.clone(),
         relationship: String::new(),
         in_unsat_core: in_conflict.contains(&i) && in_conflict.contains(&j),
-        direct_refinement: has_direct_refinement(a, b),
+        direct_refinement,
         shared_parts: set_intersection(&a.satisfied_by, &b.satisfied_by),
         shared_bindings: set_intersection(&a.bindings, &b.bindings),
         shared_budget_contributors: set_intersection(
@@ -519,7 +460,7 @@ pub fn render_codependence_markdown(report: &CodependenceReport) -> String {
                 .iter()
                 .map(|d| {
                     format!(
-                        "{} ({}, Δa={:+.3}, Δb={:+.3})",
+                        "{} ({}, Δa={:+}, Δb={:+})",
                         d.parameter, d.kind, d.req_a_delta, d.req_b_delta
                     )
                 })

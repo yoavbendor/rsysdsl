@@ -127,6 +127,25 @@ fn blast_radius(
     }
 }
 
+/// `Package::Name` of each requirement of `model` that a user can mean by `query`.
+pub(crate) fn requirements_called(model: &Model, query: &str) -> Vec<String> {
+    let idx = index_model(model);
+    let found = find_target_reqs(&idx, query);
+    found.into_iter().map(|i| idx.reqs[i].key()).collect()
+}
+
+/// The requirements of `model` that refine, specialize or are derived from another, each with that
+/// one: `Package::Name` of both.
+pub(crate) fn direct_refinements(model: &Model) -> BTreeSet<(String, String)> {
+    let idx = index_model(model);
+    let key = |i: usize| idx.reqs[i].key();
+    let of = |(i, by): (usize, &BTreeSet<usize>)| {
+        let pairs = by.iter().map(|b| (key(*b), key(i)));
+        pairs.collect::<Vec<_>>()
+    };
+    idx.refined_by.iter().enumerate().flat_map(of).collect()
+}
+
 /// What the gates of the audit ask about a requirement.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Coupling {
@@ -220,20 +239,24 @@ fn impact(
 impl BlastRadiusReport {
     /// Fills in the total, and says so when nothing but a statement links the requirement.
     fn count(&mut self) {
-        self.total_impacted_elements = self.satisfied_by.len()
-            + self.bound_attributes.len()
-            + self.budget_bindings.len()
-            + self.budget_contributors.len()
-            + self.refines_upstream.len()
-            + self.refined_by_downstream.len()
-            + self.verified_by.len()
-            + self.allocated_actions.len()
-            + self.connected_neighbors.len()
-            + self.allocated_peers.len()
-            + self.affected_states.len()
-            + self.affected_safety.len()
-            + self.affected_products.len()
-            + self.logically_coupled_requirements.len();
+        self.total_impacted_elements = [
+            self.satisfied_by.len(),
+            self.bound_attributes.len(),
+            self.budget_bindings.len(),
+            self.budget_contributors.len(),
+            self.refines_upstream.len(),
+            self.refined_by_downstream.len(),
+            self.verified_by.len(),
+            self.allocated_actions.len(),
+            self.connected_neighbors.len(),
+            self.allocated_peers.len(),
+            self.affected_states.len(),
+            self.affected_safety.len(),
+            self.affected_products.len(),
+            self.logically_coupled_requirements.len(),
+        ]
+        .iter()
+        .sum();
         self.design_coupled = !self.bound_attributes.is_empty()
             || !self.budget_bindings.is_empty()
             || !self.verified_by.is_empty();
