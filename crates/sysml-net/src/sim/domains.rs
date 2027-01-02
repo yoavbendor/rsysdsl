@@ -971,13 +971,15 @@ impl NetSim {
             if !self.runs(node) {
                 continue;
             }
+            let started_ns = self.started_ns(node).unwrap_or(0);
             let own = self.nodes[node].app_domain;
             let read = |d: usize| self.nodes[node].domains[d].clock.read(now);
             let recorded = read(dom) - read(own);
             let truth = self.gm_time(dom, now) - self.gm_time(own, now);
             let settled = self.gptp.domains[dom]
                 .settle_ns
-                .max(self.gptp.domains[own].settle_ns);
+                .max(self.gptp.domains[own].settle_ns)
+                + started_ns;
             let c = &mut self.gptp.cross[i];
             c.last_err = (recorded - truth) * 1e-9;
             if now >= settled {

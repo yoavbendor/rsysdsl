@@ -593,7 +593,8 @@ impl NetSim {
             .map(|p| (p.mld_ns, p.nrr_for(dom)))
             .unwrap_or((0.0, 1.0));
         let rr_cum = rr * nrr;
-        let gm_at_rx = origin + corr + rr_cum * mld;
+        // The link delay is in the neighbour's time: its rate ratio is that of the neighbour.
+        let gm_at_rx = origin + corr + rr * mld;
         let offset_ns = clk_in - gm_at_rx;
         let true_off =
             (self.nodes[node].domains[dom].clock.read(now) - self.gm_time(dom, now)) * 1e-9;

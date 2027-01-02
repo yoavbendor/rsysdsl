@@ -294,6 +294,16 @@ fn the_logger_records_how_the_domains_relate() {
         "{x:?}"
     );
 
+    // One that starts late has its settle time from then on, as each of its clocks has.
+    let mut late = two_networks();
+    late.power_mut("logger").unwrap().on_at_s = Seconds(2.0);
+    let (r, _) = simulate(late.to_spec().unwrap()).unwrap();
+    let y = &r.cross_domain[0];
+    assert!(y.max_abs_error_after_settle_s < 1e-6, "{y:?}");
+    // 0.5 s of the 2.5 s that the other had.
+    let share = y.samples as f64 / x.samples as f64;
+    assert!((share - 0.2).abs() < 0.01, "{share}");
+
     // `mono` runs on the safety ECU's crystal, 35 ppm fast: the recorded difference grows.
     let mut net = two_networks();
     net.gptp.time_steps = vec![TimeStep {
