@@ -38,6 +38,15 @@ SIMULATED = ("sysml-micro", ["simulation_truth", "hybrid_rust_msysml", "wasm_exe
 CALCULATED = ("sysml-micro", [*SIMULATED[1], "math_oracle"])
 NETWORK_TEXT = ("sysml-net", ["text_network"])
 PROCESSOR = ("sysml-net", ["processor", "tcam_egress"])
+# From the queue of a port to the listener.
+WIRE = (
+    "sysml-net",
+    [
+        *["ports", "switch_tables", "frame_clocks", "shaping", "traffic_telemetry"],
+        *["packet_buffer_and_cells", "cut_through", "tcam_egress", "processor", "multicast"],
+        *["phase3_mipi_pipeline", "startup", "pdelay", "external_injection_coverage"],
+    ],
+)
 SWITCH_CPU = (
     "sysml-net",
     [
@@ -222,6 +231,19 @@ CORE = {
     "crates/sysml-net/src/net/packet.rs": FRAMES,
     "crates/sysml-net/src/sim/classify.rs": FRAMES,
     "crates/sysml-net/src/sim/igmp.rs": SWITCH_CPU,
+    "crates/sysml-net/src/sim/l2.rs": (
+        "sysml-net",
+        ["switch_tables", "l2_forwarding", "coverage_hardening", "packet_buffer_and_cells"],
+    ),
+    "crates/sysml-net/src/sim/receive.rs": WIRE,
+    "crates/sysml-net/src/sim/transmit.rs": WIRE,
+    "crates/sysml-net/src/sim/pipeline.rs": (
+        "sysml-net",
+        [
+            *["frame_clocks", "phase3_mipi_pipeline", "processor", "startup"],
+            "phase5_ecu_fps_sync",
+        ],
+    ),
     "crates/sysml-net/src/sim/mcast.rs": SWITCH_CPU,
     "crates/sysml-net/src/sim/mcu.rs": SWITCH_CPU,
     "crates/sysml-micro/src/wasm_jit.rs": SIMULATED,

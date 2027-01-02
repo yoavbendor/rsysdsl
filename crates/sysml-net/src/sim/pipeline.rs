@@ -71,6 +71,8 @@ struct PipelineRt {
     overrun_drops: u64,
     stale_ticks: u64,
     in_flight: u32,
+    /// When its station last lost its power: a run that began before has no end.
+    stopped_ns: Option<u64>,
     total_proc_ns: u64,
     max_proc_ns: u64,
     id_in_flight: StateId,
@@ -152,6 +154,7 @@ impl PipelineRt {
             overrun_drops: 0,
             stale_ticks: 0,
             in_flight: 0,
+            stopped_ns: None,
             total_proc_ns: 0,
             max_proc_ns: 0,
             id_in_flight: obs.num(format!("{path}.inFlight"), "1", 0.0),
@@ -273,16 +276,21 @@ impl Pipelines {
         obs.add(now, ch.id_received, 1.0);
     }
 
-    /// A run comes to nothing: there is no room for it, or its station lost its power.
+    /// A run comes to nothing: there is no room for it.
     pub(super) fn give_up(&mut self, now: u64, pipeline: u32, obs: &mut Observer) {
         let p = &mut self.list[pipeline as usize];
         p.in_flight = p.in_flight.saturating_sub(1);
         obs.set(now, p.id_in_flight, p.in_flight as f64);
     }
 
-    pub(super) fn forget_inputs(&mut self, node: usize) {
+    /// Station `node` lost its power: what its pipelines had to work on is gone, and so are
+    /// their runs.
+    pub(super) fn stop(&mut self, now: u64, node: usize, obs: &mut Observer) {
         for p in self.list.iter_mut().filter(|p| p.ecu == node) {
             p.input_slots.fill(InputSlot::default());
+            p.stopped_ns = Some(now);
+            p.in_flight = 0;
+            obs.set(now, p.id_in_flight, 0.0);
         }
     }
 
@@ -830,7 +838,12 @@ impl NetSim {
         origin_ns: u64,
         q: &mut EventQueue<Ev>,
     ) {
-        let Readers { triggered, inputs } = self.pipelines.readers(source).clone();
+        let Readers {
+            mut triggered,
+            mut inputs,
+        } = self.pipelines.readers(source).clone();
+        triggered.retain(|&pi| self.runs(self.pipelines.list[pi].ecu));
+        inputs.retain(|&(pi, _)| self.runs(self.pipelines.list[pi].ecu));
         for pi in triggered {
             self.notify_pipeline(now, pi, origin_ns, (bytes, bytes), q);
         }
@@ -871,7 +884,7 @@ impl NetSim {
         self.schedule_tick(pipeline, self.next_tick(clk, phase_s.0, fps.0, now, k), q);
 
         let ecu = self.pipelines.list[pi].ecu;
-        if self.nodes[ecu].cpu.is_some() && !self.runs(ecu) {
+        if !self.runs(ecu) {
             return;
         }
         let p = &mut self.pipelines.list[pi];
@@ -921,6 +934,9 @@ impl NetSim {
         q: &mut EventQueue<Ev>,
     ) {
         let p = &mut self.pipelines.list[pipeline as usize];
+        if p.stopped_ns.is_some_and(|t| now - proc_ns <= t) {
+            return;
+        }
         p.on_done(now, proc_ns, &mut self.obs);
         for si in p.emits.clone() {
             self.release_stream_once(now, si, origin_ns, q);
