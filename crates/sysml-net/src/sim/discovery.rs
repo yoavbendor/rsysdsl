@@ -241,7 +241,12 @@ impl NetSim {
                     Who::Subscriber(c) => self.advance_subscription(now, service, c as usize),
                 }
             }
-            DiscoveryEv::Send { stream } => self.release_stream_once(now, stream as usize, now, q),
+            DiscoveryEv::Send { stream } => {
+                let stream = stream as usize;
+                if !self.answer_is_void(stream) {
+                    self.release_stream_once(now, stream, now, q);
+                }
+            }
             DiscoveryEv::Received { stream } => self.message_received(now, stream as usize, q),
         }
     }
@@ -449,6 +454,13 @@ impl NetSim {
         let at = now + s_to_ns(self.random_delay(self.streams[stream].talker, min, max));
         let stream = stream as u32;
         q.schedule(SimTimeNs(at), Ev::Discovery(DiscoveryEv::Send { stream }));
+    }
+
+    /// The answer to a find whose service was withdrawn during its delay.
+    fn answer_is_void(&mut self, stream: usize) -> bool {
+        let d = self.discovery();
+        let answer = d.messages[stream].filter(|m| m.message == Message::OfferToOne);
+        answer.is_some_and(|m| !d.services[m.service].offers())
     }
 
     /// A whole frame of `stream` is with the application at `done`.

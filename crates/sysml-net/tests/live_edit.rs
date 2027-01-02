@@ -136,6 +136,28 @@ fn a_refused_or_failed_edit_changes_nothing() {
     assert_eq!(json(&live.finish().unwrap()), json(&plain));
 }
 
+/// The same values are refused as at the start: the run would not get past them.
+#[test]
+fn an_edit_cannot_stop_the_time() {
+    let mut live = LiveSim::new(network()).unwrap();
+    live.run_until(0.1).unwrap();
+    let mut refused = |f: fn(&mut Network) -> Result<(), String>| live.edit(f).unwrap_err();
+    let e = refused(|n| {
+        n.link_mut("trunk")?.propagation_delay_s = Seconds(1e300);
+        Ok(())
+    });
+    assert!(e.contains("trunk: propagationDelay is beyond"), "{e}");
+    let e = refused(|n| {
+        n.clock_mut("d1")?.drift_ppm = Some(-1e6);
+        Ok(())
+    });
+    assert!(
+        e.contains("d1.clock: with this driftPpm it stands still"),
+        "{e}"
+    );
+    live.run_until(0.2).unwrap();
+}
+
 #[test]
 fn lookups_name_what_is_missing() {
     let mut net = baseline8();
@@ -156,6 +178,8 @@ fn lookups_name_what_is_missing() {
 enum Law {
     /// A drift that follows time.
     Drift,
+    /// This drift at every step.
+    Fixed(f64),
     /// Drift, and at 0.6 s a queue capacity and a NIC shaper.
     Queues,
     /// At 0.6 s a servo gain, which a run cannot change.
@@ -177,6 +201,7 @@ impl Dynamics for Tuned {
         let st = &mut self.sensor.station;
         match self.law {
             Law::Drift => st.clock.drift_ppm = Some(drift_at(i.t_s)),
+            Law::Fixed(drift) => st.clock.drift_ppm = Some(drift),
             Law::Queues => {
                 st.clock.drift_ppm = Some(drift_at(i.t_s));
                 if i.t_s > 0.595 {
@@ -231,6 +256,16 @@ fn a_law_that_changes_drift_equals_editing_the_drift() {
     assert!(by_law.changes.len() > 10);
     assert_eq!(by_law.changes, by_edit.changes);
     assert_eq!(json(&a), json(&b));
+}
+
+#[test]
+fn a_law_cannot_stop_a_clock() {
+    for drift in [f64::NAN, -2e6] {
+        let mut net = network();
+        tuned(&mut net, "d1", Law::Fixed(drift));
+        let e = LiveSim::new(net).unwrap().run_until(0.3).unwrap_err();
+        assert!(e.contains("d1.clock") && e.contains("driftPpm"), "{e}");
+    }
 }
 
 #[test]

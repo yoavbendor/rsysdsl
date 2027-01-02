@@ -106,10 +106,15 @@ fn clock(c: &PtpClock, path: &str) -> Result<(), String> {
         None => ("nominalDriftPpm", -c.nominal_drift_ppm.abs()),
     };
     finite(slowest, &path, what)?;
-    if slowest <= -1e6 {
+    if !goes(slowest) {
         return Err(format!("{path}: with this {what} it stands still"));
     }
     Ok(())
+}
+
+/// Whether a clock with this drift (ppm) moves at all.
+pub(super) fn goes(drift_ppm: f64) -> bool {
+    drift_ppm.is_finite() && drift_ppm > -1e6
 }
 
 fn finite(value: f64, path: &str, what: &str) -> Result<(), String> {

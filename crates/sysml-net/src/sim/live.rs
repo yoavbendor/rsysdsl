@@ -471,6 +471,8 @@ impl LiveSim {
                 Diff::Same => {}
                 Diff::Drifts(ds) => {
                     for (clk, d) in ds {
+                        // Lowering the model says what is wrong with it.
+                        other |= !d.is_none_or(runnable::goes);
                         drifts.push((law.sim_ix, clk, d));
                     }
                 }
@@ -615,6 +617,7 @@ pub(crate) fn first_structural_difference(old: &NetSpec, new: &NetSpec) -> Strin
 }
 
 fn validate_live_fields(spec: &NetSpec) -> Result<(), String> {
+    runnable::validate(spec)?;
     for node in &spec.nodes {
         mcu::validate(node)?;
         super::classify::validate_queue_maps(node)?;

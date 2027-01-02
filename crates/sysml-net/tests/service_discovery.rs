@@ -215,6 +215,17 @@ fn a_withdrawn_service_ends_the_subscriptions_at_once() {
     assert_eq!(client(&s, "ecu").finds_sent, 1, "the one at the start");
 }
 
+/// The client asks at 2.01 s, the answer is due at 2.03 s, and by then there is none to give.
+#[test]
+fn a_service_withdrawn_before_it_answers_is_not_found() {
+    let mut net = lab();
+    net.power_mut("ecu").unwrap().on_at_s = Seconds(2.0);
+    let found = |net: &Network| client(&run(net).0, "ecu").found_s;
+    near(found(&net), 2.030);
+    net.services[0].withdrawn_at_s = Some(Seconds(2.02));
+    assert_eq!(found(&net), None);
+}
+
 #[test]
 fn a_client_whose_link_fails_stops_getting_events_when_its_subscription_runs_out() {
     let mut net = lab();
