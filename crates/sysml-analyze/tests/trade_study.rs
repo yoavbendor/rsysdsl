@@ -91,11 +91,11 @@ fn the_best_points() {
     );
 }
 
-/// What one of them does not say is not compared.
+/// A mass that no total counts leaves the total unknown, and that is not compared.
 #[test]
 fn a_mass_that_is_not_known() {
     let body = format!(
-        "part def A {{ {} {} }} part def B {{ {} }} \
+        "part def A {{ {} {} }} part def B {{ attribute m : Real = 2.0 [kg]; {} }} \
          variation part def Battery {{ variant part vA : A; variant part vB : B; }} \
          part def Car {{ part b : Battery; }}",
         role("m", "1.0 [kg]", "mass"),
