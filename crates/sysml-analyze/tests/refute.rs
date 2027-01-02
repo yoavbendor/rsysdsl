@@ -630,11 +630,9 @@ fn a_constraint_is_shown_as_it_is_meant() {
 /// The only part of the model, satisfied from beside it.
 #[test]
 fn a_satisfy_beside_the_only_part() {
-    let body = format!(
-        "requirement def R {{ subject box : Box; require constraint {{ box.a <= 1.0 }} }} \
-         part def Box {{ attribute a = 2.0; }} satisfy R by Box;"
-    );
-    let r = refuted(&body, &options(&["Box.a=2..3"], 2));
+    let body = "requirement def R { subject box : Box; require constraint { box.a <= 1.0 } } \
+        part def Box { attribute a = 2.0; } satisfy R by Box;";
+    let r = refuted(body, &options(&["Box.a=2..3"], 2));
     assert_eq!(r.status, Verdict::Fail, "{r:#?}");
 }
 
