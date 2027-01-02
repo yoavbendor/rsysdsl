@@ -43,7 +43,8 @@ WIRE = (
     "sysml-net",
     [
         *["ports", "switch_tables", "frame_clocks", "shaping", "traffic_telemetry"],
-        "packet_buffer_and_cells",
+        *["packet_buffer_and_cells", "cut_through", "tcam_egress", "processor", "multicast"],
+        *["phase3_mipi_pipeline", "startup", "pdelay", "external_injection_coverage"],
     ],
 )
 SWITCH_CPU = (

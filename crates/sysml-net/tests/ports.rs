@@ -3,11 +3,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use sysml_net::capture::{CaptureRecord, CaptureSink};
+use sysml_net::capture::{CaptureRecord, CaptureSink, Direction};
 use sysml_net::net::packet::{Packet, DEFAULT_WINDOW};
 use sysml_net::net::reference::EcuPart;
 use sysml_net::net::*;
-use sysml_net::observe::Observer;
+use sysml_net::observe::{EventKind, Observer};
 use sysml_net::sim::{simulate, LiveSim, NetSim, RunSummary, StreamSummary};
 
 const US: u64 = 1_000;
@@ -396,6 +396,10 @@ fn the_latency_ends_when_the_listener_has_worked_on_the_frame() {
     assert_eq!((s.frames_released, s.frames_delivered), (10, 10));
     near(s.latency_max_s.unwrap());
     near(s.frame_span_max_s.unwrap());
+    let mut events = obs.events.iter();
+    let done = events.find(|e| e.kind == EventKind::FrameDone).unwrap();
+    let note = "worst datagram latency 2008.064 us, frame span 2008.064 us";
+    assert_eq!(done.note, note);
     let state = |name: &str| history(&obs, &format!("lab.data.{name}"));
     near(state("lastLatency")[0].1);
     assert_eq!(state("framesReleased").last(), Some(&(91 * MS, 10.0)));
@@ -593,4 +597,126 @@ fn the_view_counts_what_a_switch_passes_on_without_its_timing() {
         }
         assert_eq!((frames, size), (3, 3000), "{multicast}");
     }
+}
+
+#[test]
+fn a_slower_cable_takes_longer_for_each_bit() {
+    let mut net = cable();
+    eth(&mut net, "b").link_speed_bps = mbps(100.0);
+    let mut live = LiveSim::new(net.clone()).unwrap();
+    let capture = Capture::default();
+    live.capture_ports(&[], Box::new(capture.clone()));
+    let packet = Arc::new(Packet::from_external(frame(1000, false), DEFAULT_WINDOW));
+    live.inject_external(MS, "a", "eth", packet, 0).unwrap();
+    live.finish().unwrap();
+    live.finish_capture().unwrap();
+    for record in capture.0.lock().unwrap().iter() {
+        assert_eq!(record.time.0, MS + 640, "{}", record.port);
+    }
+    let r = send(&net, &[(MS, 0, frame(1000, false))]);
+    assert_eq!(times(&r), [MS + 10 * ARRIVED]);
+}
+
+#[test]
+fn a_shaped_port_looks_again_when_a_shorter_frame_comes() {
+    let mut net = cable();
+    let ecu: &mut EcuPart = net.part_mut("a").unwrap();
+    let nic = &mut ecu.ecu.station.nic;
+    nic.shaping_rate_bps = Some(BitsPerSecond(1020.0 * 8.0 / 100e-6));
+    nic.shaping_burst_b = Bytes(1020.0);
+    // The second waits until 100 us. At 20 us one comes that needs half the bucket.
+    let frames = [
+        (0, 0, frame(1000, false)),
+        (0, 0, frame(1000, false)),
+        (20 * US, 7, frame(490, false)),
+    ];
+    let r = send(&net, &frames);
+    assert_eq!(r.got[1].1, 490);
+    assert!(r.got[1].0.abs_diff(50 * US + 498 * 8) <= 1, "{:?}", r.got);
+    assert!(r.got[2].0.abs_diff(150 * US + ARRIVED) <= 1, "{:?}", r.got);
+}
+
+#[test]
+fn a_frame_for_a_port_without_a_cable_is_dropped() {
+    let mut net = cable();
+    station(&mut net, "c", 3);
+    let mut sim = NetSim::new(net.to_spec().unwrap()).unwrap();
+    for i in 1..=2 {
+        let packet = Arc::new(Packet::from_external(frame(1000, false), DEFAULT_WINDOW));
+        sim.inject_external(i * MS, "c", "eth", packet, 0).unwrap();
+    }
+    assert_eq!(sim.run().external_dropped, 2);
+}
+
+/// The release time that the data frames sent by `port` carry (ns).
+fn stamps(net: Network, port: &str) -> Vec<u64> {
+    let mut live = LiveSim::new(net).unwrap();
+    let capture = Capture::default();
+    live.capture_ports(&[port.into()], Box::new(capture.clone()));
+    live.finish().unwrap();
+    live.finish_capture().unwrap();
+    let records = capture.0.lock().unwrap();
+    let number = |b: &[u8]| u64::from(u32::from_be_bytes(b[..4].try_into().unwrap()));
+    let stamp = |r: &CaptureRecord| {
+        let bytes = r.packet.bytes();
+        // After Ethernet with a VLAN tag, IPv4 and UDP.
+        let data = &bytes[18 + 20 + 8..];
+        number(data) * 1_000_000_000 + number(&data[4..]) * 1_000
+    };
+    let sent = records.iter().filter(|r| r.direction == Direction::Egress);
+    sent.map(stamp).collect()
+}
+
+#[test]
+fn a_result_carries_the_time_at_which_the_pipeline_sent_it() {
+    let mut net = cable();
+    stream(&mut net, 950.0, 1472.0);
+    let result = net.stream("result", "b", "a");
+    result.bytes_per_frame = Some(Bytes(950.0));
+    result.release = Some(Release {
+        period_s: Some(ms(10.0)),
+        pattern: TxPattern::SingleBurst,
+        ..Release::default()
+    });
+    net.pipeline(PipelineSpec {
+        name: "work".into(),
+        ecu: "b".into(),
+        trigger: PipelineTrigger::EthStream {
+            stream: "data".into(),
+        },
+        processing_delay: fixed(ms(2.0)),
+        decimation: 1,
+        max_in_flight: None,
+        emits: vec!["result".into()],
+    });
+    let sent = stamps(net, "lab.b.*");
+    assert_eq!(sent.len(), 10);
+    for (k, t) in sent.iter().enumerate() {
+        // The data comes at 1 ms and each 10 ms, and is 8 us on the way.
+        let after = t - sent[0];
+        assert!(after.abs_diff(k as u64 * 10 * MS) <= 2 * US, "{sent:?}");
+        assert_eq!(t % (10 * MS) / MS, 3, "{sent:?}");
+    }
+}
+
+#[test]
+fn timing_that_a_plain_switch_passes_on_is_from_port_to_port() {
+    let mut net = slow_exit(|sw| sw.kind = BridgeKind::Transparent);
+    net.gptp.grandmaster = Some("a".into());
+    net.sim.duration_s = Seconds(1.0);
+    let mut live = LiveSim::new(net).unwrap();
+    let mut view = sysml_net::view::LiveView::new(&live, 10);
+    let bundle = view.bundle().clone();
+    let in_switch = |p: usize| bundle.nodes[bundle.ports[p].node].name == "sw";
+    let mut passed = 0;
+    for row in view.advance(&mut live, 10).unwrap() {
+        for (from, to, _, frames, _) in row.timing_activity {
+            if to.is_some_and(in_switch) {
+                let from = from.expect("a port, not the clock");
+                assert!(in_switch(from));
+                passed += frames;
+            }
+        }
+    }
+    assert!(passed > 0);
 }
