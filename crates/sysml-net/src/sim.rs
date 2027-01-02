@@ -65,6 +65,7 @@ mod pipeline;
 mod ptp;
 mod receive;
 mod record;
+mod runnable;
 mod setup;
 mod sizes;
 mod startup;
@@ -600,7 +601,20 @@ impl NetSim {
         self.run()
     }
 
+    /// A clock that starts far from 0, as one that counts from 1970, makes the number of the first
+    /// frame too large for 32 bits. The frames of such a stream are numbered from the run's start.
+    fn number_frames_from_the_start(&mut self) {
+        for s in &mut self.streams {
+            let l0 = self.nodes[s.talker].app().clock.read(0);
+            let before = ((l0 - s.phase_local_ns) / s.period_local_ns).floor();
+            if before > f64::from(u32::MAX / 2) {
+                s.phase_local_ns += before * s.period_local_ns;
+            }
+        }
+    }
+
     fn initial_events(&mut self) -> EventQueue<Ev> {
+        self.number_frames_from_the_start();
         let mut q: EventQueue<Ev> = EventQueue::new();
         // Talkers: first frame at the first local release time >= 0.
         for (si, s) in self.streams.iter().enumerate() {

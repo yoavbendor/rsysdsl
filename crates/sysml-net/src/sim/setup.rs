@@ -6,10 +6,7 @@ use crate::net::Bytes;
 /// Ethernet frame sizes (bytes, excl. preamble/IFG) of one UDP datagram after IP fragmentation.
 pub fn fragment_sizes(payload: u32, ip: IpVersion, mtu: u32, vlan: bool) -> Vec<u32> {
     let l2 = 14 + if vlan { 4 } else { 0 } + 4;
-    let (iph, fragh) = match ip {
-        IpVersion::Ipv4 => (20, 0),
-        IpVersion::Ipv6 => (40, 8),
-    };
+    let (iph, fragh) = ip_headers(ip);
     let ip_payload = payload + 8; // UDP header
     if iph + ip_payload <= mtu {
         return vec![(l2 + iph + ip_payload).max(64)];
@@ -23,6 +20,20 @@ pub fn fragment_sizes(payload: u32, ip: IpVersion, mtu: u32, vlan: bool) -> Vec<
         left -= d;
     }
     out
+}
+
+/// Bytes of the IP header, and of what a fragment adds to it.
+fn ip_headers(ip: IpVersion) -> (u32, u32) {
+    match ip {
+        IpVersion::Ipv4 => (20, 0),
+        IpVersion::Ipv6 => (40, 8),
+    }
+}
+
+/// The smallest MTU that carries data: a fragment holds 8 bytes or a multiple of them.
+pub(super) fn smallest_mtu(ip: IpVersion) -> u32 {
+    let (iph, fragh) = ip_headers(ip);
+    iph + fragh + 8
 }
 
 /// Datagram release groups of one frame: (offset in local ns, datagram payloads).
@@ -52,12 +63,13 @@ pub(super) fn release_groups(t: &TrafficSpec) -> Vec<(f64, Vec<u32>)> {
         }
         TxPattern::PerLineBurst => {
             let lines = t.lines_per_frame.max(1) as u64;
-            (0..lines)
+            // The bytes that are left over go to the first lines: with fewer bytes than lines,
+            // the others have nothing to send.
+            (0..lines.min(bytes))
                 .map(|j| {
                     let lb = bytes / lines + u64::from(j < bytes % lines);
                     (j as f64 * window.0 / lines as f64, split(lb))
                 })
-                .filter(|(_, d)| !d.is_empty())
                 .collect()
         }
     }
@@ -117,6 +129,7 @@ impl NetSim {
         let streams = setup.streams(&adj, &mut routes)?;
         let domains = setup.domains(&adj, &mut routes)?;
         domains::warn_idle_clocks(&spec, &setup.reach, &mut setup.warnings);
+        runnable::warn_coarse_clocks(&spec, &mut setup.warnings);
         let cross = domains::cross_clocks(&spec, &setup.reach, &setup.app_domains, &mut setup.obs);
         let external_what = setup.obs.what("external");
         let Setup {
@@ -608,6 +621,7 @@ fn shaper(n: &NodeSpec) -> Option<ShaperRt> {
 
 fn validate(spec: &NetSpec) -> Result<(), String> {
     domains::validate(spec)?;
+    runnable::validate(spec)?;
     pipeline::validate(spec)?;
     cpu::validate(spec)?;
     startup::validate(spec)?;
@@ -631,6 +645,7 @@ fn check_port(p: &PortSpec, path: &str) -> Result<(), String> {
 }
 
 fn check_stream(s: &StreamSpec, path: &str) -> Result<(), String> {
+    runnable::traffic(&s.traffic, path)?;
     if let Some(vid) = s.traffic.vid.filter(|vid| !is_vlan_tag(*vid)) {
         return Err(format!("{path}: invalid VLAN ID {vid}"));
     }

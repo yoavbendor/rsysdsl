@@ -213,6 +213,81 @@ fn a_power_failure_loses_what_was_there_and_the_clock_locks_again() {
     assert!(stream(&s, "video").in_flight_at_end <= 1);
 }
 
+#[test]
+fn a_node_that_loses_power_while_it_boots_starts_from_the_beginning() {
+    let mut net = lab();
+    let p = net.power_mut("ecu").unwrap();
+    *p = PowerSupply::late(ms(500.0), ms(300.0));
+    p.off_at_s = Some(ms(600.0));
+    p.on_again_at_s = Some(ms(700.0));
+    let (s, obs) = run(&net);
+    let states = changes(&obs, "lab.ecu.power.powerState");
+    // Not at 0.8 s, when the first boot would have been done.
+    assert_eq!(states, [(0.5, 1.0), (0.6, 0.0), (0.7, 1.0), (1.0, 2.0)]);
+    assert_eq!(node(&s, "ecu").running_s, Some(1.0));
+}
+
+#[test]
+fn a_restart_forgets_the_first_frames_of_that_node_only() {
+    let mut net = lab();
+    let s = net.stream("status", "gm", "cam");
+    s.release = Some(Release {
+        period_s: Some(ms(10.0)),
+        ..Release::default()
+    });
+    s.bytes_per_frame = Some(Bytes(100.0));
+    let p = net.power_mut("ecu").unwrap();
+    p.off_at_s = Some(Seconds(1.0));
+    p.on_again_at_s = Some(Seconds(2.0));
+    let (s, _) = run(&net);
+    let first = |listener: &str, name: &str| {
+        let frames = &node(&s, listener).first_frames;
+        let f = frames.iter().find(|f| f.stream == name);
+        f.unwrap_or_else(|| panic!("no {name} at {listener}"))
+            .at_s
+            .unwrap()
+    };
+    // It listens to one and talks on the other.
+    assert!((2.0..2.03).contains(&first("ecu", "video")));
+    assert!((2.0..2.03).contains(&first("cam", "reply")));
+    assert!(first("cam", "status") < 0.02);
+    // A node lists what it listens to, and nothing else.
+    assert!(node(&s, "gm").first_frames.is_empty());
+    assert_eq!(node(&s, "ecu").first_frames.len(), 1);
+}
+
+#[test]
+fn losses_are_put_down_to_the_start_only_when_they_come_from_it() {
+    let warned = |s: &RunSummary, stream: &str| {
+        let start = format!("lab.{stream}: ");
+        s.warnings
+            .iter()
+            .any(|w| w.starts_with(&start) && w.contains("come up"))
+    };
+    // A stream whose talker never ran has lost nothing.
+    let mut net = lab();
+    net.power_mut("ecu").unwrap().on_at_s = Seconds(100.0);
+    let (s, _) = run(&net);
+    assert!(
+        warned(&s, "video") && !warned(&s, "reply"),
+        "{:?}",
+        s.warnings
+    );
+
+    // The first frame arrives in the moment the statistics start, and a later one is lost.
+    let mut net = lab();
+    net.power_mut("ecu").unwrap().on_at_s = ms(500.0);
+    net.link_mut("l_ecu").unwrap().disconnected_at_s = Some(Seconds(2.0));
+    let (s, _) = run(&net);
+    let first = first_frame(&s, "ecu");
+    for (warmup, late) in [(first, false), (first - 1e-9, true)] {
+        net.sim.warmup_s = Seconds(warmup);
+        let (s, _) = run(&net);
+        assert!(stream(&s, "video").frames_lost > 0);
+        assert_eq!(warned(&s, "video"), late, "{:?}", s.warnings);
+    }
+}
+
 // ---- links ----
 
 #[test]
@@ -253,11 +328,68 @@ fn a_frame_on_the_wire_when_the_link_goes_down_is_lost() {
     let l = net.link_mut("l_ecu").unwrap();
     // As long as a second of light: every frame is on the wire for 20 ms.
     l.propagation_delay_s = ms(20.0);
-    l.disconnected_at_s = Some(Seconds(1.0));
-    l.reconnected_at_s = Some(Seconds(1.005));
+    // Between two releases, so that none of them finds it down.
+    l.disconnected_at_s = Some(Seconds(1.004));
+    l.reconnected_at_s = Some(Seconds(1.006));
     let (s, _) = run(&net);
     // Up again before they would have arrived, and still they do not.
-    near(stream(&s, "video").frames_lost as f64, 2.0, 1.0);
+    assert_eq!(stream(&s, "video").frames_lost, 2);
+}
+
+#[test]
+fn a_cable_that_comes_loose_again_during_its_training_starts_from_the_beginning() {
+    let mut net = lab();
+    let l = net.link_mut("l_ecu").unwrap();
+    l.link_up_time_s = ms(100.0);
+    l.connected_at_s = ms(500.0);
+    l.disconnected_at_s = Some(ms(550.0));
+    l.reconnected_at_s = Some(ms(580.0));
+    let (_, obs) = run(&net);
+    let states = changes(&obs, "lab.l_ecu.linkState");
+    // Not at 0.6 s, when the first training would have been done.
+    assert_eq!(states, [(0.5, 1.0), (0.55, 0.0), (0.58, 1.0), (0.68, 2.0)]);
+}
+
+#[test]
+fn the_switch_may_be_the_first_end_of_a_link() {
+    let mut net = lab();
+    let l = net.link_mut("l_ecu").unwrap();
+    std::mem::swap(&mut l.a, &mut l.b);
+    l.disconnected_at_s = Some(Seconds(1.0));
+    let (_, obs) = run(&net);
+    assert_eq!(
+        changes(&obs, "lab.l_ecu.linkState").last(),
+        Some(&(1.0, 0.0))
+    );
+}
+
+#[test]
+fn what_waits_for_a_link_that_goes_down_is_lost() {
+    let mut net = lab();
+    // 8 of the 10 Mbit/s: most of the time something waits in the switch.
+    for (node, port) in [("ecu", "eth"), ("sw", "p3")] {
+        net.port_mut(node, port).unwrap().link_speed_bps = mbps(10.0);
+    }
+    net.stream_mut("video").unwrap().bytes_per_frame = Some(Bytes(9000.0));
+    net.link_mut("l_ecu").unwrap().disconnected_at_s = Some(Seconds(1.002));
+    let (s, obs) = run(&net);
+    let queue = "lab.sw.p3.queues[0]";
+    let states: Vec<String> = obs.paths().iter().map(|p| p.to_string()).collect();
+    let states = states.iter().filter(|p| p.starts_with(queue));
+    for path in states.filter(|p| p.ends_with("occupancy") || p.ends_with("frames")) {
+        let h = obs.history(path).unwrap();
+        let before = h.iter().rev().find(|(t, _)| *t < 1_002_000_000);
+        assert!(before.unwrap().1 > 0.0, "{path} was not used");
+        let &(t, v) = h.last().unwrap();
+        assert_eq!((t, v), (1_002_000_000, 0.0), "{path}");
+    }
+    // No frame tries the link after that, and the ones that waited count as lost.
+    assert!(dropped(&obs, "link down") > 0);
+    let video = stream(&s, "video");
+    assert_eq!(
+        video.frames_delivered + video.frames_lost,
+        video.frames_released
+    );
 }
 
 // ---- switches ----

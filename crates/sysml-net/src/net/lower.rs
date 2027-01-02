@@ -446,7 +446,8 @@ fn lower_shaper(
     let rate = st.nic.shaping_rate_bps?;
     let burst = st.nic.shaping_burst_b;
     let nx = format!("{ctx}.nic");
-    if rate <= BitsPerSecond(0.0) || burst <= Bytes(0.0) {
+    let positive = rate > BitsPerSecond(0.0) && burst > Bytes(0.0);
+    if !positive {
         w.push(format!(
             "{nx}: shapingRate and shapingBurst must be positive; the NIC is not shaped"
         ));

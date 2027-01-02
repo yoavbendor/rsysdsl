@@ -393,3 +393,50 @@ fn shared_slots_are_recycled_and_mirror_envelope_is_zero_copy() {
     assert_eq!(qinq.wire_len(), untagged.len() + 4);
     assert!(Arc::ptr_eq(qinq.payload_buf().unwrap(), &ushared));
 }
+
+#[test]
+fn a_datagram_is_cut_only_when_the_packet_is_above_the_mtu() {
+    // IP header + UDP header + payload = 1500.
+    for (ip, fits) in [(IpVersion::Ipv4, 1472), (IpVersion::Ipv6, 1452)] {
+        assert_eq!(fragment_sizes(fits, ip, 1500, false), vec![1518]);
+        assert_eq!(fragment_sizes(fits + 1, ip, 1500, false).len(), 2);
+    }
+}
+
+#[test]
+fn datagrams_are_spread_over_the_active_part_of_the_period() {
+    let mut t = crate::net::reference::baseline8()
+        .to_spec()
+        .unwrap()
+        .streams[0]
+        .traffic
+        .clone();
+    (t.period_s, t.active_fraction) = (ms(10.0), 0.5);
+    (t.bytes_per_frame, t.udp_payload_b) = (Bytes(2500.0), Bytes(1000.0));
+    let groups = |t: &TrafficSpec| setup::release_groups(t);
+
+    t.pattern = TxPattern::SingleBurst;
+    assert_eq!(groups(&t), [(0.0, vec![1000, 1000, 500])]);
+    t.pattern = TxPattern::Paced;
+    let third = 5e6 / 3.0;
+    let paced = [
+        (0.0, vec![1000]),
+        (third, vec![1000]),
+        (2.0 * third, vec![500]),
+    ];
+    assert_eq!(groups(&t), paced);
+
+    // 2500 = 834 + 833 + 833: the first line has the byte that is left over.
+    (t.pattern, t.lines_per_frame) = (TxPattern::PerLineBurst, 3);
+    let lines = [
+        (0.0, vec![834]),
+        (third, vec![833]),
+        (2.0 * third, vec![833]),
+    ];
+    assert_eq!(groups(&t), lines);
+    // More lines than bytes: the others have nothing to send, and take no time to find out.
+    (t.bytes_per_frame, t.lines_per_frame) = (Bytes(2.0), u32::MAX);
+    let g = groups(&t);
+    assert_eq!(g.len(), 2);
+    assert!(g[1].0 < 0.01 && g[1].1 == [1]);
+}
