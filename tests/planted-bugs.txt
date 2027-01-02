@@ -96,3 +96,4 @@ crates/sysml-analyze/src/satisfied_parts.rs: replace > with >= in Parts::put_int
 crates/sysml-analyze/src/design_space/judge.rs: delete ! in bound_value  # a unit without a name is no unit
 crates/sysml-analyze/src/design_space/judge.rs: replace match guard p.len() == 1 with true in collect_refs  # the first name of a path is no attribute of the requirement
 crates/sysml-analyze/src/design_space/judge.rs: replace match guard p.len() == 1 with true in comparison_meta  # the first name of a path is no attribute of the requirement
+crates/sysml-analyze/src/satisfied_parts.rs: replace match guard self.defs.contains_key(name) with false in Requirements::meant  # every name is unique by then
