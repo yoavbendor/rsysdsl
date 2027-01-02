@@ -1105,10 +1105,7 @@ pub(crate) fn set_attribute(m: &mut Model, owner: &str, attr: &str, v: f64, unit
                         .iter_mut()
                         .find(|a| attr_key(a).as_deref() == Some(attr))
                     {
-                        Some(a) => {
-                            a.value = Some(format!("{v:?}").into());
-                            a.tbd.retain(|t| t.kind != sysml_ir::TbdKind::Value);
-                        }
+                        Some(a) => a.value = Some(format!("{v:?}").into()),
                         None => p.attributes.push(AttributeUsage {
                             redefines: vec![attr.to_string()],
                             value: Some(format!("{v:?}").into()),

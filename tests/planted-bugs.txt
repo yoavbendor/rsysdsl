@@ -85,3 +85,14 @@ crates/sysml-ir/src/values.rs: replace <impl SysmlLiteral for String>::blank -> 
 crates/sysml-ir/src/values.rs: replace <impl SysmlValue for crate::Quantity<f64>>::blank -> Self with Default::default()  # the same value
 crates/sysml-ir/src/values.rs: replace <impl SysmlValue for Option<T>>::blank -> Self with Default::default()  # the same value
 crates/sysml-ir/src/values.rs: replace <impl SysmlValue for Vec<T>>::blank -> Self with Default::default()  # the same value
+crates/sysml-analyze/src/design_space.rs: replace && with || in clean  # a text that ends or begins with one parenthesis only is left as it is further down
+crates/sysml-analyze/src/design_space.rs: replace DesignSpace<'m>::model -> &'m Model with Box::leak(Box::new(Default::default()))  # a test of sysml-micro notices
+crates/sysml-analyze/src/design_space.rs: delete field unit from struct AttributeUsage expression in set_attribute::walk  # the redefined attribute has the unit
+crates/sysml-analyze/src/design_space.rs: replace && with || in reachable_types  # no variation is left in a model with its choices made
+crates/sysml-analyze/src/refute.rs: replace > with >= in relaxation  # the sign is never 0
+crates/sysml-analyze/src/refute.rs: replace += with *= in boundaries  # the limit of 200 searches: speed only
+crates/sysml-analyze/src/refute.rs: replace > with >= in boundaries  # one step more or less at the tolerance
+crates/sysml-analyze/src/satisfied_parts.rs: replace > with >= in Parts::put_into  # a copy of the model that says the same
+crates/sysml-analyze/src/design_space/judge.rs: delete ! in bound_value  # a unit without a name is no unit
+crates/sysml-analyze/src/design_space/judge.rs: replace match guard p.len() == 1 with true in collect_refs  # the first name of a path is no attribute of the requirement
+crates/sysml-analyze/src/design_space/judge.rs: replace match guard p.len() == 1 with true in comparison_meta  # the first name of a path is no attribute of the requirement

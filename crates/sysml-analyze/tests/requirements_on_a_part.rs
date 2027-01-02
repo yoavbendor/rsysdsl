@@ -152,6 +152,8 @@ fn a_part_is_judged_wherever_it_stands() {
         "requirement light : Light; part own : Drone { KG } satisfy light by own;",
         "requirement both { requirement light : Light; } part own : Drone { KG satisfy light; }",
         "part def Own :> Drone { KG requirement light : Light; satisfy light; }",
+        "part own : Drone { KG } requirement light : Light { satisfy Light by own; }",
+        "part def own :> Drone; part own : own { KG satisfy Light; }",
         "part own : Drone { KG requirement light : Light; satisfy light; }",
     ] {
         let with = |kg: &str| design.replace("KG", &format!("attribute :>> mass = {kg} [kg];"));
@@ -217,6 +219,11 @@ fn each_part_means_its_own_requirement() {
         found,
         ["requirement-fails: `left` does not meet `uav.mass <= limit`: misses by 2 kg"]
     );
+    // The name of a definition means the definition.
+    let nested =
+        "requirement both { requirement Light : Light { attribute :>> limit = 60.0 [kg]; } }
+        part own : Drone { satisfy Light; }";
+    assert_eq!(audited(condition, nested).len(), 1);
     // Two by one name in other requirements: none is guessed.
     let both = "requirement a { requirement light : Light { attribute :>> limit = 60.0 [kg]; } }
         requirement b { requirement light : Light { attribute :>> limit = 70.0 [kg]; } }

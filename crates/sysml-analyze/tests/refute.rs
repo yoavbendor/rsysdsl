@@ -564,8 +564,14 @@ fn a_part_is_found_wherever_it_is_used() {
 #[test]
 fn a_strict_limit_that_is_just_reached() {
     for (op, want) in [
-        ("<", "from `2` to **more than `2`**"),
-        (">", "from `2` to **less than `2`**"),
+        (
+            "<",
+            "from `2` to **more than `2`** -> feasible via **`Box.b=2`**",
+        ),
+        (
+            ">",
+            "from `2` to **less than `2`** -> feasible via **`Box.b=2`**",
+        ),
     ] {
         let body = format!(
             "{} part def Box {{ attribute a = 2.0; attribute b = 1.0; {} }}",
@@ -619,6 +625,17 @@ fn a_constraint_is_shown_as_it_is_meant() {
             ("R@Box#2", "(v <= limit) or (v > 3)"),
         ]
     );
+}
+
+/// The only part of the model, satisfied from beside it.
+#[test]
+fn a_satisfy_beside_the_only_part() {
+    let body = format!(
+        "requirement def R {{ subject box : Box; require constraint {{ box.a <= 1.0 }} }} \
+         part def Box {{ attribute a = 2.0; }} satisfy R by Box;"
+    );
+    let r = refuted(&body, &options(&["Box.a=2..3"], 2));
+    assert_eq!(r.status, Verdict::Fail, "{r:#?}");
 }
 
 const FAILED: &str = "\
