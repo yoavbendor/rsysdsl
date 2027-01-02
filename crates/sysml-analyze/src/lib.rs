@@ -42,6 +42,7 @@ pub mod tbd;
 mod test_model;
 pub mod trace;
 pub mod trade_study;
+mod unsaid;
 pub mod validate;
 
 pub use audit::{
@@ -105,6 +106,7 @@ pub use trade_study::{
     Margin, SensitivityDriver, TradeOptions, TradePoint, TradeStudyReport, UnevaluatedConstraint,
     WhatIfReport,
 };
+pub use unsaid::UnsaidAmount;
 pub use validate::{
     discover_omg_stdlib, validate_sysml_source, validate_sysml_source_with_stdlib,
     validate_sysml_units, validate_sysml_units_with_lib, ValidationDiagnostic, ValidationReport,

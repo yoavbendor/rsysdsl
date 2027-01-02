@@ -31,6 +31,11 @@ fn playground_wasm() -> PathBuf {
 }
 
 fn synthetic_sensor_pcapng(if_name: &str, frames: usize) -> Vec<u8> {
+    sensor_frames(if_name, frames, 10_000_000)
+}
+
+/// A capture of one frame each `period_ns`.
+fn sensor_frames(if_name: &str, frames: usize, period_ns: u64) -> Vec<u8> {
     let mut out = Vec::new();
     pcapng::write_section(&mut out, Some("net-wasm-pipe-test")).expect("shb");
     pcapng::write_interface(&mut out, (LINKTYPE_ETHERNET, 0), if_name, &[]).expect("idb");
@@ -45,7 +50,7 @@ fn synthetic_sensor_pcapng(if_name: &str, frames: usize) -> Vec<u8> {
         frame[22..26].copy_from_slice(&(i as u32).to_be_bytes());
         let pkt = CapturedPacket {
             interface: 0,
-            raw_time: (i as u64 + 1) * 10_000_000,
+            raw_time: (i as u64 + 1) * period_ns,
             original_len: frame.len() as u32,
             bytes: &frame,
         };
@@ -331,4 +336,161 @@ net Mini {
     assert_eq!(native.len(), browser.len());
     let other = native.iter().zip(&browser).find(|(a, b)| a != b);
     assert!(other.is_none(), "the first packet that differs: {other:?}");
+}
+
+const CAMERA: &str = "pkg One {}
+net Mini {
+  gptp grandmaster host
+  sensor cam [eth: 1 Gbps vlan 100]
+  switch sw [a b: 1 Gbps vlan 100]
+  ecu host [eth: 1 Gbps vlan 100]
+  link l1 cam.eth <-> sw.a
+  link l2 sw.b <-> host.eth
+  stream video cam.eth -> host.eth vlan 100 { bytes 512; period 50 ms; deadline 20 ms }
+}
+";
+
+/// `rsysdsl net-wasm` of `model` for 0.2 s, with `input` at its standard input.
+fn run_model(model: &str, more: &[&str], input: &[u8]) -> std::process::Output {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("m.msysml");
+    std::fs::write(&path, model).expect("write the model");
+    let mut run = Command::new(bin())
+        .args(["net-wasm", "--duration", "0.2", "--wasm"])
+        .arg(playground_wasm())
+        .arg("--model")
+        .arg(&path)
+        .args(more)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run rsysdsl");
+    let mut stdin = run.stdin.take().expect("stdin");
+    // The run writes while it reads, so this has to read while it writes.
+    std::thread::scope(|threads| {
+        // A run that is refused does not read its input.
+        threads.spawn(move || stdin.write_all(input).is_ok());
+        run.wait_with_output().expect("the end of the run")
+    })
+}
+
+fn summary(text: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(text).expect("a summary")
+}
+
+/// Every frame of a feed of several blocks arrives, and the capture on the standard output is
+/// nothing but the capture.
+#[test]
+#[ignore = "needs msysml_playground.wasm: the `pages` job builds it and runs this"]
+fn net_wasm_passes_a_long_feed_on() {
+    let feed = sensor_frames("cam", 1_500, 100_000);
+    assert!(feed.len() > 2 * 64 * 1024);
+    let map = ["--feed", "-", "--feed-map", "cam=cam.eth"];
+    let run = run_model(
+        CAMERA,
+        &[&map[..], &["--pcapng", "-", "--capture", "*.cam.eth"]].concat(),
+        &feed,
+    );
+    let said = summary(&run.stderr);
+    assert!(run.status.success(), "{said}");
+    assert_eq!(said["feed_injected"], 1_500, "{said}");
+    assert_eq!(said["feed_dropped_backpressure"], 0);
+    assert_eq!(said["feed_dropped_unmapped"], 0);
+    assert_eq!(said["captured_bytes"], run.stdout.len());
+    assert_eq!(
+        said["capture_ports"].as_array().map(Vec::len),
+        Some(1),
+        "{said}"
+    );
+    assert!(
+        said["now_s"]
+            .as_f64()
+            .is_some_and(|s| (0.2..0.21).contains(&s)),
+        "{said}"
+    );
+    let found = run.stdout.windows(4).filter(|w| w == b"PIPE").count();
+    assert_eq!(found, 1_500);
+}
+
+/// The model's own frames stop where the feed takes their place, and go on beside it.
+#[test]
+#[ignore = "needs msysml_playground.wasm: the `pages` job builds it and runs this"]
+fn net_wasm_replaces_or_overlays() {
+    let feed = synthetic_sensor_pcapng("cam", 4);
+    let size = |more: &[&str]| {
+        let args = [
+            &["--feed", "-", "--feed-map", "cam=cam.eth", "--pcapng", "-"],
+            more,
+        ]
+        .concat();
+        let run = run_model(CAMERA, &args, &feed);
+        assert!(run.status.success());
+        assert_eq!(summary(&run.stderr)["feed_injected"], 4);
+        run.stdout.len()
+    };
+    let replaced = size(&[]);
+    assert_eq!(size(&["--feed-mode", "replace"]), replaced);
+    assert!(size(&["--feed-mode", "overlay"]) > replaced);
+}
+
+#[test]
+#[ignore = "needs msysml_playground.wasm: the `pages` job builds it and runs this"]
+fn net_wasm_counts_what_it_cannot_place() {
+    let feed = synthetic_sensor_pcapng("other", 4);
+    let run = run_model(CAMERA, &["--feed", "-", "--feed-map", "cam=cam.eth"], &feed);
+    let said = summary(&run.stdout);
+    assert_eq!(said["feed_injected"], 0);
+    assert_eq!(said["feed_dropped_unmapped"], 4, "{said}");
+    assert_eq!(said["captured_bytes"], 0);
+    assert_eq!(said["capture_ports"], serde_json::json!([]));
+}
+
+#[test]
+#[ignore = "needs msysml_playground.wasm: the `pages` job builds it and runs this"]
+fn net_wasm_says_why_it_does_not_run() {
+    let feed = ["--feed", "-", "--feed-map"];
+    for (model, more, said) in [
+        (
+            "pkg One { part Box { attr a = ; } }",
+            vec![],
+            "failed to compile",
+        ),
+        (
+            "pkg One { part Box { } }",
+            vec![],
+            "has no `net { ... }` block",
+        ),
+        (
+            CAMERA,
+            [&feed[..], &["cam=nothing.eth"]].concat(),
+            "net_feed_configure failed",
+        ),
+        (
+            CAMERA,
+            vec!["--pcapng", "-", "--capture", "nothing"],
+            "no port matches the capture globs `nothing`",
+        ),
+        (
+            CAMERA,
+            vec!["--pcapng", "/nonexistent/x"],
+            "failed to create",
+        ),
+        (
+            CAMERA,
+            [&feed[..], &["cam=cam.eth"]].concat(),
+            "net_feed_push failed",
+        ),
+        (CAMERA, vec!["--fuel", "1000"], "fuel"),
+    ] {
+        let run = run_model(
+            model,
+            &more,
+            b"this is no capture, and it is long enough to see that",
+        );
+        let text = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(2), "{said}: {text}");
+        assert!(text.contains(said), "{said}: {text}");
+        assert!(run.stdout.is_empty());
+    }
 }

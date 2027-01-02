@@ -910,3 +910,52 @@ fn nothing_computes_with_true_or_false() {
     // A name that is nowhere is told once.
     assert_eq!(found(&with("isHot == nowhere"), code).len(), 0);
 }
+
+/// What stands after `if` is true or false, wherever the `if` is.
+#[test]
+fn an_if_asks_something() {
+    let with = |value: &str| {
+        format!(
+            "pkg P {{ calc half(x: W) -> W {{ x / 2.0 }}
+             part A {{ part b : B; attr isHot : Boolean = true; attr isOn = true; attr m = 2.0 [kg];
+               attr w = 1.0 [W]; attr n = 3.0 [1]; attr x = {value} }}
+             part B {{ attr isOpen : Boolean = false; attr n = 1.0 [1] }} }}"
+        )
+    };
+    for (wrong, named) in [
+        ("if 2.0 then 1.0 else 3.0", "2.0"),
+        ("if m then 1.0 else 3.0", "m"),
+        ("if b.n then 1.0 else 3.0", "b.n"),
+        ("if n + 1.0 then 1.0 else 3.0", "n + 1.0"),
+        ("if half(w) then 1.0 else 3.0", "half(w)"),
+        (
+            "1.0 + (if isHot then (if n then 1.0 else 2.0) else 3.0)",
+            "n",
+        ),
+        (
+            "if (if isHot then n else 2.0) then 1.0 else 3.0",
+            "if isHot then n else 2.0",
+        ),
+    ] {
+        let all = found(&with(wrong), "not_a_condition");
+        assert_eq!(all.len(), 1, "{wrong}: {all:#?}");
+        let problem = &all[0].problem;
+        let said = format!("`{named}` after `if` is a value, not true or false");
+        assert!(problem.starts_with(&said), "{wrong}: {problem}");
+    }
+    for right in [
+        "if isHot then 1.0 else 3.0",
+        "if isOn and n > 2.0 then 1.0 else 3.0",
+        "if b.isOpen then 1.0 else 3.0",
+        "if not isHot then 1.0 else 3.0",
+        "if true then 1.0 else 3.0",
+        "if (if isHot then isOn else n > 1.0) then 1.0 else 3.0",
+    ] {
+        let report = check(&with(right));
+        assert!(report.ok, "{right}: {:#?}", report.diagnostics);
+    }
+    // A name that is nowhere is told, and nothing else.
+    let text = with("if nowhere then 1.0 else 3.0");
+    assert_eq!(found(&text, "not_a_condition").len(), 0);
+    assert!(!check(&text).ok);
+}
