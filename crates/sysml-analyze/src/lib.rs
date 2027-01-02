@@ -101,9 +101,9 @@ pub use trace::{
     TraceMatrixSummary, TraceRow,
 };
 pub use trade_study::{
-    render_trade_study_markdown, render_what_if_markdown, run_trade_study_with, run_what_if,
-    run_what_if_with, Margin, SensitivityDriver, TradeOptions, TradePoint, TradeStudyReport,
-    UnevaluatedConstraint, WhatIfReport,
+    render_trade_study_markdown, render_what_if_markdown, run_trade_study_with, run_what_if_with,
+    Margin, SensitivityDriver, TradeOptions, TradePoint, TradeStudyReport, UnevaluatedConstraint,
+    WhatIfReport,
 };
 pub use validate::{
     discover_omg_stdlib, validate_sysml_source, validate_sysml_source_with_stdlib,

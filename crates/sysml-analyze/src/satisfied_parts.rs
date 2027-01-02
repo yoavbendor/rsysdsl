@@ -90,6 +90,8 @@ impl Requirements {
             |a: &AttributeUsage| !u.attributes.iter().any(|own| attr_key(own) == attr_key(a));
         copy.attributes.retain(is_kept);
         copy.attributes.extend(u.attributes.iter().cloned());
+        // The name of the requirement stays its id in a report.
+        copy.short_name.get_or_insert_with(|| def.name.clone());
         copy.name = name;
         Some((copy, Some(def)))
     }

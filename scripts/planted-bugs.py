@@ -103,6 +103,7 @@ REPORT = ("sysml-micro,sysml-analyze", ["review_report"])
 # The style rules, and the table from each requirement to what satisfies and tests it.
 STYLE = ("sysml-analyze", ["style_warnings", "trace_table"])
 DESIGNS = ("sysml-analyze", ["refute", "audit_gates", "requirements_on_a_part"])
+DECISIONS = ("sysml-analyze", ["codependence", "change_impact", "trade_study", "requirement_levels"])
 
 CORE = {
     "crates/sysml-analyze/src/review.rs": REPORT,
@@ -115,6 +116,10 @@ CORE = {
     "crates/sysml-analyze/src/design_space/judge.rs": DESIGNS,
     "crates/sysml-analyze/src/numbers.rs": DESIGNS,
     "crates/sysml-analyze/src/satisfied_parts.rs": DESIGNS,
+    # Which requirements depend on each other, what a change reaches, and which design is best.
+    "crates/sysml-analyze/src/codependence.rs": DECISIONS,
+    "crates/sysml-analyze/src/blast_radius.rs": DECISIONS,
+    "crates/sysml-analyze/src/trade_study.rs": DECISIONS,
     "crates/sysml-analyze/src/budget.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/budget/chain.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/budget/timing.rs": ("sysml-analyze", ["budgets"]),

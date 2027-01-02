@@ -155,25 +155,21 @@ fn trade_study(model: &Model, ev: &Evaluated<'_>) -> Result<TradeStudyReport, St
         ));
     }
     let feasible: Vec<usize> = (0..points.len()).filter(|&i| points[i].feasible).collect();
-    objectives.retain(|(_, g, _)| {
-        !feasible.is_empty() && feasible.iter().all(|&i| g(&points[i]).is_some())
-    });
+    objectives.retain(|(_, g, _)| feasible.iter().all(|&i| g(&points[i]).is_some()));
     // Constant objectives decide nothing; leave them out of the list.
     objectives.retain(|(_, g, _)| {
         let vals: Vec<f64> = feasible.iter().filter_map(|&i| g(&points[i])).collect();
-        vals.iter().any(|v| (v - vals[0]).abs() > 1e-9)
+        vals.iter().any(|v| *v != vals[0])
     });
     let dominates = |a: &TradePoint, b: &TradePoint| {
         let mut strictly = false;
         for (_, g, min) in &objectives {
             let (x, y) = (g(a).unwrap_or(0.0), g(b).unwrap_or(0.0));
             let (x, y) = if *min { (x, y) } else { (-x, -y) };
-            if x > y + 1e-9 {
+            if x > y {
                 return false;
             }
-            if x < y - 1e-9 {
-                strictly = true;
-            }
+            strictly |= x < y;
         }
         strictly
     };
@@ -231,13 +227,10 @@ fn trade_point(
             let o = &e.outcomes[i];
             match o.verdict {
                 Verdict::Fail => failed.push(match o.margin {
-                    Some(m) => format!(
-                        "{} `{}` short by {} {}",
-                        c.id,
-                        c.constraint,
-                        rounded(-m),
-                        c.unit
-                    ),
+                    Some(m) => {
+                        let by = format!("{} {}", rounded(-m), c.unit);
+                        format!("{} `{}` short by {}", c.id, c.constraint, by.trim_end())
+                    }
                     None => format!("{} `{}`", c.id, c.constraint),
                 }),
                 Verdict::Unknown => unknown.push(format!("{}: {}", c.id, o.reasons.join("; "))),
@@ -298,24 +291,6 @@ pub struct WhatIfReport {
     pub top_drivers: Vec<SensitivityDriver>,
 }
 
-/// Backwards-compatible entry point: ±`delta_pct` on every literal attribute.
-pub fn run_what_if(model: &Model, delta_pct: f64, limits: &BudgetLimits) -> WhatIfReport {
-    run_what_if_with(
-        model,
-        delta_pct,
-        &TradeOptions {
-            limits: limits.clone(),
-            ..Default::default()
-        },
-    )
-    .unwrap_or_else(|_| WhatIfReport {
-        delta_pct,
-        design_point: String::new(),
-        parameters_evaluated: 0,
-        top_drivers: Vec::new(),
-    })
-}
-
 fn metrics(
     space: &crate::design_space::DesignSpace<'_>,
     e: &PointEval,
@@ -345,8 +320,17 @@ pub fn run_what_if_with(
 ) -> Result<WhatIfReport, String> {
     sysml_ir::scope::analyze(model, |model| {
         let (definitions, opts) = with_satisfiers(model, opts.space())?;
-        what_if(definitions.as_ref().unwrap_or(model), delta_pct, &opts)
+        let mut report = what_if(definitions.as_ref().unwrap_or(model), delta_pct, &opts)?;
+        report.top_drivers.truncate(15);
+        Ok(report)
     })
+}
+
+/// Every value of `model` that moves something, and not only the 15 that do so the most.
+pub(crate) fn all_drivers(model: &Model, delta_pct: f64) -> Vec<SensitivityDriver> {
+    let all = with_satisfiers(model, TradeOptions::default().space())
+        .and_then(|(own, opts)| what_if(own.as_ref().unwrap_or(model), delta_pct, &opts));
+    all.map(|report| report.top_drivers).unwrap_or_default()
 }
 
 fn what_if(model: &Model, delta_pct: f64, opts: &SpaceOptions) -> Result<WhatIfReport, String> {
@@ -417,7 +401,6 @@ fn what_if(model: &Model, delta_pct: f64, opts: &SpaceOptions) -> Result<WhatIfR
         }
     }
     drivers.sort_by(|a, b| b.swing.total_cmp(&a.swing));
-    drivers.truncate(15);
     Ok(WhatIfReport {
         delta_pct,
         design_point: space.point_id(&base),
@@ -765,7 +748,7 @@ mod tests {
 
     #[test]
     fn what_if_ranks_parameters_by_their_effect_on_totals_and_margins() {
-        let wi = run_what_if(&kit(), 10.0, &BudgetLimits::default());
+        let wi = run_what_if_with(&kit(), 10.0, &TradeOptions::default()).unwrap();
         assert_eq!(wi.design_point, "Compact2Ah + Drill");
         assert!(wi.parameters_evaluated >= 6);
         // The drill rating moves the power total most (2 x 55 W) ...

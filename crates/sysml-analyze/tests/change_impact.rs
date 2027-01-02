@@ -1,7 +1,10 @@
 //! What a change of a requirement reaches, for every way to write a link to it. A link that is
 //! missed is a part that nobody looks at again.
 
-use sysml_analyze::blast_radius::{compute_blast_radius, BlastRadiusReport};
+use sysml_analyze::blast_radius::{
+    compute_blast_radius, render_blast_radius_markdown, BlastRadiusReport, BoundTarget,
+    BudgetBinding, ConnectedNeighbor,
+};
 
 const PARTS: &str = "package Reqs {
     requirement def <'R-1'> Mass;
@@ -273,3 +276,211 @@ fn a_part_with_a_dot_in_its_name_is_found() {
     };
     assert_eq!(neighbor.via_assembly, "Board");
 }
+
+/// Two requirements are about one thing if their `Logic:` lines share a statement or a name in one.
+#[test]
+fn requirements_that_speak_of_the_same() {
+    let of = |one: &str, other: &str| {
+        let body = format!(
+            "requirement def <'L-1'> One {{ doc /* x\n Logic: {one} */ }}
+             requirement def <'L-2'> Other {{ doc /* x\n Logic: {other} */ }}"
+        );
+        impact("One", &body).logically_coupled_requirements
+    };
+    assert_eq!(
+        of("powers(mains, X)", "powers(battery, X)"),
+        ["L-2 (Other)"]
+    );
+    assert_eq!(of("powers(mains, X)", "heats(mains, X)"), ["L-2 (Other)"]);
+    assert_eq!(of("powers(mains, X)", "heats(battery, X)"), [""; 0]);
+}
+
+/// Only what the requirement itself refines, by its name, its id or without saying who.
+#[test]
+fn what_a_requirement_refines() {
+    for (client, is_own) in [("Own", true), ("'O-1'", true), ("Reqs::Power", false)] {
+        let body = format!(
+            "requirement def <'O-1'> Own {{ #refinement dependency {client} to Reqs::Mass; }}"
+        );
+        assert_eq!(
+            impact("Own", &body).refines_upstream.len(),
+            is_own as usize,
+            "{client}"
+        );
+    }
+}
+
+fn full_report() -> BlastRadiusReport {
+    let of = |name: &str, n: usize| (1..=n).map(|i| format!("{name}{i}")).collect::<Vec<_>>();
+    BlastRadiusReport {
+        model: "m".into(),
+        query: "q".into(),
+        found: true,
+        satisfied_by: of("part", 2),
+        bound_attributes: vec![BoundTarget {
+            part: "P".into(),
+            req_attr: "v".into(),
+            design_path: "b.m".into(),
+        }],
+        budget_bindings: vec![BudgetBinding {
+            part: "P".into(),
+            req_attr: "total".into(),
+            role: "mass".into(),
+        }],
+        budget_contributors: of("share", 1),
+        refines_upstream: of("up", 1),
+        refined_by_downstream: of("down", 1),
+        verified_by: of("test", 1),
+        allocated_actions: of("action", 1),
+        connected_neighbors: vec![ConnectedNeighbor {
+            via_assembly: "A".into(),
+            connection: "c".into(),
+            from_part: "x".into(),
+            to_part: "y".into(),
+        }],
+        allocated_peers: of("peer", 1),
+        affected_states: of("state", 1),
+        affected_safety: of("risk", 1),
+        affected_products: of("product", 1),
+        logic_statements: of("logic", 1),
+        logically_coupled_requirements: of("req", 1),
+        notes: of("note", 1),
+        ..BlastRadiusReport::default()
+    }
+}
+
+#[test]
+fn the_whole_reports() {
+    let empty = BlastRadiusReport {
+        found: true,
+        ..Default::default()
+    };
+    let twice = "package A { requirement def Twice; } package B { requirement def Twice; }";
+    let two = "part def Own { satisfy Reqs::Mass; } part def Two { satisfy Reqs::Mass; }";
+    let reports = [
+        full_report(),
+        empty,
+        impact("Nope", ""),
+        impact("Twice", twice),
+        impact("Mass", two),
+    ];
+    for (report, expected) in reports.iter().zip(REPORTS) {
+        assert_eq!(render_blast_radius_markdown(report), expected);
+    }
+}
+
+const REPORTS: [&str; 5] = [
+    "\
+# Blast Radius — `q` (`m`)
+
+- **Requirement:** `—` (`—`) in `—`
+- **Design/Test Coupled:** **no (paper satisfy)**
+- **Total Impacted Elements:** 0
+
+## Satisfied By
+
+- `part1`
+- `part2`
+
+## Bound Design Attributes
+
+- `P`: `v` = `b.m`
+
+## Budget Bindings
+
+- `P`: `total` = `budget(mass)`
+
+## Budget Contributors
+
+- `share1`
+
+## Refines (Upstream)
+
+- `up1`
+
+## Refined By (Downstream)
+
+- `down1`
+
+## Verified By
+
+- `test1`
+
+## Allocated Actions
+
+- `action1`
+
+## Connected Neighbors (1-Hop)
+
+- `A` (`c`): `x` -> `y`
+
+## Allocated Peers
+
+- `peer1`
+
+## Affected State Machines
+
+- `state1`
+
+## Affected Safety Artifacts
+
+- `risk1`
+
+## Affected Products
+
+- `product1`
+
+## Logic Statements
+
+- `logic1`
+
+## Logically Coupled Requirements
+
+- `req1`
+
+## Notes
+
+- note1
+",
+    "\
+# Blast Radius — `` (``)
+
+- **Requirement:** `—` (`—`) in `—`
+- **Design/Test Coupled:** **no (paper satisfy)**
+- **Total Impacted Elements:** 0
+
+",
+    "\
+# Blast Radius — `Nope` (`m`)
+
+- **Status:** NOT FOUND
+- **Note:** Requirement `Nope` was not found in non-library packages of `m`.
+",
+    "\
+# Blast Radius — `Twice` (`m`)
+
+- **Status:** NOT FOUND
+- **Note:** ambiguous requirement query `Twice` matched 2 requirements (Design::A::Twice, Design::B::Twice); disambiguate with `<Package>::<Name>` or a unique requirement ID
+
+## Ambiguous Matches
+
+- `Design::A::Twice`
+- `Design::B::Twice`
+",
+    "\
+# Blast Radius — `Mass` (`m`)
+
+- **Requirement:** `R-1` (`Mass`) in `Reqs`
+- **Design/Test Coupled:** **no (paper satisfy)**
+- **Total Impacted Elements:** 2
+
+## Satisfied By
+
+- `Own`
+- `Two`
+
+## Notes
+
+- Zero design or verification coupling (\"paper satisfy\"): no `bind(...)` attribute/budget bindings and no `verify` link connect this requirement to design values or test cases.
+",
+];
