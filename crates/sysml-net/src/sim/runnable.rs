@@ -129,7 +129,7 @@ pub(super) fn traffic(t: &TrafficSpec, path: &str) -> Result<(), String> {
     finite(t.phase_s.0, path, "phase")?;
     time(t.phase_s, path, "phase")?;
     time(t.period_s, path, "period")?;
-    if s_to_ns(t.period_s) == 0 && t.period_s > Seconds(0.0) {
+    if s_to_ns(t.period_s) == 0 {
         return Err(format!("{path}: its period is below 1 ns"));
     }
     let smallest = setup::smallest_mtu(t.ip_version);

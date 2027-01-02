@@ -353,12 +353,12 @@ fn a_cable_that_comes_loose_again_during_its_training_starts_from_the_beginning(
 #[test]
 fn the_switch_may_be_the_first_end_of_a_link() {
     let mut net = lab();
-    let l = net.link_mut("l_ecu").unwrap();
+    let l = net.link_mut("l_cam").unwrap();
     std::mem::swap(&mut l.a, &mut l.b);
     l.disconnected_at_s = Some(Seconds(1.0));
     let (_, obs) = run(&net);
     assert_eq!(
-        changes(&obs, "lab.l_ecu.linkState").last(),
+        changes(&obs, "lab.l_cam.linkState").last(),
         Some(&(1.0, 0.0))
     );
 }
@@ -373,17 +373,20 @@ fn what_waits_for_a_link_that_goes_down_is_lost() {
     net.stream_mut("video").unwrap().bytes_per_frame = Some(Bytes(9000.0));
     net.link_mut("l_ecu").unwrap().disconnected_at_s = Some(Seconds(1.002));
     let (s, obs) = run(&net);
-    let queue = "lab.sw.p3.queues[0]";
-    let states: Vec<String> = obs.paths().iter().map(|p| p.to_string()).collect();
-    let states = states.iter().filter(|p| p.starts_with(queue));
-    for path in states.filter(|p| p.ends_with("occupancy") || p.ends_with("frames")) {
-        let h = obs.history(path).unwrap();
+    for what in ["occupancy", "frames"] {
+        let path = format!("lab.sw.egress[p3].queues[0].{what}");
+        let h = obs.history(&path).unwrap();
         let before = h.iter().rev().find(|(t, _)| *t < 1_002_000_000);
         assert!(before.unwrap().1 > 0.0, "{path} was not used");
         let &(t, v) = h.last().unwrap();
         assert_eq!((t, v), (1_002_000_000, 0.0), "{path}");
     }
-    // No frame tries the link after that, and the ones that waited count as lost.
+    // No frame is sent into the link after that, and the ones that waited count as lost.
+    let sent = obs
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::Transmit && e.at == "lab.sw.p3" && e.t > 1_002_000_000);
+    assert_eq!(sent.count(), 0);
     assert!(dropped(&obs, "link down") > 0);
     let video = stream(&s, "video");
     assert_eq!(

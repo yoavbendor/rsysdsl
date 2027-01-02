@@ -247,6 +247,22 @@ fn a_clock_shows_the_ptp_time_of_the_domains_that_reach_it() {
     assert!(net.domain_mut("gps").unwrap_err().contains("`gps`"));
 }
 
+/// Until a node runs, the record has the offset that the model gives its clock, in seconds.
+#[test]
+fn a_clock_begins_with_its_own_offset_in_every_domain() {
+    let mut net = one_network();
+    net.clock_mut("cam").unwrap().start_offset_s = Some(us(700.0));
+    net.power_mut("cam").unwrap().on_at_s = Seconds(1.0);
+    let (_, obs) = simulate(net.to_spec().unwrap()).unwrap();
+    for domain in ["", ".domains[mono]"] {
+        let path = format!("car.cam.clock{domain}.trueOffsetFromGm");
+        let first = obs.history(&path).unwrap()[0];
+        assert_eq!(first.0, 0);
+        assert!((first.1 - 700e-6).abs() < 1e-12, "{path}: {first:?}");
+        assert!(obs.history(&path).unwrap()[1].0 >= 1_000_000_000);
+    }
+}
+
 #[test]
 fn a_gps_step_moves_only_the_utc_domain() {
     let mut log = with_gps_step(two_networks(), -0.004);
@@ -426,6 +442,9 @@ fn a_clock_follows_only_the_domains_it_names() {
     let r = run(&net);
     assert_eq!(clock(&r, "cam", "utc").syncs_received, 0);
     assert_eq!(clock(&r, "cam", "mono").servo_state, "locked");
+    // A clock keeps the states of its own, also where the main domain does not come.
+    let (_, obs) = simulate(net.to_spec().unwrap()).unwrap();
+    assert!(obs.history("car.cam.clock.trueOffsetFromGm").unwrap().len() > 100);
     // Its applications use the domain it has.
     assert!(r.streams[0].frames_released >= 249);
     let spec = net.to_spec().unwrap();

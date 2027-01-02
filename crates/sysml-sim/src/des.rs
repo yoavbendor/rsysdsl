@@ -453,6 +453,123 @@ mod tests {
         );
     }
 
+    /// The places of events that are gone are used again, the last one first: that must not
+    /// change the order of the new ones.
+    #[test]
+    fn events_of_one_time_stay_in_order_in_used_places() {
+        for outside in [false, true] {
+            let mut q = EventQueue::new();
+            for i in 0..3 {
+                q.schedule(SimTimeNs(i), i);
+            }
+            while q.pop().is_some() {}
+            for i in 0..3 {
+                match outside {
+                    true => q.schedule_from_outside(SimTimeNs(9), i),
+                    false => q.schedule(SimTimeNs(9), i),
+                }
+            }
+            let order: Vec<u64> = std::iter::from_fn(|| q.pop()).map(|(_, e)| e).collect();
+            assert_eq!(order, [0, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn a_time_says_its_unit() {
+        assert_eq!(SimTimeNs::from_s(3), SimTimeNs(3_000_000_000));
+        assert_eq!(SimTimeNs::from_ms(3), SimTimeNs(3_000_000));
+        assert_eq!(SimTimeNs(5).to_string(), "5ns");
+    }
+
+    /// A scenario that says only what it has to: three events, 1 ms apart.
+    struct Plain {
+        seen: u32,
+        faulted_first: bool,
+        fault_at: Option<u64>,
+    }
+
+    impl DesScenario for Plain {
+        type Event = ();
+
+        fn name(&self) -> &str {
+            "plain"
+        }
+
+        fn duration_ns(&self) -> SimTimeNs {
+            SimTimeNs::from_ms(3)
+        }
+
+        fn initialize(&mut self, queue: &mut EventQueue<()>) {
+            assert!(queue.is_empty());
+            for ms in 1..=3 {
+                queue.schedule(SimTimeNs::from_ms(ms), ());
+            }
+            assert!(!queue.is_empty() && queue.len() == 3);
+        }
+
+        fn handle_event(&mut self, _: SimTimeNs, _: (), _: &mut EventQueue<()>) {
+            self.seen += 1;
+        }
+
+        fn monitors(&self) -> Vec<Monitor<Self>> {
+            vec![Monitor::new("REQ-FAULTED", |s: &Self| s.faulted_first)]
+        }
+
+        fn faults(&self) -> Vec<DesFault<Self>> {
+            let fault = self.fault_at.map(|at| {
+                DesFault::at(SimTimeNs(at), "early", |s: &mut Self, _| {
+                    s.faulted_first = s.seen == 0;
+                })
+            });
+            fault.into_iter().collect()
+        }
+    }
+
+    fn plain(fault_at: Option<u64>) -> RunResult {
+        run_des(&mut Plain {
+            seen: 0,
+            faulted_first: false,
+            fault_at,
+        })
+    }
+
+    #[test]
+    fn a_scenario_that_says_little_runs_all_its_events() {
+        let r = plain(None);
+        assert_eq!((r.steps, r.stopped_early, r.end_time_s), (3, false, 0.003));
+        assert_eq!(r.requirement_ids, ["REQ-FAULTED"]);
+        // At the start and after every event.
+        assert_eq!(r.trace.time_s.len(), 4);
+        assert!(r.trace.signals.is_empty() && r.trace.events.is_empty());
+        assert!(!r.status.is_pass());
+    }
+
+    #[test]
+    fn a_fault_at_the_start_is_there_before_anything_is_judged() {
+        let r = plain(Some(0));
+        assert!(r.status.is_pass());
+        assert_eq!((r.steps, r.trace.events.len()), (3, 1));
+        // A moment later the start has been judged without it.
+        assert!(!plain(Some(1)).status.is_pass());
+    }
+
+    #[test]
+    fn a_run_that_is_done_in_its_last_moment_did_not_stop_early() {
+        // A ping every millisecond of ten.
+        let pings = |max_pings| {
+            run_des(&mut PingPongScenario {
+                pings: 0,
+                max_pings,
+                interval_ns: 1_000_000,
+                sample_ns: None,
+                faulted: false,
+                mode: "Init",
+            })
+        };
+        assert!(!pings(10).stopped_early);
+        assert!(pings(9).stopped_early);
+    }
+
     struct PingPongScenario {
         pings: u64,
         max_pings: u64,

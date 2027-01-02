@@ -87,6 +87,12 @@ fn an_mtu_without_room_for_data_is_refused() {
 fn a_stream_that_never_gets_on_is_refused() {
     let e = refused(|n| release(n).period_s = Some(Seconds(1e-10)));
     assert!(e.contains("lab.data: its period is below 1 ns"), "{e}");
+    for period in [0.0, -1.0, f64::NAN] {
+        let mut spec = pair().to_spec().unwrap();
+        spec.streams[0].traffic.period_s = Seconds(period);
+        let e = refusal(spec);
+        assert!(e.contains("lab.data: its period is below 1 ns"), "{e}");
+    }
     let e = refused(|n| release(n).phase_s = Seconds(f64::NAN));
     assert!(e.contains("lab.data: phase is not a number"), "{e}");
     let e = refused(|n| release(n).phase_s = Seconds(1e300));
