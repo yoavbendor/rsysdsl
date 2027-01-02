@@ -138,6 +138,11 @@ CORE = {
     "crates/sysml-ir/src/expr.rs": ("sysml-ir", []),
     "crates/sysml-ir/src/names.rs": ("sysml-ir", []),
     "crates/sysml-ir/src/verdict.rs": ("sysml-ir", []),
+    # A value of a Rust object as SysML, and read back.
+    "crates/sysml-ir/src/values.rs": (
+        "sysml-net,sysml-dsl,sysml-ir",
+        ["value_kinds", "values", "sysml_roundtrip", "net_import", "rust_model", "library", "text_network"],
+    ),
     "crates/sysml-ir/src/scope.rs": (
         "sysml-ir,sysml-lift,sysml-dsl",
         ["same_names", "same_names_everywhere", "decoys", "inner_definitions"],

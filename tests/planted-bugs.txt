@@ -80,3 +80,8 @@ crates/sysml-analyze/src/lint/steps.rs: replace || with && in Runs<'a>::skipped_
 crates/sysml-analyze/src/lint/steps.rs: replace || with && in Runs<'a>::detour  # no step lies between a state and itself, or before the start
 crates/sysml-analyze/src/budget.rs: replace > with >= in build_rollup  # differs for a sum of exactly the limit and 1e-9, which is there for rounding
 crates/sysml-analyze/src/budget/chain.rs: replace > with >= in Search<'_>::way  # one step less to look for the longest way
+crates/sysml-ir/src/values.rs: replace <impl SysmlLiteral for bool>::blank -> Self with Default::default()  # the same value
+crates/sysml-ir/src/values.rs: replace <impl SysmlLiteral for String>::blank -> Self with Default::default()  # the same value
+crates/sysml-ir/src/values.rs: replace <impl SysmlValue for crate::Quantity<f64>>::blank -> Self with Default::default()  # the same value
+crates/sysml-ir/src/values.rs: replace <impl SysmlValue for Option<T>>::blank -> Self with Default::default()  # the same value
+crates/sysml-ir/src/values.rs: replace <impl SysmlValue for Vec<T>>::blank -> Self with Default::default()  # the same value
