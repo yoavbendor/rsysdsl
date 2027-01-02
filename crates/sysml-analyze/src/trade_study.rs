@@ -18,6 +18,7 @@ use crate::numbers::rounded;
 use crate::refute::{evaluate_space, ActiveConstraint as AC, Evaluated};
 pub use crate::refute::{ActiveConstraint, UnevaluatedConstraint};
 use crate::roles::{attr_key, AttrValue, RoleIndex};
+use crate::unsaid::{unsaid_amounts, UnsaidAmount};
 use sysml_ir::is_sysml_std_package;
 use sysml_ir::Verdict;
 
@@ -72,6 +73,9 @@ pub struct TradeStudyReport {
     pub unbound_requirements: Vec<String>,
     /// Attributes of mass or power dimension without a budget role (not in the totals).
     pub untracked: Vec<UntrackedAttr>,
+    /// Choices without a mass, power or cost that others have: it counts as 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaid: Vec<UnsaidAmount>,
     pub points: Vec<TradePoint>,
 }
 
@@ -208,6 +212,7 @@ fn trade_study(model: &Model, ev: &Evaluated<'_>) -> Result<TradeStudyReport, St
         unbound: ev.unbound.clone(),
         unbound_requirements: space.unbound_requirements.clone(),
         untracked,
+        unsaid: unsaid_amounts(space),
         points,
     })
 }
@@ -496,6 +501,13 @@ pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
         out.push_str(&format!(
             "- **Untracked (no budget role):** `{}.{}` [{}]\n",
             u.element, u.attribute, u.unit
+        ));
+    }
+    for u in &r.unsaid {
+        let (variation, variant, role) = (&u.variation, &u.variant, &u.role);
+        out.push_str(&format!(
+            "- **Warning:** `{variant}` of `{variation}` says no {role}, and another choice does: \
+             it counts as 0. Give it its {role}, or `0.0` if it has none.\n"
         ));
     }
     out.push('\n');

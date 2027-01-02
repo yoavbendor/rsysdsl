@@ -1135,7 +1135,7 @@ fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
 
 /// Definition names reachable from those in `stack` over owned part usages (variation
 /// definitions included when `with_variations`, their variants too).
-fn reachable_types(
+pub(crate) fn reachable_types(
     idx: &RoleIndex<'_>,
     mut stack: Vec<String>,
     with_variations: bool,

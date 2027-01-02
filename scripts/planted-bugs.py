@@ -120,6 +120,7 @@ CORE = {
     "crates/sysml-analyze/src/codependence.rs": DECISIONS,
     "crates/sysml-analyze/src/blast_radius.rs": DECISIONS,
     "crates/sysml-analyze/src/trade_study.rs": DECISIONS,
+    "crates/sysml-analyze/src/unsaid.rs": DECISIONS,
     "crates/sysml-analyze/src/budget.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/budget/chain.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/budget/timing.rs": ("sysml-analyze", ["budgets"]),

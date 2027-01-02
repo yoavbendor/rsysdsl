@@ -107,6 +107,48 @@ fn a_mass_that_is_not_known() {
     assert_eq!(best(&r), ["vB"]);
 }
 
+/// A choice that says no mass counts as 0, and looks best: that is told.
+#[test]
+fn a_choice_that_says_no_mass() {
+    let of = |bodies: [&str; 3]| {
+        let [a, b, c] = bodies;
+        let body = format!(
+            "part def Cell {{ {} }} part def Lid {{ attribute size = 1.0; }} \
+             part def A {{ {a} }} part def B {{ {b} }} part def C {{ {c} }} \
+             variation part def Battery {{ variant part vA : A; variant part vB : B; variant part vC : C; }} \
+             part def Car {{ part b : Battery; }}",
+            role("m", "3.0 [kg]", "mass"),
+        );
+        let r = study(&body, &TradeOptions::default());
+        let told = r.unsaid.iter().map(|u| {
+            assert_eq!(u.variation, "Battery");
+            format!("{} {}", u.variant, u.role)
+        });
+        (told.collect::<Vec<_>>(), render_trade_study_markdown(&r))
+    };
+    let (kg, none) = (role("m", "2.0 [kg]", "mass"), role("m", "0.0 [kg]", "mass"));
+    let (dollars, watts) = (role("c", "5.0", "cost"), role("p", "5.0 [W]", "power"));
+    let (told, text) = of([&kg, "part lid : Lid;", "part cell : Cell;"]);
+    assert_eq!(told, ["vB mass"]);
+    let line = "- **Warning:** `vB` of `Battery` says no mass, and another choice does: \
+                it counts as 0. Give it its mass, or `0.0` if it has none.\n";
+    assert!(text.contains(line), "{text}");
+    // It can have none, and say so; and it can be open.
+    let open = "attribute m : Real { @TbdMetadata::TBD { reason = \"later\"; } \
+                @SysmlStdBudget::BudgetRole { role = \"mass\"; } }";
+    for said in [&none[..], open, "attribute loose : Real = 1.0 [kg];"] {
+        assert_eq!(of([&kg, said, &kg]).0, [""; 0], "{said}");
+    }
+    assert_eq!(of([&kg, &none, &none]).0, [""; 0]);
+    let (told, text) = of(["", "", ""]);
+    assert_eq!(told, [""; 0]);
+    assert!(!text.contains("Warning"));
+    assert_eq!(
+        of([&dollars, &watts, ""]).0,
+        ["vA power", "vC power", "vB cost", "vC cost"]
+    );
+}
+
 /// The margin to a limit is to be large, whatever way the limit goes.
 #[test]
 fn the_margin_counts() {
