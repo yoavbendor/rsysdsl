@@ -170,6 +170,22 @@ impl<'a> Infer<'_, 'a> {
         }
     }
 
+    /// The unit of `expr`, which has to be true or false; else `say` gives the problem and the fix.
+    fn truth(
+        &mut self,
+        expr: &'a Expr,
+        say: impl FnOnce(String) -> (String, String),
+    ) -> DimVal<'a> {
+        let before = self.diags.len();
+        let unit = self.unit(expr);
+        let is_known = self.diags.len() == before && unit.kind != DimKind::Unknown;
+        if is_known && !self.is_truth(expr) {
+            let (problem, fix) = say(text_of(expr));
+            self.error("not_a_condition", problem, fix);
+        }
+        unit
+    }
+
     /// An error if `expr` is true or false where `user` needs a number.
     fn number(&mut self, user: &str, expr: &Expr) {
         if self.is_truth(expr) {
@@ -223,22 +239,19 @@ impl<'a> Infer<'_, 'a> {
                 self.number("`-`", e);
                 self.unit(e)
             }
-            Expr::Not(e) => {
-                let before = self.diags.len();
-                let unit = self.unit(e);
-                if self.diags.len() == before && unit.kind != DimKind::Unknown && !self.is_truth(e)
-                {
-                    let of = text_of(e);
-                    self.error(
-                        "not_a_condition",
-                        format!("`not {of}` is not of something true or false"),
-                        format!("put what `not` is of in brackets: `not ({of} > 3.0)`"),
-                    );
-                }
-                unit
-            }
+            Expr::Not(e) => self.truth(e, |of| {
+                (
+                    format!("`not {of}` is not of something true or false"),
+                    format!("put what `not` is of in brackets: `not ({of} > 3.0)`"),
+                )
+            }),
             Expr::If(c, t, e) => {
-                self.unit(c);
+                self.truth(c, |of| {
+                    (
+                        format!("`{of}` after `if` is a value, not true or false"),
+                        format!("compare it with something: `if {of} > 3.0 then`"),
+                    )
+                });
                 let (then, other) = (self.unit(t), self.unit(e));
                 self.same("if/else", (&text_of(t), then), (&text_of(e), other));
                 self.same_branches((t, then), (e, other));

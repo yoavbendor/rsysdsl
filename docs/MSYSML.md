@@ -124,7 +124,7 @@ pkg Cooler {
 | a requirement met by a value of a part inside | inside the part: `satisfy R id: "R-1" by fan (bind actual = fan.speed)` |
 | a requirement on a value of the part itself | `req Light "R-2" on Fan { require mass <= 2.0 [kg] }`: the `mass` of every `Fan` that satisfies it, with no `bind`; also `fan.mass` |
 | something true or false | `attr isHeavy : Boolean = mass > 2.0 [kg]`: the unit is that of the number. A comparison needs no `: Boolean`, and what redefines an attribute (`attr :>> isHeavy = true`, `attr :>> mode = Mode::On`) has the type of the first |
-| a number for something true or false | `if isHot then 1.0 else 0.0`. Nothing else computes with it: `isHot + 1.0` and `isHot == 1.0` are refused |
+| a number for something true or false | `if isHot then 1.0 else 0.0`. Nothing else computes with it: `isHot + 1.0` and `isHot == 1.0` are refused. Nor is a number true or false: `if 2.0 then …` is refused, `if load > 2.0 then …` is not |
 | a value out of a list | `enum Mode { Off, On }`, `attr mode : Mode = Mode::On`, and in a requirement `require mode == Mode::Off`. A `run` does not compute with it |
 | a requirement that holds only sometimes | `req Slow "R-3" on Drone { assume isRaining; require speed <= 1.0 [m/s] }` |
 | a value that is seen from outside, or hidden inside | `out attr speed = 1.0 [m/s]`, `private attr speed = 1.0 [m/s]`; a port that has it shows it too |
