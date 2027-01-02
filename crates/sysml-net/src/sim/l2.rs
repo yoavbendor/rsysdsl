@@ -251,10 +251,7 @@ impl L2Runtime {
         if packet.window().get(12..14) != Some(&format.prefix[..2]) {
             return Ok(None);
         }
-        if !frame.mirrored
-            || packet.window().len() < 22
-            || packet.window().get(12..18) != Some(&format.prefix)
-        {
+        if !frame.mirrored {
             return Err(());
         }
         let packet = Arc::make_mut(frame.pkt.as_mut().expect("checked above"));
