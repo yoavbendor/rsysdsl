@@ -543,6 +543,12 @@ fn members_of_a_list_are_the_parts_of_its_type_that_belong_to_no_other_field() {
     let found = Holder::read_list(&from, &d, &["other"], &mut r).unwrap();
     let names: Vec<&str> = found.iter().map(|h| h.name.as_str()).collect();
     assert_eq!(names, ["own", "by_subset"]);
+    // A list of attributes takes neither parts nor ports.
+    let d = of_kind("rest", FeatureKind::Attribute);
+    from.entry("plain").ty = Some("Holder".into());
+    let found = Holder::read_list(&from, &d, &["other"], &mut r).unwrap();
+    let names: Vec<&str> = found.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["plain"]);
 }
 
 /// `part cpu : Cpu` beside an optional field of that type: one is taken, two are reported.

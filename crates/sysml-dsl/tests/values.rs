@@ -143,6 +143,14 @@ pub mod demo {
         #[sysml::part]
         pub ruled: Ruled,
     }
+
+    /// Its default has rules two levels down.
+    #[sysml::part(values)]
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Room {
+        #[sysml::part(default = Rack { ruled: Ruled { rules: vec![Rule::default(); 2] } })]
+        pub rack: Rack,
+    }
 }
 use demo::*;
 
@@ -292,6 +300,9 @@ fn members_a_list_has_by_default_are_not_lost() {
         let rack = Rack { ruled };
         let (sysml, back, _) = round_trip(&rack);
         assert_eq!(back, rack, "{sysml}");
+        let room = Room { rack };
+        let (sysml, back, _) = round_trip(&room);
+        assert_eq!(back, room, "{sysml}");
     }
 }
 
