@@ -174,7 +174,7 @@ fn setup_capture(
     if let Some(err) = res.get("error").and_then(Value::as_str) {
         return Err(format!("net_capture_start failed: {err}"));
     }
-    let ports = res["ports"]
+    let ports: Vec<String> = res["ports"]
         .as_array()
         .map(|arr| {
             arr.iter()
@@ -183,6 +183,12 @@ fn setup_capture(
                 .collect()
         })
         .unwrap_or_default();
+    if ports.is_empty() {
+        return Err(format!(
+            "no port matches the capture globs `{}` (a port is named NET.NODE.PORT)",
+            globs.join("`, `")
+        ));
+    }
     let mut writer: Box<dyn Write> = if path == "-" {
         Box::new(BufWriter::new(io::stdout().lock()))
     } else {
