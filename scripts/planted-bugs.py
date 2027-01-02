@@ -222,6 +222,10 @@ CORE = {
     "crates/sysml-net/src/net/packet.rs": FRAMES,
     "crates/sysml-net/src/sim/classify.rs": FRAMES,
     "crates/sysml-net/src/sim/igmp.rs": SWITCH_CPU,
+    "crates/sysml-net/src/sim/l2.rs": (
+        "sysml-net",
+        ["switch_tables", "l2_forwarding", "coverage_hardening", "packet_buffer_and_cells"],
+    ),
     "crates/sysml-net/src/sim/mcast.rs": SWITCH_CPU,
     "crates/sysml-net/src/sim/mcu.rs": SWITCH_CPU,
     "crates/sysml-micro/src/wasm_jit.rs": SIMULATED,

@@ -425,6 +425,59 @@ fn a_frame_that_got_a_tag_is_longer_in_the_queue() {
 }
 
 #[test]
+fn copies_share_the_place_of_the_frame_and_one_alone_takes_its_own() {
+    // 128 bytes come in, 132 go out with a tag.
+    let sent = |outputs: &[&str], shared_b| {
+        let outputs = outputs.iter().map(|p| to_port(p, VlanEdit::Tag)).collect();
+        let rule = vector(PortVectorMode::Replace, false, outputs, None);
+        let mut net = network(tables(), vec![rule]);
+        net.part_mut::<Bridge>("sw").unwrap().shared_buffer_b = Some(Bytes(shared_b));
+        ports(&run(net, &[(0, "e1", frame(B, A, None))]).1)
+    };
+    assert_eq!(sent(&["p2", "p3"], 127.0), "");
+    assert_eq!(sent(&["p2", "p3"], 128.0), "p2 p3");
+    assert_eq!(sent(&["p2"], 131.0), "");
+    assert_eq!(sent(&["p2"], 132.0), "p2");
+}
+
+#[test]
+fn a_rule_that_changes_the_vlan_needs_the_port_in_the_new_one() {
+    let sent = |vid, tag| {
+        let l2 = L2Forwarding {
+            vlans: [
+                (1, domain(10, &["p1", "p2"])),
+                (2, domain(20, &["p1", "p2", "p3"])),
+            ]
+            .into(),
+            ..tables()
+        };
+        let l2 = L2Forwarding {
+            pvids: [("p1".into(), 1)].into(),
+            ..l2
+        };
+        let outputs = vec![to_port("p2", tag), to_port("p3", tag)];
+        let rule = vector(PortVectorMode::Replace, false, outputs, None);
+        let net = network(l2, vec![rule]);
+        let (_, sent) = run(net, &[(0, "e1", frame(B, A, vid))]);
+        let tags: Vec<_> = sent.iter().map(|(_, b)| b[12..16].to_vec()).collect();
+        (ports(&sent), tags)
+    };
+    let one = Some((0b1010, 1));
+    let (to_2, to_0) = (vec![0x81, 0, 0xa0, 2], vec![0x81, 0, 0xa0, 0]);
+    let p2 = |tags| ("p2".to_string(), tags);
+    assert_eq!(
+        sent(one, VlanEdit::Replace(2)),
+        ("p2 p3".to_string(), vec![to_2.clone(), to_2])
+    );
+    // A tag that names no VLAN: the frame stays in the one it was in.
+    assert_eq!(sent(one, VlanEdit::Replace(0)), p2(vec![to_0]));
+    assert_eq!(
+        sent(None, VlanEdit::Insert { vid: 0, pcp: 5 }),
+        p2(vec![vec![0x81, 0, 0xa0, 0]])
+    );
+}
+
+#[test]
 fn a_frame_in_vlan_0_gets_no_tag() {
     let l2 = L2Forwarding {
         vlans: [(0, domain(10, &["p1", "p2", "p3"]))].into(),
@@ -495,7 +548,8 @@ fn with_monitor_switch(mut l2: L2Forwarding, mirror: Option<TcamEgress>) -> Netw
 
 #[test]
 fn a_mirrored_frame_is_wrapped_on_the_way_and_unwrapped_after_it() {
-    for tag in [None, Some((0b1010, 1))] {
+    // The mark takes 8 bytes, and the place of the tag.
+    for (tag, on_the_way) in [(None, 136.0), (Some((0b1010, 1)), 132.0)] {
         let l2 = L2Forwarding {
             static_entries: vec![station(10, B, "p2")],
             ..tables()
@@ -512,7 +566,8 @@ fn a_mirrored_frame_is_wrapped_on_the_way_and_unwrapped_after_it() {
         assert_eq!(of("sw.p2"), bytes);
         let wrapped = of("sw.p3");
         assert_eq!(wrapped[12..18], MARK);
-        assert_eq!(queued(&summary, "p3", 0), wrapped.len() as f64 + 4.0);
+        assert_eq!(wrapped.len() as f64 + 4.0, on_the_way);
+        assert_eq!(queued(&summary, "p3", 0), on_the_way);
         assert_eq!(of("sw2.p2"), bytes);
         let after = summary
             .ports
