@@ -103,3 +103,12 @@ crates/sysml-net/src/sim/pipeline.rs: replace + with * in NetSim::next_tick  # `
 crates/sysml-net/src/sim/pipeline.rs: replace + with * in NetSim::next_tick  # `now + 1`: the tick that was found is later already
 crates/sysml-net/src/sim/pipeline.rs: replace + with - in NetSim::next_tick  # `now + 1`: the tick that was found is later already
 crates/sysml-net/src/sim/pipeline.rs: replace > with >= in NetSim::next_tick  # the same tick, computed again
+crates/sysml-net/src/sim/receive.rs: replace match guard link_local with true in NetSim::on_rx  # the other case is refused before the run
+crates/sysml-net/src/sim/receive.rs: replace && with || in NetSim::reassemble  # one more timeout, for parts that are gone by then
+crates/sysml-net/src/sim/transmit.rs: replace + with * in NetSim::on_frame_release  # `now + 1`: differs only for a period below 1 ns
+crates/sysml-net/src/sim/transmit.rs: replace && with || in NetSim::enqueue_on_link  # speed only: `count_forwarded` looks at both again
+crates/sysml-net/src/sim/transmit.rs: replace < with == in NetSim::pick_queue  # speed only: a wake-up that is over is cleared already
+crates/sysml-net/src/sim/transmit.rs: replace < with > in NetSim::pick_queue  # speed only: the same wake-up twice
+crates/sysml-net/src/sim/transmit.rs: replace < with <= in NetSim::pick_queue  # speed only: a wake-up that is over is cleared already
+crates/sysml-net/src/sim/transmit.rs: replace > with >= in NetSim::pick_queue  # speed only: the same wake-up twice
+crates/sysml-net/src/sim/transmit.rs: replace > with >= in NetSim::start_tx  # without errors a frame is never hit; only draws a random number

@@ -720,3 +720,56 @@ fn timing_that_a_plain_switch_passes_on_is_from_port_to_port() {
     }
     assert!(passed > 0);
 }
+
+#[test]
+fn a_station_does_not_take_what_is_for_another_one() {
+    // The switch does not know where `b` is and sends each frame to `b`, `c` and `d`.
+    let mut net = to_three("d");
+    for node in ["b", "c"] {
+        eth(&mut net, node).link_speed_bps = gbps(1.0);
+    }
+    net.links
+        .iter_mut()
+        .for_each(|l| l.disconnected_at_s = None);
+    stream(&mut net, 950.0, 1472.0);
+    let (s, _, obs) = run(&net);
+    assert_eq!((s.frames_released, s.frames_delivered), (10, 10));
+    for (node, unwanted) in [("b", 0), ("c", 10), ("d", 10)] {
+        let seen = history(&obs, &format!("lab.{node}.stack.unwantedFrames"));
+        assert_eq!(seen.len(), unwanted, "{node}");
+    }
+}
+
+#[test]
+fn frames_from_outside_that_find_no_room_are_counted() {
+    let mut net = cable();
+    let ecu: &mut EcuPart = net.part_mut("b").unwrap();
+    ecu.ecu.station.processor = Some(Processor {
+        memory_b: Bytes(999.0),
+        ..Processor::default()
+    });
+    let r = send(&net, &[1, 2].map(|i| (i * MS, 0, frame(1000, false))));
+    assert_eq!((r.got.len(), r.summary.external_dropped), (0, 2));
+}
+
+#[test]
+fn the_measured_delay_of_a_cable_begins_where_the_time_is_taken() {
+    for (point, delay_ns) in [(TimestampPoint::Phy, 1000.0), (TimestampPoint::Mac, 1500.0)] {
+        let mut net = cable();
+        for (node, tx, rx) in [("a", 200.0, 300.0), ("b", 200.0, 300.0)] {
+            let port = eth(&mut net, node);
+            (port.phy_tx_latency_s, port.phy_rx_latency_s) = (ns(tx), ns(rx));
+            let clock = net.clock_mut(node).unwrap();
+            (clock.drift_ppm, clock.timestamp_point) = (Some(0.0), point);
+            (clock.timestamp_resolution_s, clock.timestamp_jitter) = (ns(1.0), Dist::default());
+        }
+        net.links[0].propagation_delay_s = ns(1000.0);
+        net.gptp.grandmaster = Some("a".into());
+        net.sim.duration_s = Seconds(3.0);
+        let (r, _) = simulate(net.to_spec().unwrap()).unwrap();
+        for port in &r.ports {
+            let measured = port.pdelay.as_ref().unwrap().mean_link_delay_s * 1e9;
+            assert!((measured - delay_ns).abs() < 3.0, "{point:?} {measured}");
+        }
+    }
+}

@@ -639,3 +639,21 @@ fn a_frame_passes_32_switches_and_no_more() {
         assert_eq!(sent.last().unwrap().0 == last, arrives, "{switches}");
     }
 }
+
+#[test]
+fn a_station_that_gets_a_mirrored_frame_is_not_its_listener() {
+    let l2 = L2Forwarding {
+        static_entries: vec![station(10, B, "p2")],
+        ..tables()
+    };
+    let rules = vec![vector(
+        PortVectorMode::Add,
+        false,
+        vec![],
+        Some(to_port("p3", VlanEdit::KeepWire)),
+    )];
+    let (summary, sent) = run(network(l2, rules), &[(0, "e1", frame(B, A, None))]);
+    let ports: Vec<_> = sent.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(ports, ["sw.p2", "sw.p3"]);
+    assert_eq!(summary.external_delivered, 1);
+}
