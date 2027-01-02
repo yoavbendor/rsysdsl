@@ -112,6 +112,7 @@ CORE = {
     # Whether some design keeps all requirements, and how a report shows a number.
     "crates/sysml-analyze/src/refute.rs": DESIGNS,
     "crates/sysml-analyze/src/design_space.rs": DESIGNS,
+    "crates/sysml-analyze/src/design_space/judge.rs": DESIGNS,
     "crates/sysml-analyze/src/numbers.rs": DESIGNS,
     "crates/sysml-analyze/src/satisfied_parts.rs": DESIGNS,
     "crates/sysml-analyze/src/budget.rs": ("sysml-analyze", ["budgets"]),
