@@ -25,6 +25,7 @@ pub mod layer_proposal;
 pub mod lint;
 mod logic_lines;
 pub mod model_checks;
+mod numbers;
 pub mod product_line;
 pub mod product_rules;
 pub mod reconcile;

@@ -16,6 +16,7 @@ use sysml_ir::{Model, Package, PackageMember, RequirementDef, Verdict};
 use crate::blast_radius::{compute_blast_radius, BlastRadiusReport};
 use crate::budget::BudgetLimits;
 use crate::logic_lines::{extract_logic_lines, extract_logic_symbols};
+use crate::numbers::rounded;
 use crate::refute::{refute_requirements, RefuteLimits};
 use crate::trade_study::run_what_if;
 
@@ -221,15 +222,6 @@ fn set_intersection(a: &BTreeSet<String>, b: &BTreeSet<String>) -> Vec<String> {
     a.intersection(b).cloned().collect()
 }
 
-fn round6(v: f64) -> f64 {
-    let r = (v * 1e6).round() / 1e6;
-    if r == 0.0 {
-        0.0
-    } else {
-        r
-    }
-}
-
 fn relationship_rank(rel: &str) -> u8 {
     match rel {
         "conflict" => 0,
@@ -333,7 +325,7 @@ fn drivers(model: &Model, reqs: &[ReqEntry<'_>], delta_pct: f64) -> Drivers {
     let what_if = run_what_if(model, delta_pct, &BudgetLimits::default());
     let mut out = Drivers::new();
     for d in &what_if.top_drivers {
-        let delta = round6(d.high_total - d.low_total);
+        let delta = rounded(d.high_total - d.low_total);
         let constraint = d.affected_metric.strip_prefix("margin ");
         let Some(constraint) = constraint.filter(|_| delta != 0.0) else {
             continue;

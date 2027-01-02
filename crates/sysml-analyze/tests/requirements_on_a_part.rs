@@ -127,3 +127,106 @@ fn a_value_named_with_its_owner() {
     let found = audited(LIMIT, &design("Battery::base"));
     assert!(found[0].contains("unresolved reference"), "{found:#?}");
 }
+
+/// Wherever the part stands and wherever the `satisfy` does, the values of that part count.
+#[test]
+fn a_part_is_judged_wherever_it_stands() {
+    for design in [
+        "part def Own :> Drone { KG satisfy Light; } part own : Own;",
+        "part def Own :> Drone { KG satisfy Light; } part def Fleet { part row { part own : Own; } }",
+        "part own : Drone { KG satisfy Light; }",
+        "part own : Drone { KG } satisfy Light by own;",
+        "part def Own :> Drone { KG } satisfy Light by Own;",
+        "package Deep { part own : Drone { KG satisfy Light; } }",
+        "package Deep { part own : Drone { KG } satisfy Light by own; }",
+        "package Deep { part def Own :> Drone { KG } } satisfy Light by Deep::Own;",
+        "part def Fleet { part own : Drone { KG satisfy Light; } }",
+        "part def Fleet { part row { part own : Drone { KG satisfy Light; } } }",
+        "part fleet { part own : Drone { KG satisfy Light; } }",
+        "part fleet { part own : Drone { KG } } satisfy Light by fleet.own;",
+        "part fleet { part own : Drone { KG } satisfy Light by own; }",
+        "requirement light : Light; part own : Drone { KG satisfy light; }",
+        "requirement light : Light; part def Own :> Drone { KG satisfy light; }",
+        "package Needs { requirement light : Light; } part def Own :> Drone { KG satisfy Needs::light; }",
+        "package Deep { requirement light : Light; part def Own :> Drone { KG satisfy light; } }",
+        "requirement light : Light; part own : Drone { KG } satisfy light by own;",
+        "requirement both { requirement light : Light; } part own : Drone { KG satisfy light; }",
+        "part def Own :> Drone { KG requirement light : Light; satisfy light; }",
+        "part own : Drone { KG } requirement light : Light { satisfy Light by own; }",
+        "part def own :> Drone; part own : own { KG satisfy Light; }",
+        "part own : Drone { KG requirement light : Light; satisfy light; }",
+    ] {
+        let with = |kg: &str| design.replace("KG", &format!("attribute :>> mass = {kg} [kg];"));
+        let found = audited(LIMIT, &with("43.0"));
+        assert_eq!(found.len(), 1, "{design}: {found:#?}");
+        assert!(found[0].starts_with("requirement-fails"), "{found:#?}");
+        let found = audited(LIMIT, &with("41.0"));
+        assert!(found.is_empty(), "{design}: {found:#?}");
+    }
+}
+
+/// A requirement in use may set values of its own; those of the definition stay for the rest.
+#[test]
+fn a_requirement_in_use_has_its_own_values() {
+    let condition =
+        "attribute limit : Real default 42.0 [kg]; attribute spare : Real default 1.0 [kg];
+        require constraint { uav.mass + spare <= limit }";
+    for (own, is_met) in [
+        ("requirement light : Light;", false),
+        ("requirement light : Light { attribute :>> limit = 51.0 [kg]; }", true),
+        ("requirement light : Light { attribute :>> limit = 50.5 [kg]; }", false),
+        ("requirement light : Light { attribute :>> limit = 50.5 [kg]; attribute :>> spare = 0.1 [kg]; }", true),
+    ] {
+        for design in [
+            format!("{own} part def Own :> Drone {{ satisfy light; }}"),
+            format!("{own} part own : Drone {{ satisfy light; }}"),
+            format!("part def Own :> Drone {{ {own} satisfy light; }}"),
+            format!("part own : Drone {{ {own} satisfy light; }}"),
+            format!("requirement both {{ {own} }} part own : Drone {{ satisfy light; }}"),
+            format!("requirement def Both {{ {own} }} part own : Drone {{ satisfy light; }}"),
+            format!("package Deep {{ {own} part def Own :> Drone {{ satisfy light; }} }}"),
+        ] {
+            let found = audited(condition, &design);
+            assert_eq!(found.is_empty(), is_met, "{design}: {found:#?}");
+        }
+    }
+}
+
+/// Two parts by one name for their requirement, each with a limit of its own.
+#[test]
+fn each_part_means_its_own_requirement() {
+    let condition =
+        "attribute limit : Real default 42.0 [kg]; require constraint { uav.mass <= limit }";
+    let part = |name: &str, limit: f64| {
+        format!(
+            "part {name} : Drone {{ requirement light : Light {{ attribute :>> limit = {limit:?} [kg]; }}
+             satisfy light; }}"
+        )
+    };
+    let found = audited(
+        condition,
+        &[part("left", 60.0), part("right", 49.0)].concat(),
+    );
+    assert_eq!(
+        found,
+        ["requirement-fails: `right` does not meet `uav.mass <= limit`: misses by 1 kg"]
+    );
+    let found = audited(
+        condition,
+        &[part("left", 48.0), part("right", 60.0)].concat(),
+    );
+    assert_eq!(
+        found,
+        ["requirement-fails: `left` does not meet `uav.mass <= limit`: misses by 2 kg"]
+    );
+    // The name of a definition means the definition.
+    let nested =
+        "requirement both { requirement Light : Light { attribute :>> limit = 60.0 [kg]; } }
+        part own : Drone { satisfy Light; }";
+    assert_eq!(audited(condition, nested).len(), 1);
+    // Two by one name in other requirements: none is guessed.
+    let both = "requirement a { requirement light : Light { attribute :>> limit = 60.0 [kg]; } }
+        requirement b { requirement light : Light { attribute :>> limit = 70.0 [kg]; } }
+        part own : Drone { satisfy light; }";
+    assert_eq!(audited(condition, both).len(), 1);
+}

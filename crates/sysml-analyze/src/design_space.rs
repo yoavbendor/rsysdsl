@@ -21,19 +21,25 @@
 //! Verdicts are three-valued (`pass | fail | unknown`, plus `error` for modelling bugs, which are
 //! listed and never decide anything); `unknown` never counts as satisfied.
 
+mod judge;
+
 use std::collections::{BTreeMap, BTreeSet};
 use sysml_ir::names::last;
+
+use self::judge::{combine_instances, comparison_meta, eval_at};
 
 use serde::{Deserialize, Serialize};
 use sysml_core::units::convert;
 use sysml_ir::{
     AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage, RequirementDef,
-    Verdict,
+    SatisfyStmt, Verdict,
 };
 
-use crate::budget::subtree_totals;
-use crate::expr_eval::{Evaluator, PartScope, RequirementScope, Value};
+use crate::budget::{top_totals, types_in};
+use crate::expr_eval::{Evaluator, RequirementScope};
+use crate::numbers::rounded;
 use crate::roles::{attr_key, AttrValue, RoleIndex};
+use crate::satisfied_parts::{as_definitions, requirement_label};
 use sysml_ir::expr::{render, BinOp, Expr};
 use sysml_ir::is_sysml_std_package;
 
@@ -198,6 +204,9 @@ pub enum ConstraintSource {
         satisfied_by: String,
         /// Index into `require_constraints`.
         index: usize,
+        /// Index into the definition's `satisfies`: two parts in it may satisfy one requirement.
+        #[serde(skip)]
+        satisfy: usize,
     },
     /// A CLI limit on a rollup total of the context roots.
     Total { role: BudgetRole, limit: f64 },
@@ -229,6 +238,11 @@ pub struct SpaceConstraint {
 }
 
 impl SpaceConstraint {
+    /// `<` or `>`: the limit itself does not keep it.
+    pub(crate) fn is_strict(&self) -> bool {
+        matches!(&self.atom, Some(Expr::Bin(BinOp::Lt | BinOp::Gt, ..)))
+    }
+
     /// The requirement as the audit names it; empty for a CLI limit.
     pub(crate) fn requirement_label(&self) -> &str {
         match &self.source {
@@ -539,28 +553,23 @@ impl<'m> DesignSpace<'m> {
         let ranges = ranges.collect::<Result<Vec<_>, _>>()?;
 
         // Roots and contexts.
-        let roots = root_defs(model);
+        let roots = crate::budget::roots(model);
         let contexts: Vec<String> = if !opts.contexts.is_empty() {
             for c in &opts.contexts {
-                if idx.get(c).is_none() {
-                    return Err(format!(
-                        "--context `{c}` is not a part definition of the model"
-                    ));
+                if idx.get(c).is_none() && !roots.iter().any(|(name, _)| name == c) {
+                    return Err(format!("--context `{c}` is not a part of the model"));
                 }
             }
             opts.contexts.clone()
         } else {
             // Roots holding a variation usage; else roots reaching a ranged definition; else all.
             let pick = |names: BTreeSet<String>| -> Vec<String> {
-                roots
-                    .iter()
-                    .filter(|r| {
-                        reachable_types(&idx, r, true)
-                            .iter()
-                            .any(|t| names.contains(t))
-                    })
-                    .cloned()
-                    .collect()
+                let holds = |types: &Vec<String>| {
+                    let all = reachable_types(&idx, types.clone(), true);
+                    all.iter().any(|t| names.contains(t))
+                };
+                let found = roots.iter().filter(|(_, types)| holds(types));
+                unique(found.map(|(name, _)| name.clone()))
             };
             let by_var = pick(variations.iter().map(|v| v.variation.clone()).collect());
             let by_range = pick(ranges.iter().map(|r: &RangeAxis| r.owner.clone()).collect());
@@ -569,7 +578,7 @@ impl<'m> DesignSpace<'m> {
             } else if !by_range.is_empty() {
                 by_range
             } else {
-                roots.clone()
+                unique(roots.into_iter().map(|(name, _)| name))
             }
         };
 
@@ -578,13 +587,13 @@ impl<'m> DesignSpace<'m> {
         let mut constraints = Vec::new();
         let mut unbound_requirements = Vec::new();
         for d in &defs {
-            for s in &d.satisfies {
+            for (satisfy, s) in d.satisfies.iter().enumerate() {
                 let Some(req) = reqs.get(last(&s.requirement)).copied() else {
                     continue;
                 };
-                let rid = req.short_name.clone().unwrap_or_else(|| req.name.clone());
+                let rid = req.short_name.as_ref().unwrap_or(&req.name);
                 if s.bindings.is_empty() && req.reads_of_subject().is_empty() {
-                    let label = format!("{rid} ({}) satisfied by {}", req.name, d.name);
+                    let label = format!("{} satisfied by {}", requirement_label(req), d.name);
                     if !unbound_requirements.contains(&label) {
                         unbound_requirements.push(label);
                     }
@@ -606,13 +615,14 @@ impl<'m> DesignSpace<'m> {
                         Err(_) => list.push((i, None, c.clone())),
                     }
                 }
-                let n = list.len();
+                let (n, by) = (list.len(), path_in(d, s));
                 for (k, (i, atom, raw)) in list.into_iter().enumerate() {
-                    let id = if n > 1 {
-                        format!("{rid}@{}#{}", d.name, k + 1)
+                    let nth = if n > 1 {
+                        format!("#{}", k + 1)
                     } else {
-                        format!("{rid}@{}", d.name)
+                        String::new()
                     };
+                    let id = format!("{rid}@{by}{nth}");
                     let (text, unit, limit_attribute, limit_sign) = match &atom {
                         Some(a) => {
                             let (unit, lim, sign) = comparison_meta(a, &scope, &bound);
@@ -626,9 +636,10 @@ impl<'m> DesignSpace<'m> {
                         constraint: text,
                         source: ConstraintSource::Requirement {
                             requirement: req.name.clone(),
-                            label: format!("{rid} ({})", req.name),
+                            label: requirement_label(req),
                             satisfied_by: d.name.clone(),
                             index: i,
+                            satisfy,
                         },
                         unit,
                         limit_attribute,
@@ -639,50 +650,7 @@ impl<'m> DesignSpace<'m> {
                 }
             }
         }
-        let lim = &opts.limits;
-        for (id, flag, role, v) in [
-            (
-                "CLI-MAX-MASS",
-                "--max-mass-kg",
-                BudgetRole::Mass,
-                lim.max_mass_kg,
-            ),
-            (
-                "CLI-MAX-POWER",
-                "--max-power-w",
-                BudgetRole::Power,
-                lim.max_power_w,
-            ),
-            (
-                "CLI-MAX-COST",
-                "--max-cost-usd",
-                BudgetRole::Cost,
-                lim.max_cost_usd,
-            ),
-        ] {
-            if let Some(limit) = v {
-                let unit = role_unit(role);
-                constraints.push(SpaceConstraint {
-                    id: id.to_string(),
-                    constraint: format!(
-                        "total {} of {} <= {limit}{}",
-                        role.as_str(),
-                        contexts.join(" + "),
-                        if unit.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" [{unit}]")
-                        }
-                    ),
-                    source: ConstraintSource::Total { role, limit },
-                    unit: unit.to_string(),
-                    limit_attribute: Some(flag.to_string()),
-                    limit_value: Some(limit),
-                    limit_sign: 1.0,
-                    atom: None,
-                });
-            }
-        }
+        constraints.extend(of_limits(&opts.limits, &contexts));
 
         let grid = opts.grid.max(2);
         let space = DesignSpace {
@@ -718,8 +686,8 @@ impl<'m> DesignSpace<'m> {
             .variations
             .iter()
             .map(|v| v.variants.len().max(1))
-            .product();
-        d * self.grid.pow(self.ranges.len() as u32)
+            .fold(1, usize::saturating_mul);
+        d.saturating_mul(self.grid.saturating_pow(self.ranges.len() as u32))
     }
 
     /// Every discrete combination (variant indices).
@@ -774,9 +742,14 @@ impl<'m> DesignSpace<'m> {
         out
     }
 
-    /// The requirements that some part supplies with values.
-    pub(crate) fn requirements(&self) -> impl Iterator<Item = &str> {
-        self.constraints.iter().map(|c| c.requirement_label())
+    /// Name and label of the requirements that some part supplies with values.
+    pub(crate) fn requirements(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.constraints.iter().filter_map(|c| match &c.source {
+            ConstraintSource::Requirement {
+                requirement, label, ..
+            } => Some((requirement.as_str(), label.as_str())),
+            ConstraintSource::Total { .. } => None,
+        })
     }
 
     /// The requirements' constraints that no point meets.
@@ -826,7 +799,7 @@ impl<'m> DesignSpace<'m> {
                 .ranges
                 .iter()
                 .zip(&p.values)
-                .map(|(a, v)| format!("{}={}", a.path, fmt_num(*v)))
+                .map(|(a, v)| format!("{}={}", a.path, rounded(*v)))
                 .collect::<Vec<_>>()
                 .join(", ");
             id = if id.is_empty() {
@@ -883,20 +856,16 @@ impl<'m> DesignSpace<'m> {
         // Totals of the context roots.
         let mut sums = [Some(0.0f64); 4];
         for c in &self.contexts {
-            let Some(def) = idx.get(c) else {
-                sums = [None; 4];
-                continue;
-            };
-            let t = subtree_totals(&idx, def);
+            let t = top_totals(&idx, m, c);
             for (sum, (total, open)) in sums.iter_mut().zip(t.totals.iter().zip(&t.open)) {
                 *sum = sum.filter(|_| open.is_empty()).map(|s| s + total);
             }
         }
         let totals = PointTotals {
-            mass_kg: sums[0].map(round6),
-            power_w: sums[1].map(round6),
-            waste_heat_w: sums[2].map(round6),
-            cost: sums[3].map(round6),
+            mass_kg: sums[0].map(rounded),
+            power_w: sums[1].map(rounded),
+            waste_heat_w: sums[2].map(rounded),
+            cost: sums[3].map(rounded),
         };
 
         // Instances: every definition reached from a root (lineage included for satisfies).
@@ -936,6 +905,7 @@ impl<'m> DesignSpace<'m> {
                 ConstraintSource::Requirement {
                     requirement,
                     satisfied_by,
+                    satisfy,
                     ..
                 } => {
                     let Some(req) = reqs.get(requirement.as_str()).copied() else {
@@ -960,13 +930,10 @@ impl<'m> DesignSpace<'m> {
                             )],
                         };
                     }
-                    let mut per: Vec<Outcome> = Vec::new();
-                    for inst in instances {
-                        let o =
-                            self.eval_at(m, c, req, satisfied_by, inst, &idx, &ev, &mut unbound);
-                        per.push(o);
-                    }
-                    combine_instances(per)
+                    let by = (satisfied_by.as_str(), *satisfy);
+                    let per = instances.into_iter();
+                    let per = per.map(|i| eval_at((m, &idx, &ev), c, req, by, i, &mut unbound));
+                    combine_instances(per.collect())
                 }
             })
             .collect();
@@ -978,318 +945,80 @@ impl<'m> DesignSpace<'m> {
             unbound,
         }
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn eval_at(
-        &self,
-        m: &Model,
-        c: &SpaceConstraint,
-        req: &RequirementDef,
-        satisfied_by: &str,
-        inst: &PartDef,
-        idx: &RoleIndex<'_>,
-        ev: &Evaluator<'_>,
-        unbound: &mut Vec<UnboundAttr>,
-    ) -> Outcome {
-        let Some(atom) = &c.atom else {
-            return Outcome {
-                verdict: Verdict::Error,
-                margin: None,
-                reasons: vec![format!("`{}` does not parse", c.constraint)],
-            };
+/// The limits of the command line as constraints on the totals of `contexts`.
+fn of_limits<'a>(
+    lim: &TotalLimits,
+    contexts: &'a [String],
+) -> impl Iterator<Item = SpaceConstraint> + 'a {
+    let limits = [
+        (
+            "CLI-MAX-MASS",
+            "--max-mass-kg",
+            BudgetRole::Mass,
+            lim.max_mass_kg,
+        ),
+        (
+            "CLI-MAX-POWER",
+            "--max-power-w",
+            BudgetRole::Power,
+            lim.max_power_w,
+        ),
+        (
+            "CLI-MAX-COST",
+            "--max-cost-usd",
+            BudgetRole::Cost,
+            lim.max_cost_usd,
+        ),
+    ];
+    limits.into_iter().filter_map(|(id, flag, role, limit)| {
+        let limit = limit?;
+        let (unit, kind) = (role_unit(role), role.as_str());
+        let of = contexts.join(" + ");
+        let with_unit = match unit {
+            "" => String::new(),
+            _ => format!(" [{unit}]"),
         };
-        // The satisfy statement (with its bindings) from the satisfier's definition.
-        let Some(sat) = idx.get(satisfied_by).and_then(|d| {
-            d.satisfies.iter().find(|s| {
-                last(&s.requirement) == req.name
-                    || Some(last(&s.requirement)) == req.short_name.as_deref()
-            })
-        }) else {
-            return Outcome {
-                verdict: Verdict::Error,
-                margin: None,
-                reasons: vec![format!(
-                    "satisfy of `{}` not found on `{satisfied_by}`",
-                    req.name
-                )],
-            };
-        };
-        let part = PartScope::new(idx, inst);
-        let mut scope = scope_at(m, req, sat, idx, inst);
-        for b in &sat.bindings {
-            let v = match (&b.value, b.total) {
-                (_, Some(role)) => {
-                    let t = subtree_totals(idx, inst);
-                    let d = match role {
-                        BudgetRole::Mass => 0,
-                        BudgetRole::Power => 1,
-                        BudgetRole::WasteHeat => 2,
-                        _ => 3,
-                    };
-                    let unit = role_unit(role);
-                    let unit = (!unit.is_empty()).then_some(unit);
-                    if t.open[d].is_empty() {
-                        Value::number(t.totals[d], unit)
-                    } else {
-                        Value::unknown_number(
-                            unit,
-                            format!(
-                                "budget({}) of `{}` is not summable: {}",
-                                role.as_str(),
-                                inst.name,
-                                t.open[d].join("; ")
-                            ),
-                        )
-                    }
-                }
-                (Some(expr), None) => match ev.value_of(expr, &part) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return Outcome {
-                            verdict: Verdict::Error,
-                            margin: None,
-                            reasons: vec![format!(
-                                "binding `{} = {expr}` at `{}`: {e}",
-                                b.attribute, inst.name
-                            )],
-                        }
-                    }
-                },
-                (None, None) => continue,
-            };
-            scope.set_value(&b.attribute, v);
+        Some(SpaceConstraint {
+            id: id.to_string(),
+            constraint: format!("total {kind} of {of} <= {limit}{with_unit}"),
+            source: ConstraintSource::Total { role, limit },
+            unit: unit.to_string(),
+            limit_attribute: Some(flag.to_string()),
+            limit_value: Some(limit),
+            limit_sign: 1.0,
+            atom: None,
+        })
+    })
+}
+
+/// `Pack`, or `Pack.left` if the requirement is satisfied by more than one part in it.
+fn path_in(owner: &PartDef, s: &SatisfyStmt) -> String {
+    let same = |o: &&SatisfyStmt| last(&o.requirement) == last(&s.requirement);
+    match &s.by {
+        Some(by) if owner.satisfies.iter().filter(same).count() > 1 => {
+            format!("{}.{by}", owner.name)
         }
-        // Assumptions: false -> not applicable here; unknown -> unknown.
-        for a in &req.assume_constraints {
-            match ev.value_of(a, &scope) {
-                Ok(v) => match v.truth() {
-                    Some(true) => {}
-                    Some(false) => {
-                        return Outcome {
-                            verdict: Verdict::Pass,
-                            margin: None,
-                            reasons: vec![format!(
-                                "not applicable at `{}`: assume `{a}` is false",
-                                inst.name
-                            )],
-                        }
-                    }
-                    None => {
-                        return Outcome {
-                            verdict: Verdict::Unknown,
-                            margin: None,
-                            reasons: v.reasons(),
-                        }
-                    }
-                },
-                Err(e) => {
-                    return Outcome {
-                        verdict: Verdict::Error,
-                        margin: None,
-                        reasons: vec![format!("assume `{a}`: {e}")],
-                    }
-                }
-            }
-        }
-        let rid = req.short_name.clone().unwrap_or_else(|| req.name.clone());
-        let bound: BTreeSet<&str> = sat.bindings.iter().map(|b| b.attribute.as_str()).collect();
-        match ev.eval(atom, &scope) {
-            Ok(v) => {
-                let margin = margin_of(atom, &bound, &scope, ev);
-                match v.truth() {
-                    Some(t) => Outcome {
-                        verdict: if t { Verdict::Pass } else { Verdict::Fail },
-                        margin,
-                        reasons: Vec::new(),
-                    },
-                    None => {
-                        let reasons = v.reasons();
-                        // Unknown operands that are unbound requirement attributes.
-                        let mut refs = Vec::new();
-                        collect_refs(atom, &mut refs);
-                        for r in refs {
-                            if bound.contains(r.as_str()) {
-                                continue;
-                            }
-                            if reasons.iter().any(|x| x.starts_with(&format!("`{r}`"))) {
-                                unbound.push(UnboundAttr {
-                                    requirement: rid.clone(),
-                                    attribute: r.clone(),
-                                    satisfied_by: satisfied_by.to_string(),
-                                    reason: reasons
-                                        .iter()
-                                        .find(|x| x.starts_with(&format!("`{r}`")))
-                                        .cloned()
-                                        .unwrap_or_default(),
-                                });
-                            }
-                        }
-                        Outcome {
-                            verdict: Verdict::Unknown,
-                            margin: None,
-                            reasons,
-                        }
-                    }
-                }
-            }
-            Err(e) => Outcome {
-                verdict: Verdict::Error,
-                margin: None,
-                reasons: vec![format!("at `{}`: {e}", inst.name)],
-            },
-        }
+        _ => owner.name.clone(),
     }
 }
 
-fn collect_refs(e: &Expr, out: &mut Vec<String>) {
-    match e {
-        Expr::Ref(p) if p.len() == 1 => out.push(p[0].clone()),
-        Expr::Bin(_, l, r) => {
-            collect_refs(l, out);
-            collect_refs(r, out);
-        }
-        Expr::Neg(x) | Expr::Not(x) | Expr::WithUnit(x, _) => collect_refs(x, out),
-        Expr::If(a, b, c) => {
-            collect_refs(a, out);
-            collect_refs(b, out);
-            collect_refs(c, out);
-        }
-        Expr::Call(_, args) => args.iter().for_each(|a| collect_refs(a, out)),
-        _ => {}
-    }
-}
-
-/// Worst instance decides: any fail -> fail (smallest margin), else any error -> error, else
-/// any unknown -> unknown, else pass (smallest margin).
-fn combine_instances(per: Vec<Outcome>) -> Outcome {
-    let pick = |v: Verdict| per.iter().filter(move |o| o.verdict == v);
-    let min_margin = |it: &mut dyn Iterator<Item = &Outcome>| {
-        it.filter_map(|o| o.margin)
-            .fold(None, |a: Option<f64>, m| Some(a.map_or(m, |a| a.min(m))))
+/// `opts` and `model` with a definition for each part usage that satisfies something. The totals
+/// are still those of the parts that were the roots before.
+pub(crate) fn with_satisfiers(
+    model: &Model,
+    opts: SpaceOptions,
+) -> Result<(Option<Model>, SpaceOptions), String> {
+    let definitions = as_definitions(model);
+    let contexts = match &definitions {
+        Some(_) => DesignSpace::new(model, &opts)?.contexts,
+        None => opts.contexts,
     };
-    for v in [Verdict::Fail, Verdict::Error, Verdict::Unknown] {
-        if pick(v).next().is_some() {
-            let mut reasons: Vec<String> = Vec::new();
-            for o in pick(v) {
-                for r in &o.reasons {
-                    if !reasons.contains(r) {
-                        reasons.push(r.clone());
-                    }
-                }
-            }
-            return Outcome {
-                verdict: v,
-                margin: if v == Verdict::Fail {
-                    min_margin(&mut pick(v))
-                } else {
-                    None
-                },
-                reasons,
-            };
-        }
-    }
-    let margin = min_margin(&mut per.iter());
-    Outcome {
-        verdict: Verdict::Pass,
-        margin,
-        reasons: Vec::new(),
-    }
-}
-
-/// Signed slack of a comparison atom (`l <= r` -> `r - l`) in the unit of the limit, when both
-/// sides are known numbers.
-fn margin_of(
-    atom: &Expr,
-    bound: &BTreeSet<&str>,
-    scope: &RequirementScope<'_>,
-    ev: &Evaluator<'_>,
-) -> Option<f64> {
-    let Expr::Bin(op, l, r) = atom else {
-        return None;
-    };
-    let (more, less) = match op {
-        BinOp::Le | BinOp::Lt => (r, l),
-        BinOp::Ge | BinOp::Gt => (l, r),
-        _ => return None,
-    };
-    let slack = Expr::Bin(BinOp::Sub, more.clone(), less.clone());
-    let Value::Num(slack) = ev.eval(&slack, scope).ok()? else {
-        return None;
-    };
-    slack.value_in(&comparison_meta(atom, scope, bound).0)
-}
-
-/// What the names of `req` mean for the part that `sat` in `inst` is about.
-fn scope_at<'s>(
-    m: &'s Model,
-    req: &'s RequirementDef,
-    sat: &'s sysml_ir::SatisfyStmt,
-    idx: &'s RoleIndex<'s>,
-    inst: &'s PartDef,
-) -> RequirementScope<'s> {
-    let scope = RequirementScope::new(m, req).about(satisfier(sat, idx, inst));
-    scope.with_actors(idx, req)
-}
-
-/// The part that `sat` is about: `inst`, or what `by battery.cell` names in it.
-fn satisfier<'i, 'a>(
-    sat: &sysml_ir::SatisfyStmt,
-    idx: &'i RoleIndex<'a>,
-    inst: &'a PartDef,
-) -> Option<PartScope<'i, 'a>> {
-    let path = sat.by.as_deref().filter(|by| *by != "self");
-    let mut path = path.iter().flat_map(|by| by.split('.'));
-    path.try_fold(PartScope::new(idx, inst), |p, name| p.part(name))
-}
-
-/// Unit and limit attribute of a comparison atom: the unit of the limit, if it has one. The limit is a side that is a plain reference
-/// to an unbound, non-evidence requirement attribute with a literal value.
-fn comparison_meta(
-    atom: &Expr,
-    scope: &RequirementScope<'_>,
-    bound: &BTreeSet<&str>,
-) -> (String, Option<String>, f64) {
-    let Expr::Bin(op, l, r) = atom else {
-        return (String::new(), None, 1.0);
-    };
-    if !matches!(op, BinOp::Le | BinOp::Lt | BinOp::Ge | BinOp::Gt) {
-        return (String::new(), None, 1.0);
-    }
-    let name = |e: &Expr| match e {
-        Expr::Ref(p) if p.len() == 1 => Some(p[0].clone()),
-        _ => None,
-    };
-    let is_limit = |e: &Expr| {
-        let n = name(e)?;
-        (!bound.contains(n.as_str()) && !scope.is_evidence(&n) && scope.literal_of(&n).is_some())
-            .then_some(n)
-    };
-    let written = |e: &Expr| match e {
-        Expr::WithUnit(_, unit) => Some(unit.clone()),
-        _ => None,
-    };
-    let unit = [is_limit(r), is_limit(l), name(l), name(r)]
-        .into_iter()
-        .flatten()
-        .find_map(|n| scope.unit_of(&n))
-        .or_else(|| written(r).or_else(|| written(l)))
-        .unwrap_or_default();
-    let upper = matches!(op, BinOp::Le | BinOp::Lt);
-    // `x <= L` / `L >= x`: raising L relaxes; `L <= x` / `x >= L`: lowering L relaxes.
-    match (is_limit(r), is_limit(l)) {
-        (Some(n), _) => (unit, Some(n), if upper { 1.0 } else { -1.0 }),
-        (None, Some(n)) => (unit, Some(n), if upper { -1.0 } else { 1.0 }),
-        _ => (unit, None, 1.0),
-    }
-}
-
-fn round6(v: f64) -> f64 {
-    (v * 1e6).round() / 1e6
-}
-
-pub(crate) fn fmt_num(v: f64) -> String {
-    let r = (v * 1e6).round() / 1e6;
-    format!("{r}")
+    Ok((
+        definitions.map(|d| d.model),
+        SpaceOptions { contexts, ..opts },
+    ))
 }
 
 /// Resolve `--range Def.attr` / `Def.part.attr` against the model.
@@ -1376,10 +1105,7 @@ pub(crate) fn set_attribute(m: &mut Model, owner: &str, attr: &str, v: f64, unit
                         .iter_mut()
                         .find(|a| attr_key(a).as_deref() == Some(attr))
                     {
-                        Some(a) => {
-                            a.value = Some(format!("{v:?}").into());
-                            a.tbd.retain(|t| t.kind != sysml_ir::TbdKind::Value);
-                        }
+                        Some(a) => a.value = Some(format!("{v:?}").into()),
                         None => p.attributes.push(AttributeUsage {
                             redefines: vec![attr.to_string()],
                             value: Some(format!("{v:?}").into()),
@@ -1401,16 +1127,20 @@ pub(crate) fn set_attribute(m: &mut Model, owner: &str, attr: &str, v: f64, unit
     }
 }
 
-/// Top-level context parts (same rule as `budget`, see [`crate::budget`]).
-fn root_defs(model: &Model) -> Vec<String> {
-    crate::budget::root_names(model)
+/// `names` in their order, each once.
+fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    names.filter(|n| seen.insert(n.clone())).collect()
 }
 
-/// Definition names reachable from `root` over owned part usages (variation definitions
-/// included when `with_variations`, their variants too).
-fn reachable_types(idx: &RoleIndex<'_>, root: &str, with_variations: bool) -> BTreeSet<String> {
+/// Definition names reachable from those in `stack` over owned part usages (variation
+/// definitions included when `with_variations`, their variants too).
+fn reachable_types(
+    idx: &RoleIndex<'_>,
+    mut stack: Vec<String>,
+    with_variations: bool,
+) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
-    let mut stack = vec![root.to_string()];
     while let Some(n) = stack.pop() {
         if !seen.insert(n.clone()) {
             continue;
@@ -1428,6 +1158,7 @@ fn reachable_types(idx: &RoleIndex<'_>, root: &str, with_variations: bool) -> BT
             if let Some(t) = p.type_name.as_deref() {
                 stack.push(last(t).to_string());
             }
+            p.nested_parts.iter().for_each(|n| types_in(n, &mut stack));
         }
     }
     seen
@@ -1436,8 +1167,8 @@ fn reachable_types(idx: &RoleIndex<'_>, root: &str, with_variations: bool) -> BT
 /// Concrete definitions reached from every root at an instantiated point.
 fn reachable_from_roots(idx: &RoleIndex<'_>, m: &Model) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for r in root_defs(m) {
-        out.extend(reachable_types(idx, &r, false));
+    for (_, types) in crate::budget::roots(m) {
+        out.extend(reachable_types(idx, types, false));
     }
     out
 }

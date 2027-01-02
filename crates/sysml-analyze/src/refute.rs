@@ -20,9 +20,10 @@ use serde::{Deserialize, Serialize};
 use sysml_ir::Model;
 
 use crate::design_space::{
-    DesignPoint, DesignSpace, PointEval, RangeAxis, RangeSpec, SpaceConstraint, SpaceOptions,
-    TotalLimits, UnboundAttr, VariationAxis,
+    with_satisfiers, DesignPoint, DesignSpace, PointEval, RangeAxis, RangeSpec, SpaceConstraint,
+    SpaceOptions, TotalLimits, UnboundAttr, VariationAxis,
 };
+use crate::numbers::rounded;
 use sysml_ir::Verdict;
 
 /// Bisection stops when the bracket is narrower than this fraction of the range width.
@@ -97,11 +98,48 @@ pub struct RelaxationSuggestion {
     pub current_limit: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_limit: Option<f64>,
+    /// `more than` or `less than` if the constraint is `<` or `>`: the limit has to go beyond
+    /// `required_limit`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub beyond: String,
     /// Smallest violation to forgive (>= 0), in `unit`.
     pub delta: f64,
     pub unit: String,
     /// The point that becomes feasible.
     pub witness_variant: String,
+    /// The constraints that this point does not keep even so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_broken: Vec<String>,
+}
+
+impl RelaxationSuggestion {
+    /// As a line of the report.
+    fn line(&self) -> String {
+        let unit = &self.unit;
+        let change = match (self.current_limit, self.required_limit) {
+            (Some(now), Some(then)) => {
+                let limit = self.limit_attribute.as_deref().unwrap_or("limit");
+                let (now, then) = (format!("{now} {unit}"), format!("{then} {unit}"));
+                let (now, then) = (now.trim_end(), then.trim_end());
+                let beyond = Some(&self.beyond).filter(|b| !b.is_empty());
+                let beyond = beyond.map(|b| format!("{b} ")).unwrap_or_default();
+                format!("(`{limit}`) from `{now}` to **{beyond}`{then}`**")
+            }
+            _ => {
+                let by = format!("{} {unit}", self.delta);
+                format!("(`{}`) by `{}`", self.constraint, by.trim_end())
+            }
+        };
+        let (id, point) = (&self.constraint_id, &self.witness_variant);
+        match self.still_broken.join("`, `") {
+            none if none.is_empty() => {
+                format!("- Relax **`{id}`** {change} -> feasible via **`{point}`**\n")
+            }
+            broken => format!(
+                "- Relax **`{id}`** {change} -> not enough alone: **`{point}`** still breaks `{broken}`\n"
+            ),
+        }
+    }
 }
 
 /// A located feasibility boundary along one range.
@@ -228,10 +266,9 @@ pub(crate) fn evaluate_space<'m>(
         .flat_map(|e| e.unbound.iter().cloned())
         .collect();
     unbound.sort();
-    unbound.dedup_by(|a, b| {
-        a.requirement == b.requirement
-            && a.attribute == b.attribute
-            && a.satisfied_by == b.satisfied_by
+    unbound.dedup_by_key(|u| {
+        let of = (&u.requirement, &u.attribute, &u.satisfied_by);
+        (of.0.clone(), of.1.clone(), of.2.clone())
     });
     Ok(Evaluated {
         space,
@@ -259,7 +296,8 @@ fn refute(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, String> {
             max_cost_usd: opts.limits.max_cost_usd,
         },
     };
-    let ev = evaluate_space(model, &sopts)?;
+    let (definitions, sopts) = with_satisfiers(model, sopts)?;
+    let ev = evaluate_space(definitions.as_ref().unwrap_or(model), &sopts)?;
     let space = &ev.space;
     let active_constraints: Vec<ActiveConstraint> = ev
         .active
@@ -350,38 +388,43 @@ fn refute(model: &Model, opts: &RefuteOptions) -> Result<RefuteReport, String> {
         .map(|&i| ActiveConstraint::of(&space.constraints[i]))
         .collect();
 
-    // Minimum relaxation of each core constraint, all other core members passing.
-    for &c in &core {
-        let others: Vec<usize> = core.iter().copied().filter(|&o| o != c).collect();
-        let mut best: Option<(f64, usize)> = None;
-        for (pi, e) in ev.evals.iter().enumerate() {
-            if !e.feasible(&others) {
-                continue;
-            }
-            let Some(m) = e.outcomes[c].margin else {
-                continue;
-            };
-            let need = (-m).max(0.0);
-            if best.is_none_or(|(b, _)| need < b) {
-                best = Some((need, pi));
-            }
-        }
-        let sc = &space.constraints[c];
-        if let Some((need, pi)) = best {
-            let required = sc.limit_value.map(|l| l + sc.limit_sign * need);
-            report.relaxations.push(RelaxationSuggestion {
-                constraint_id: sc.id.clone(),
-                constraint: sc.constraint.clone(),
-                limit_attribute: sc.limit_attribute.clone(),
-                current_limit: sc.limit_value.map(round6),
-                required_limit: required.map(round6),
-                delta: round6(need),
-                unit: sc.unit.clone(),
-                witness_variant: space.point_id(&ev.points[pi]),
-            });
-        }
-    }
+    let relaxed = core.iter().filter_map(|&c| relaxation(&ev, &core, c));
+    report.relaxations = relaxed.collect();
     Ok(report)
+}
+
+/// The least that the limit of the constraint `c` has to give so that a point keeps everything. If
+/// no point keeps all the others, the one that keeps those of the core, and what it still breaks.
+fn relaxation(ev: &Evaluated<'_>, core: &[usize], c: usize) -> Option<RelaxationSuggestion> {
+    let best_with = |kept: &[usize]| {
+        let others: Vec<usize> = kept.iter().copied().filter(|&o| o != c).collect();
+        let points = ev.evals.iter().enumerate();
+        let points = points.filter(|(_, e)| e.feasible(&others));
+        let needs = points.filter_map(|(i, e)| Some(((-e.outcomes[c].margin?).max(0.0), i)));
+        needs.min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let (need, point) = best_with(&ev.active).or_else(|| best_with(core))?;
+    let broken = |&&i: &&usize| i != c && ev.evals[point].outcomes[i].verdict != Verdict::Pass;
+    let still = ev.active.iter().filter(broken);
+    let sc = &ev.space.constraints[c];
+    let required = sc.limit_value.map(|l| l + sc.limit_sign * need);
+    Some(RelaxationSuggestion {
+        constraint_id: sc.id.clone(),
+        constraint: sc.constraint.clone(),
+        limit_attribute: sc.limit_attribute.clone(),
+        current_limit: sc.limit_value.map(rounded),
+        required_limit: required.map(rounded),
+        beyond: match sc.is_strict() {
+            false => "",
+            true if sc.limit_sign > 0.0 => "more than",
+            true => "less than",
+        }
+        .to_string(),
+        delta: rounded(need),
+        unit: sc.unit.clone(),
+        witness_variant: ev.space.point_id(&ev.points[point]),
+        still_broken: still.map(|&i| ev.space.constraints[i].id.clone()).collect(),
+    })
 }
 
 /// Locate feasibility changes along each range by bisection between adjacent grid points.
@@ -400,32 +443,16 @@ pub(crate) fn boundaries(
     for r in 0..space.ranges.len() {
         let axis = &space.ranges[r];
         let width = (axis.hi - axis.lo).abs();
+        // The last range changes at every point, the one before after each grid of it.
+        let step = space.grid.pow((space.ranges.len() - 1 - r) as u32);
         let tol = (width * BOUNDARY_REL_TOL).max(f64::MIN_POSITIVE);
         for (i, p) in points.iter().enumerate() {
-            // `q` = the next grid point along range r with everything else equal.
-            let Some(j) = points.iter().enumerate().position(|(j, q)| {
-                j > i
-                    && q.variants == p.variants
-                    && q.values
-                        .iter()
-                        .enumerate()
-                        .all(|(k, v)| k == r || *v == p.values[k])
-                    && q.values[r] > p.values[r]
-            }) else {
+            // The next grid point along range r, with everything else equal.
+            if i / step % space.grid == space.grid - 1 {
                 continue;
-            };
-            // Only the nearest neighbour: no grid value strictly between.
-            let next = points[j].values[r];
-            let nearest = points.iter().all(|q| {
-                !(q.variants == p.variants
-                    && q.values
-                        .iter()
-                        .enumerate()
-                        .all(|(k, v)| k == r || *v == p.values[k])
-                    && q.values[r] > p.values[r]
-                    && q.values[r] < next)
-            });
-            if !nearest || feasible[i] == feasible[j] {
+            }
+            let (j, next) = (i + step, points[i + step].values[r]);
+            if feasible[i] == feasible[j] {
                 continue;
             }
             if searches >= MAX_BOUNDARY_SEARCHES {
@@ -452,7 +479,7 @@ pub(crate) fn boundaries(
             out.push(FeasibilityBoundary {
                 at: label,
                 range: axis.path.clone(),
-                value: round6(0.5 * (lo + hi)),
+                value: rounded(0.5 * (lo + hi)),
                 unit: axis.unit.clone().unwrap_or_default(),
                 feasible_side: if lo_feasible { "below" } else { "above" }.to_string(),
                 tolerance: hi - lo,
@@ -460,15 +487,6 @@ pub(crate) fn boundaries(
         }
     }
     out
-}
-
-fn round6(v: f64) -> f64 {
-    let r = (v * 1e6).round() / 1e6;
-    if r == 0.0 {
-        0.0
-    } else {
-        r
-    }
 }
 
 /// Render [`RefuteReport`] as Markdown.
@@ -500,11 +518,11 @@ pub fn render_refute_markdown(r: &RefuteReport) -> String {
     }
     for a in &r.ranges {
         out.push_str(&format!(
-            "- **Range `{}`:** {} .. {} {} (model value {})\n",
+            "- **Range `{}`:** {} .. {}{} (model value {})\n",
             a.path,
             a.lo,
             a.hi,
-            a.unit.clone().unwrap_or_default(),
+            a.unit.iter().map(|u| format!(" {u}")).collect::<String>(),
             a.base
         ));
     }
@@ -550,20 +568,7 @@ pub fn render_refute_markdown(r: &RefuteReport) -> String {
             }
             out.push_str("\n## Minimum Relaxations to Restore Feasibility\n\n");
             for rx in &r.relaxations {
-                match (&rx.limit_attribute, rx.current_limit, rx.required_limit) {
-                    (lim, Some(cur), Some(req)) => out.push_str(&format!(
-                        "- Relax **`{}`** (`{}`) from `{cur} {}` to **`{req} {}`** -> feasible via **`{}`**\n",
-                        rx.constraint_id,
-                        lim.clone().unwrap_or_else(|| "limit".into()),
-                        rx.unit,
-                        rx.unit,
-                        rx.witness_variant
-                    )),
-                    _ => out.push_str(&format!(
-                        "- Relax **`{}`** (`{}`) by `{} {}` -> feasible via **`{}`**\n",
-                        rx.constraint_id, rx.constraint, rx.delta, rx.unit, rx.witness_variant
-                    )),
-                }
+                out.push_str(&rx.line());
             }
         }
     }
@@ -571,8 +576,12 @@ pub fn render_refute_markdown(r: &RefuteReport) -> String {
         out.push_str("\n## Feasibility Boundaries\n\n");
         for b in &r.boundaries {
             out.push_str(&format!(
-                "- `{}` = **{} {}** (feasible {}; ±{:.1e}) at `{}`\n",
-                b.range, b.value, b.unit, b.feasible_side, b.tolerance, b.at
+                "- `{}` = **{}** (feasible {}; ±{:.1e}) at `{}`\n",
+                b.range,
+                format!("{} {}", b.value, b.unit).trim_end(),
+                b.feasible_side,
+                b.tolerance,
+                b.at
             ));
         }
     }

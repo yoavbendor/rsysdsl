@@ -5,34 +5,43 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sysml_ir::names::last;
 use sysml_ir::{
-    Model, Package, PackageMember, PartDef, PartUsage, RequirementDef, RequirementUsage,
-    SatisfyStmt,
+    AttributeUsage, Model, Package, PackageMember, PartDef, PartUsage, RequirementDef,
+    RequirementUsage, SatisfyStmt,
 };
 
 use crate::roles::{attr_key, part_key};
 
+/// A model in which definitions satisfy definitions.
+pub(crate) struct Definitions {
+    pub model: Model,
+    /// `R-1 (Mass)` for each definition that stands for a requirement in use with its own values.
+    pub copies: BTreeMap<String, String>,
+}
+
 /// `model` with a definition for each part usage that satisfies something, and for each
 /// requirement usage with values of its own; every `satisfy` names the definition it means.
 /// `None` if it is so already.
-pub(crate) fn as_definitions(model: &Model) -> Option<Model> {
+pub(crate) fn as_definitions(model: &Model) -> Option<Definitions> {
     let mut requirements = Requirements::default();
     model.packages.iter().for_each(|p| requirements.read(p));
     let mut model = model.clone();
     let mut parts = Parts::default();
     model.packages.iter().for_each(|p| parts.read(p));
     let mut is_changed = false;
+    let mut copies = BTreeMap::new();
     for package in &mut model.packages {
-        is_changed |= requirements.put_into(package);
         is_changed |= parts.put_into(package);
-        is_changed |= requirements.name_in(package);
+        is_changed |= requirements.name_in(package, &mut copies);
     }
-    is_changed.then_some(model)
+    is_changed.then_some(Definitions { model, copies })
 }
 
 #[derive(Default)]
 struct Requirements {
     defs: BTreeMap<String, RequirementDef>,
     usages: BTreeMap<String, RequirementUsage>,
+    /// Those in another requirement: two can share a name.
+    nested: BTreeMap<String, Vec<RequirementUsage>>,
 }
 
 impl Requirements {
@@ -42,70 +51,92 @@ impl Requirements {
                 PackageMember::Package(inner) => self.read(inner),
                 PackageMember::RequirementDef(d) => {
                     self.defs.insert(d.name.clone(), d.clone());
+                    self.read_nested(&d.nested_requirements);
                 }
                 PackageMember::RequirementUsage(u) => {
                     self.usages.insert(u.name.clone(), u.clone());
+                    self.read_nested(&u.nested_requirements);
                 }
                 _ => {}
             }
         }
     }
 
-    /// The definition of the usage `u`.
-    fn def_of(&self, u: &RequirementUsage) -> Option<&RequirementDef> {
-        self.defs.get(last(u.type_name.as_deref()?))
+    fn read_nested(&mut self, usages: &[RequirementUsage]) {
+        for u in usages {
+            let same_name = self.nested.entry(u.name.clone()).or_default();
+            same_name.push(u.clone());
+            self.read_nested(&u.nested_requirements);
+        }
     }
 
-    /// The usages in `package` that change a value, as definitions.
-    fn put_into(&self, package: &mut Package) -> bool {
+    /// What a part means by `name`, its own first: a definition, and the one it is a copy of.
+    fn meant(
+        &self,
+        part: &PartDef,
+        name: &str,
+    ) -> Option<(RequirementDef, Option<&RequirementDef>)> {
+        let (u, name) = match part.requirements.iter().find(|u| u.name == name) {
+            Some(own) => (own, format!("{}.{name}", part.name)),
+            None if self.defs.contains_key(name) => return None,
+            None => (self.in_use(name)?, name.to_string()),
+        };
+        let def = self.defs.get(last(u.type_name.as_deref()?))?;
+        if u.attributes.is_empty() {
+            return Some((def.clone(), None));
+        }
+        let mut copy = def.clone();
+        let is_kept =
+            |a: &AttributeUsage| !u.attributes.iter().any(|own| attr_key(own) == attr_key(a));
+        copy.attributes.retain(is_kept);
+        copy.attributes.extend(u.attributes.iter().cloned());
+        copy.name = name;
+        Some((copy, Some(def)))
+    }
+
+    /// The requirement in use `name` that stands outside of all parts.
+    fn in_use(&self, name: &str) -> Option<&RequirementUsage> {
+        let nested = || match self.nested.get(name)?.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        };
+        self.usages.get(name).or_else(nested)
+    }
+
+    /// Every `satisfy maxMass` in `package` becomes `satisfy MaxMass`, or that of a copy of
+    /// `MaxMass` with the values of `maxMass`.
+    fn name_in(&self, package: &mut Package, copies: &mut BTreeMap<String, String>) -> bool {
         let (mut new, mut is_changed) = (Vec::new(), false);
         for member in &mut package.members {
             match member {
-                PackageMember::Package(inner) => is_changed |= self.put_into(inner),
-                PackageMember::RequirementUsage(u) if !u.attributes.is_empty() => {
-                    let Some(def) = self.def_of(u) else { continue };
-                    let mut def = def.clone();
-                    let is_kept =
-                        |key: Option<String>| !u.attributes.iter().any(|a| attr_key(a) == key);
-                    let kept = std::mem::take(&mut def.attributes).into_iter();
-                    let kept = kept.filter(|a| is_kept(attr_key(a)));
-                    def.attributes = u.attributes.iter().cloned().chain(kept).collect();
-                    def.name.clone_from(&u.name);
-                    new.push(PackageMember::RequirementDef(def));
-                }
-                _ => {}
-            }
-        }
-        is_changed |= !new.is_empty();
-        package.members.extend(new);
-        is_changed
-    }
-
-    /// `satisfy maxMass` becomes `satisfy MaxMass` in all parts of `package`.
-    fn name_in(&self, package: &mut Package) -> bool {
-        let mut is_changed = false;
-        for member in &mut package.members {
-            match member {
-                PackageMember::Package(inner) => is_changed |= self.name_in(inner),
+                PackageMember::Package(inner) => is_changed |= self.name_in(inner, copies),
                 PackageMember::PartDef(part) => {
-                    for s in &mut part.satisfies {
-                        let Some(usage) = self.usages.get(last(&s.requirement)) else {
+                    for i in 0..part.satisfies.len() {
+                        let name = last(&part.satisfies[i].requirement);
+                        let Some((def, copied)) = self.meant(part, name) else {
                             continue;
                         };
-                        let is_def = self.defs.contains_key(last(&s.requirement));
-                        let is_plain = !is_def && usage.attributes.is_empty();
-                        let def = self.def_of(usage).filter(|_| is_plain);
-                        if let Some(def) = def {
-                            s.requirement.clone_from(&def.name);
-                            is_changed = true;
+                        is_changed = true;
+                        part.satisfies[i].requirement.clone_from(&def.name);
+                        let Some(copied) = copied else { continue };
+                        let copied = requirement_label(copied);
+                        if copies.insert(def.name.clone(), copied).is_none() {
+                            new.push(PackageMember::RequirementDef(def));
                         }
                     }
                 }
                 _ => {}
             }
         }
+        package.members.extend(new);
         is_changed
     }
+}
+
+/// `R-1 (Mass)`, as in the lists of requirements.
+pub(crate) fn requirement_label(r: &RequirementDef) -> String {
+    let id = r.short_name.as_ref().unwrap_or(&r.name);
+    format!("{id} ({})", r.name)
 }
 
 /// Part usages with what they satisfy, by the names from the package on: `["theDrone"]`.
@@ -145,6 +176,9 @@ impl Parts {
                     d.parts
                         .iter()
                         .for_each(|u| self.definition(u, &owner, &mut new));
+                    let before = d.satisfies.len();
+                    d.satisfies.extend(self.said_of(&d.name));
+                    is_changed |= d.satisfies.len() > before;
                 }
                 _ => {}
             }
@@ -156,20 +190,25 @@ impl Parts {
         is_changed
     }
 
+    /// What is said outside of the part or the part definition `name` that it satisfies.
+    fn said_of<'s>(&'s self, name: &'s str) -> impl Iterator<Item = SatisfyStmt> + 's {
+        self.said_outside.iter().filter_map(move |s| {
+            let by = s.by.as_deref().unwrap_or_default();
+            let (first, rest) = by.split_once('.').unwrap_or((by, ""));
+            (last(first) == name).then(|| SatisfyStmt {
+                by: (!rest.is_empty()).then(|| rest.to_string()),
+                ..s.clone()
+            })
+        })
+    }
+
     /// Adds `u` and the parts in it that satisfy something.
     fn definition(&self, u: &PartUsage, owner: &str, out: &mut Vec<PartDef>) {
         let Some(key) = part_key(u) else { return };
         let path = format!("{owner}{key}");
         let mut satisfies = u.satisfies.clone();
-        for s in &self.said_outside {
-            let by = s.by.as_deref().unwrap_or_default();
-            let (first, rest) = by.split_once('.').unwrap_or((by, ""));
-            if owner.is_empty() && last(first) == key {
-                satisfies.push(SatisfyStmt {
-                    by: (!rest.is_empty()).then(|| rest.to_string()),
-                    ..s.clone()
-                });
-            }
+        if owner.is_empty() {
+            satisfies.extend(self.said_of(&key));
         }
         if !satisfies.is_empty() {
             let is_taken = self.defs.contains(&path);
@@ -182,6 +221,7 @@ impl Parts {
                 specializes: u.type_names.clone(),
                 attributes: u.attributes.clone(),
                 parts: u.nested_parts.clone(),
+                requirements: u.requirements.clone(),
                 satisfies,
                 ..Default::default()
             });

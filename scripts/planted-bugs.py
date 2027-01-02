@@ -102,12 +102,19 @@ REVIEW = (
 REPORT = ("sysml-micro,sysml-analyze", ["review_report"])
 # The style rules, and the table from each requirement to what satisfies and tests it.
 STYLE = ("sysml-analyze", ["style_warnings", "trace_table"])
+DESIGNS = ("sysml-analyze", ["refute", "audit_gates", "requirements_on_a_part"])
 
 CORE = {
     "crates/sysml-analyze/src/review.rs": REPORT,
     "crates/sysml-analyze/src/review/unused.rs": REPORT,
     "crates/sysml-analyze/src/advice.rs": REPORT,
     # What a model weighs, draws, costs, and how long a signal takes through it.
+    # Whether some design keeps all requirements, and how a report shows a number.
+    "crates/sysml-analyze/src/refute.rs": DESIGNS,
+    "crates/sysml-analyze/src/design_space.rs": DESIGNS,
+    "crates/sysml-analyze/src/design_space/judge.rs": DESIGNS,
+    "crates/sysml-analyze/src/numbers.rs": DESIGNS,
+    "crates/sysml-analyze/src/satisfied_parts.rs": DESIGNS,
     "crates/sysml-analyze/src/budget.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/budget/chain.rs": ("sysml-analyze", ["budgets"]),
     "crates/sysml-analyze/src/budget/timing.rs": ("sysml-analyze", ["budgets"]),
