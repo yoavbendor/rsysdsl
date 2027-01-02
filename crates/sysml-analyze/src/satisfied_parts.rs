@@ -145,6 +145,9 @@ impl Parts {
                     d.parts
                         .iter()
                         .for_each(|u| self.definition(u, &owner, &mut new));
+                    let before = d.satisfies.len();
+                    d.satisfies.extend(self.said_of(&d.name));
+                    is_changed |= d.satisfies.len() > before;
                 }
                 _ => {}
             }
@@ -156,20 +159,25 @@ impl Parts {
         is_changed
     }
 
+    /// What is said outside of the part or the part definition `name` that it satisfies.
+    fn said_of<'s>(&'s self, name: &'s str) -> impl Iterator<Item = SatisfyStmt> + 's {
+        self.said_outside.iter().filter_map(move |s| {
+            let by = s.by.as_deref().unwrap_or_default();
+            let (first, rest) = by.split_once('.').unwrap_or((by, ""));
+            (last(first) == name).then(|| SatisfyStmt {
+                by: (!rest.is_empty()).then(|| rest.to_string()),
+                ..s.clone()
+            })
+        })
+    }
+
     /// Adds `u` and the parts in it that satisfy something.
     fn definition(&self, u: &PartUsage, owner: &str, out: &mut Vec<PartDef>) {
         let Some(key) = part_key(u) else { return };
         let path = format!("{owner}{key}");
         let mut satisfies = u.satisfies.clone();
-        for s in &self.said_outside {
-            let by = s.by.as_deref().unwrap_or_default();
-            let (first, rest) = by.split_once('.').unwrap_or((by, ""));
-            if owner.is_empty() && last(first) == key {
-                satisfies.push(SatisfyStmt {
-                    by: (!rest.is_empty()).then(|| rest.to_string()),
-                    ..s.clone()
-                });
-            }
+        if owner.is_empty() {
+            satisfies.extend(self.said_of(&key));
         }
         if !satisfies.is_empty() {
             let is_taken = self.defs.contains(&path);

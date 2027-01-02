@@ -104,7 +104,7 @@ fn of_design(failure: NeverMet<'_>, strict: bool) -> AuditFinding {
         return finding(rule, severity, c.requirement_label(), message);
     }
     let missed = failure.margin.map(|m| {
-        let missed = crate::design_space::fmt_num(m.abs());
+        let missed = crate::numbers::rounded(m.abs());
         format!(": misses by {missed} {}", c.unit)
     });
     let missed = missed.as_deref().unwrap_or_default().trim_end();

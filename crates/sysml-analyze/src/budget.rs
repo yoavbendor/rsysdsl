@@ -7,6 +7,7 @@
 //! silent pass.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 use sysml_ir::names::last;
 
 use serde::{Deserialize, Serialize};
@@ -310,6 +311,8 @@ impl SubTree {
     }
 }
 
+static NO_TYPE: LazyLock<PartDef> = LazyLock::new(PartDef::default);
+
 /// Walks the part-usage tree from the top-level context part(s) (C1.6): a definition's role
 /// values count once per usage instance, times the usage's fixed multiplicity.
 struct UsageWalker<'i, 'a> {
@@ -333,9 +336,7 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
             total.absorb(sub, 1);
         }
         for u in usages {
-            let Some(def) = u.type_names.first().and_then(|t| self.idx.get(t)) else {
-                continue;
-            };
+            let def = self.def_of(u.type_names.first());
             let name = part_key(u).unwrap_or_else(|| def.name.clone());
             let attrs: Vec<&AttributeUsage> = u.attributes.iter().collect();
             let nested: Vec<&PartUsage> = u.nested_parts.iter().collect();
@@ -350,6 +351,11 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
         (total, roots)
     }
 
+    /// The definition `name`. A part without one holds only what it says itself: `NO_TYPE`.
+    fn def_of(&self, name: Option<&String>) -> &'a PartDef {
+        name.and_then(|t| self.idx.get(t)).unwrap_or(&NO_TYPE)
+    }
+
     fn instance(
         &mut self,
         def: &'a PartDef,
@@ -359,12 +365,10 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
         stack: &mut Vec<String>,
     ) -> SubTree {
         self.reached.insert(def.name.clone());
-        let attrs = self.idx.overlay_attributes(
-            self.idx.effective_attributes(def),
-            attr_overlays,
-            &def.name,
-        );
-        let own = part_items(&def.name, &attrs);
+        let attrs = self.idx.effective_attributes(def);
+        let attrs = self.idx.overlay_attributes(attrs, attr_overlays, &def.name);
+        let name = Some(def.name.as_str()).filter(|n| !n.is_empty());
+        let own = part_items(name.unwrap_or(path), &attrs);
         let own_aggregate = own.aggregate;
         let own_domains: [bool; 4] = DOMS.map(|d| own.items.iter().any(|(x, _)| *x == d));
         let mut sub = SubTree::default();
@@ -384,9 +388,7 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
             if p.is_ref {
                 continue; // a reference is not an owned instance
             }
-            let Some(child) = p.type_name.as_deref().and_then(|t| self.idx.get(t)) else {
-                continue; // typed by a non-part definition (or untyped)
-            };
+            let child = self.def_of(p.type_name.as_ref());
             let child_path = format!("{path}.{}", p.key);
             if stack.iter().any(|s| s == &child.name) {
                 let lower = match instance_count(p.multiplicity.as_ref()) {
@@ -492,7 +494,8 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
             ));
             return SubTree::default();
         }
-        stack.push(def.name.clone());
+        let depth = stack.len();
+        stack.extend(Some(def.name.clone()).filter(|n| !n.is_empty()));
         let sub = if def.is_variation {
             self.reached.insert(def.name.clone());
             let mut sub = SubTree::default();
@@ -527,7 +530,7 @@ impl<'i, 'a> UsageWalker<'i, 'a> {
         } else {
             self.instance(def, attr_overlays, extra_parts, path, stack)
         };
-        stack.pop();
+        stack.truncate(depth);
         sub
     }
 }

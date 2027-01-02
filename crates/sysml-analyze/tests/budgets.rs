@@ -721,3 +721,41 @@ fn the_report_as_text() {
         "{text}"
     );
 }
+
+/// Parts need no type: what they weigh and what is in them counts all the same.
+#[test]
+fn a_part_without_a_type_counts_with_all_in_it() {
+    let kg = |v: &str| counts("m", &format!("{v} [kg]"), "mass");
+    let defs = format!("part def Cell {{ {} }}", kg("2.0"));
+    for (body, total, top) in [
+        (
+            format!(
+                "part def Car {{ part rear {{ {} }} part c : Cell; }}",
+                kg("7.0")
+            ),
+            9.0,
+            "Car.rear",
+        ),
+        (
+            "part def Car { part rear { part box { part c : Cell; } } }".into(),
+            2.0,
+            "Car.rear.box.c",
+        ),
+        ("part car { part c[3] : Cell; }".into(), 6.0, "car.c"),
+    ] {
+        let r = budget(&format!("{defs} {body}"));
+        let mass = &r.mass;
+        assert_eq!(
+            (mass.total, mass.status),
+            (total, Verdict::Pass),
+            "{body}: {mass:#?}"
+        );
+        assert_eq!(mass.hot_spots[0].element, top);
+    }
+    let open = open("m", "kg", "mass");
+    let r = budget(&format!(
+        "part def Car {{ part rear {{ {open} }} part c : Cell; }} {defs}"
+    ));
+    assert_eq!(r.mass.status, Verdict::Unknown);
+    assert_eq!(r.mass.unresolved[0].element, "Car.rear");
+}

@@ -28,11 +28,12 @@ use serde::{Deserialize, Serialize};
 use sysml_core::units::convert;
 use sysml_ir::{
     AttributeUsage, BudgetRole, Model, Package, PackageMember, PartDef, PartUsage, RequirementDef,
-    Verdict,
+    SatisfyStmt, Verdict,
 };
 
 use crate::budget::subtree_totals;
 use crate::expr_eval::{Evaluator, PartScope, RequirementScope, Value};
+use crate::numbers::rounded;
 use crate::roles::{attr_key, AttrValue, RoleIndex};
 use sysml_ir::expr::{render, BinOp, Expr};
 use sysml_ir::is_sysml_std_package;
@@ -198,6 +199,9 @@ pub enum ConstraintSource {
         satisfied_by: String,
         /// Index into `require_constraints`.
         index: usize,
+        /// Index into the definition's `satisfies`: two parts in it may satisfy one requirement.
+        #[serde(skip)]
+        satisfy: usize,
     },
     /// A CLI limit on a rollup total of the context roots.
     Total { role: BudgetRole, limit: f64 },
@@ -229,6 +233,11 @@ pub struct SpaceConstraint {
 }
 
 impl SpaceConstraint {
+    /// `<` or `>`: the limit itself does not keep it.
+    pub(crate) fn is_strict(&self) -> bool {
+        matches!(&self.atom, Some(Expr::Bin(BinOp::Lt | BinOp::Gt, ..)))
+    }
+
     /// The requirement as the audit names it; empty for a CLI limit.
     pub(crate) fn requirement_label(&self) -> &str {
         match &self.source {
@@ -578,7 +587,7 @@ impl<'m> DesignSpace<'m> {
         let mut constraints = Vec::new();
         let mut unbound_requirements = Vec::new();
         for d in &defs {
-            for s in &d.satisfies {
+            for (satisfy, s) in d.satisfies.iter().enumerate() {
                 let Some(req) = reqs.get(last(&s.requirement)).copied() else {
                     continue;
                 };
@@ -606,12 +615,12 @@ impl<'m> DesignSpace<'m> {
                         Err(_) => list.push((i, None, c.clone())),
                     }
                 }
-                let n = list.len();
+                let (n, by) = (list.len(), path_in(d, s));
                 for (k, (i, atom, raw)) in list.into_iter().enumerate() {
                     let id = if n > 1 {
-                        format!("{rid}@{}#{}", d.name, k + 1)
+                        format!("{rid}@{by}#{}", k + 1)
                     } else {
-                        format!("{rid}@{}", d.name)
+                        format!("{rid}@{by}")
                     };
                     let (text, unit, limit_attribute, limit_sign) = match &atom {
                         Some(a) => {
@@ -629,6 +638,7 @@ impl<'m> DesignSpace<'m> {
                             label: format!("{rid} ({})", req.name),
                             satisfied_by: d.name.clone(),
                             index: i,
+                            satisfy,
                         },
                         unit,
                         limit_attribute,
@@ -718,8 +728,8 @@ impl<'m> DesignSpace<'m> {
             .variations
             .iter()
             .map(|v| v.variants.len().max(1))
-            .product();
-        d * self.grid.pow(self.ranges.len() as u32)
+            .fold(1, usize::saturating_mul);
+        d.saturating_mul(self.grid.saturating_pow(self.ranges.len() as u32))
     }
 
     /// Every discrete combination (variant indices).
@@ -826,7 +836,7 @@ impl<'m> DesignSpace<'m> {
                 .ranges
                 .iter()
                 .zip(&p.values)
-                .map(|(a, v)| format!("{}={}", a.path, fmt_num(*v)))
+                .map(|(a, v)| format!("{}={}", a.path, rounded(*v)))
                 .collect::<Vec<_>>()
                 .join(", ");
             id = if id.is_empty() {
@@ -893,10 +903,10 @@ impl<'m> DesignSpace<'m> {
             }
         }
         let totals = PointTotals {
-            mass_kg: sums[0].map(round6),
-            power_w: sums[1].map(round6),
-            waste_heat_w: sums[2].map(round6),
-            cost: sums[3].map(round6),
+            mass_kg: sums[0].map(rounded),
+            power_w: sums[1].map(rounded),
+            waste_heat_w: sums[2].map(rounded),
+            cost: sums[3].map(rounded),
         };
 
         // Instances: every definition reached from a root (lineage included for satisfies).
@@ -936,6 +946,7 @@ impl<'m> DesignSpace<'m> {
                 ConstraintSource::Requirement {
                     requirement,
                     satisfied_by,
+                    satisfy,
                     ..
                 } => {
                     let Some(req) = reqs.get(requirement.as_str()).copied() else {
@@ -962,8 +973,16 @@ impl<'m> DesignSpace<'m> {
                     }
                     let mut per: Vec<Outcome> = Vec::new();
                     for inst in instances {
-                        let o =
-                            self.eval_at(m, c, req, satisfied_by, inst, &idx, &ev, &mut unbound);
+                        let o = self.eval_at(
+                            m,
+                            c,
+                            req,
+                            (satisfied_by, *satisfy),
+                            inst,
+                            &idx,
+                            &ev,
+                            &mut unbound,
+                        );
                         per.push(o);
                     }
                     combine_instances(per)
@@ -985,7 +1004,7 @@ impl<'m> DesignSpace<'m> {
         m: &Model,
         c: &SpaceConstraint,
         req: &RequirementDef,
-        satisfied_by: &str,
+        (satisfied_by, satisfy): (&str, usize),
         inst: &PartDef,
         idx: &RoleIndex<'_>,
         ev: &Evaluator<'_>,
@@ -999,12 +1018,8 @@ impl<'m> DesignSpace<'m> {
             };
         };
         // The satisfy statement (with its bindings) from the satisfier's definition.
-        let Some(sat) = idx.get(satisfied_by).and_then(|d| {
-            d.satisfies.iter().find(|s| {
-                last(&s.requirement) == req.name
-                    || Some(last(&s.requirement)) == req.short_name.as_deref()
-            })
-        }) else {
+        let satisfier = idx.get(satisfied_by);
+        let Some(sat) = satisfier.and_then(|d| d.satisfies.get(satisfy)) else {
             return Outcome {
                 verdict: Verdict::Error,
                 margin: None,
@@ -1223,7 +1238,7 @@ fn margin_of(
 fn scope_at<'s>(
     m: &'s Model,
     req: &'s RequirementDef,
-    sat: &'s sysml_ir::SatisfyStmt,
+    sat: &'s SatisfyStmt,
     idx: &'s RoleIndex<'s>,
     inst: &'s PartDef,
 ) -> RequirementScope<'s> {
@@ -1233,7 +1248,7 @@ fn scope_at<'s>(
 
 /// The part that `sat` is about: `inst`, or what `by battery.cell` names in it.
 fn satisfier<'i, 'a>(
-    sat: &sysml_ir::SatisfyStmt,
+    sat: &SatisfyStmt,
     idx: &'i RoleIndex<'a>,
     inst: &'a PartDef,
 ) -> Option<PartScope<'i, 'a>> {
@@ -1283,13 +1298,29 @@ fn comparison_meta(
     }
 }
 
-fn round6(v: f64) -> f64 {
-    (v * 1e6).round() / 1e6
+/// `Pack`, or `Pack.left` if the requirement is satisfied by more than one part in it.
+fn path_in(owner: &PartDef, s: &SatisfyStmt) -> String {
+    let same = |o: &&SatisfyStmt| last(&o.requirement) == last(&s.requirement);
+    match &s.by {
+        Some(by) if owner.satisfies.iter().filter(same).count() > 1 => {
+            format!("{}.{by}", owner.name)
+        }
+        _ => owner.name.clone(),
+    }
 }
 
-pub(crate) fn fmt_num(v: f64) -> String {
-    let r = (v * 1e6).round() / 1e6;
-    format!("{r}")
+/// `opts` and `model` with a definition for each part usage that satisfies something. The totals
+/// are still those of the parts that were the roots before.
+pub(crate) fn with_satisfiers(
+    model: &Model,
+    opts: SpaceOptions,
+) -> Result<(Option<Model>, SpaceOptions), String> {
+    let definitions = crate::satisfied_parts::as_definitions(model);
+    let contexts = match &definitions {
+        Some(_) => DesignSpace::new(model, &opts)?.contexts,
+        None => opts.contexts,
+    };
+    Ok((definitions, SpaceOptions { contexts, ..opts }))
 }
 
 /// Resolve `--range Def.attr` / `Def.part.attr` against the model.

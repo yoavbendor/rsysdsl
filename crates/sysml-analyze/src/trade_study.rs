@@ -11,10 +11,11 @@ use sysml_ir::{Model, Package, PackageMember};
 
 use crate::budget::{analyze_budgets, BudgetLimits, UntrackedAttr};
 use crate::design_space::{
-    set_attribute, DesignPoint, PointEval, RangeAxis, RangeSpec, SpaceOptions, TotalLimits,
-    UnboundAttr, VariationAxis,
+    set_attribute, with_satisfiers, DesignPoint, PointEval, RangeAxis, RangeSpec, SpaceOptions,
+    TotalLimits, UnboundAttr, VariationAxis,
 };
-use crate::refute::{evaluate_space, ActiveConstraint as AC};
+use crate::numbers::rounded;
+use crate::refute::{evaluate_space, ActiveConstraint as AC, Evaluated};
 pub use crate::refute::{ActiveConstraint, UnevaluatedConstraint};
 use crate::roles::{attr_key, AttrValue, RoleIndex};
 use sysml_ir::is_sysml_std_package;
@@ -106,11 +107,14 @@ pub fn run_trade_study_with(
     model: &Model,
     opts: &TradeOptions,
 ) -> Result<TradeStudyReport, String> {
-    sysml_ir::scope::analyze(model, |model| trade_study(model, opts))
+    sysml_ir::scope::analyze(model, |model| {
+        let (definitions, sopts) = with_satisfiers(model, opts.space())?;
+        let ev = evaluate_space(definitions.as_ref().unwrap_or(model), &sopts)?;
+        trade_study(model, &ev)
+    })
 }
 
-fn trade_study(model: &Model, opts: &TradeOptions) -> Result<TradeStudyReport, String> {
-    let ev = evaluate_space(model, &opts.space())?;
+fn trade_study(model: &Model, ev: &Evaluated<'_>) -> Result<TradeStudyReport, String> {
     let space = &ev.space;
     let base = analyze_budgets(model, &BudgetLimits::default());
     let mut untracked = base.mass.untracked.clone();
@@ -231,7 +235,7 @@ fn trade_point(
                         "{} `{}` short by {} {}",
                         c.id,
                         c.constraint,
-                        round6(-m),
+                        rounded(-m),
                         c.unit
                     ),
                     None => format!("{} `{}`", c.id, c.constraint),
@@ -241,7 +245,7 @@ fn trade_point(
             }
             Margin {
                 constraint_id: c.id.clone(),
-                margin: o.margin.map(round6),
+                margin: o.margin.map(rounded),
                 unit: c.unit.clone(),
                 verdict: o.verdict,
             }
@@ -339,11 +343,14 @@ pub fn run_what_if_with(
     delta_pct: f64,
     opts: &TradeOptions,
 ) -> Result<WhatIfReport, String> {
-    sysml_ir::scope::analyze(model, |model| what_if(model, delta_pct, opts))
+    sysml_ir::scope::analyze(model, |model| {
+        let (definitions, opts) = with_satisfiers(model, opts.space())?;
+        what_if(definitions.as_ref().unwrap_or(model), delta_pct, &opts)
+    })
 }
 
-fn what_if(model: &Model, delta_pct: f64, opts: &TradeOptions) -> Result<WhatIfReport, String> {
-    let space = crate::design_space::DesignSpace::new(model, &opts.space())?;
+fn what_if(model: &Model, delta_pct: f64, opts: &SpaceOptions) -> Result<WhatIfReport, String> {
+    let space = crate::design_space::DesignSpace::new(model, opts)?;
     let base = space.base_point();
     let mut drivers = Vec::new();
     let mut evaluated = 0usize;
@@ -357,16 +364,16 @@ fn what_if(model: &Model, delta_pct: f64, opts: &TradeOptions) -> Result<WhatIfR
         for ((name, l), (_, h)) in metrics(&space, lo).into_iter().zip(metrics(&space, hi)) {
             let (Some(l), Some(h)) = (l, h) else { continue };
             let swing = (h - l).abs();
-            if swing > 1e-9 {
+            if swing > 1e-9 * l.abs().max(h.abs()) {
                 drivers.push(SensitivityDriver {
                     element: element.to_string(),
                     attribute: attribute.to_string(),
-                    base_value: round6(base_value),
+                    base_value: rounded(base_value),
                     delta_pct: d,
                     affected_metric: name,
-                    low_total: round6(l),
-                    high_total: round6(h),
-                    swing: round6(swing),
+                    low_total: rounded(l),
+                    high_total: rounded(h),
+                    swing: rounded(swing),
                 });
             }
         }
@@ -510,7 +517,7 @@ pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
     }
     out.push('\n');
     let f = |v: Option<f64>, unit: &str| {
-        v.map(|x| format!("{} {unit}", round6(x)).trim_end().to_string())
+        v.map(|x| format!("{} {unit}", rounded(x)).trim_end().to_string())
             .unwrap_or_else(|| "—".into())
     };
     for p in &r.points {
@@ -528,7 +535,7 @@ pub fn render_trade_study_markdown(r: &TradeStudyReport) -> String {
             .iter()
             .filter_map(|m| {
                 m.margin.map(|v| {
-                    format!("{} {:+} {}", m.constraint_id, round6(v), m.unit)
+                    format!("{} {:+} {}", m.constraint_id, rounded(v), m.unit)
                         .trim_end()
                         .to_string()
                 })
@@ -588,15 +595,6 @@ pub fn render_what_if_markdown(r: &WhatIfReport) -> String {
         ));
     }
     out
-}
-
-fn round6(v: f64) -> f64 {
-    let r = (v * 1e6).round() / 1e6;
-    if r == 0.0 {
-        0.0
-    } else {
-        r
-    }
 }
 
 #[cfg(test)]
