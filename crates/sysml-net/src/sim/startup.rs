@@ -367,6 +367,7 @@ impl NetSim {
             self.forget_gptp(now, node);
         }
         self.cpu_stop(now, node);
+        self.pipelines.stop(now, node, &mut self.obs);
         let n = &mut self.nodes[node];
         let mut parts: Vec<_> = n.reasm.drain().map(|(key, _)| key).collect();
         parts.sort_unstable();

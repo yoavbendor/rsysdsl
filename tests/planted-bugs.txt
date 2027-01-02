@@ -97,3 +97,9 @@ crates/sysml-analyze/src/design_space/judge.rs: delete ! in bound_value  # a uni
 crates/sysml-analyze/src/design_space/judge.rs: replace match guard p.len() == 1 with true in collect_refs  # the first name of a path is no attribute of the requirement
 crates/sysml-analyze/src/design_space/judge.rs: replace match guard p.len() == 1 with true in comparison_meta  # the first name of a path is no attribute of the requirement
 crates/sysml-analyze/src/satisfied_parts.rs: replace match guard self.defs.contains_key(name) with false in Requirements::meant  # every name is unique by then
+crates/sysml-net/src/sim/pipeline.rs: replace Pipelines::read_stream -> bool with true  # speed only: nobody reads the stream
+crates/sysml-net/src/sim/pipeline.rs: replace + with * in NetSim::next_tick  # `now + 1`: differs only above 1e9 ticks a second
+crates/sysml-net/src/sim/pipeline.rs: replace + with * in NetSim::next_tick  # `now + 1`: differs only above 1e9 ticks a second
+crates/sysml-net/src/sim/pipeline.rs: replace + with * in NetSim::next_tick  # `now + 1`: the tick that was found is later already
+crates/sysml-net/src/sim/pipeline.rs: replace + with - in NetSim::next_tick  # `now + 1`: the tick that was found is later already
+crates/sysml-net/src/sim/pipeline.rs: replace > with >= in NetSim::next_tick  # the same tick, computed again

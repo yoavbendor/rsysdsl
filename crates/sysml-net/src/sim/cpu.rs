@@ -646,10 +646,10 @@ impl NetSim {
                     self.log(now, EventKind::Drop, at, &frame, 0, 0.0, why);
                     self.mark_lost(now, &frame);
                 }
-                Task::Run(run) => self.pipelines.give_up(now, run.pipeline, &mut self.obs),
+                // Its pipeline stops too.
+                Task::Run(_) => {}
             }
         }
-        self.pipelines.forget_inputs(node);
     }
 
     // ---- results ----

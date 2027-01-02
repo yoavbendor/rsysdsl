@@ -203,6 +203,19 @@ fn work(r: &RunSummary) -> &PipelineSummary {
 }
 
 #[test]
+fn a_clock_that_jumps_does_not_cost_a_tick_that_is_still_to_come() {
+    for behind in 90..100 {
+        let mut net = with_ticker(3.0, FrameSync::DomainClock { domain: None });
+        net.clock_mut("ecu").unwrap().start_offset_s = Some(ms(f64::from(-behind)));
+        net.gptp.grandmaster = Some("gm".into());
+        net.sim.duration_s = Seconds(1.0);
+        for pair in ticks(&net).windows(2) {
+            assert!(pair[1] - pair[0] < 10_002_000, "{behind}: {pair:?}");
+        }
+    }
+}
+
+#[test]
 fn a_pipeline_takes_no_more_frames_than_it_may_have_at_once() {
     // A tick each 10 ms, 25 ms of work: at 0, 10, 20, 30, 40, 50 ms.
     for (most, started, done) in [
@@ -369,4 +382,114 @@ fn a_disk_that_cannot_be_is_refused() {
             assert_eq!(refused.is_none(), right, "{v} {rate} {refused:?}");
         }
     }
+}
+
+// ---- no power ----
+
+/// What the pipeline starts and ends (ms) while its ECU is off from 21 to 41 ms.
+fn with_power_cut(net: &mut Network, processor: bool) -> (RunSummary, Vec<(f64, f64)>) {
+    let ecu: &mut EcuPart = net.part_mut("ecu").unwrap();
+    ecu.ecu.station.processor = processor.then(Processor::default);
+    let power = net.power_mut("ecu").unwrap();
+    (power.off_at_s, power.on_again_at_s) = (Some(ms(21.0)), Some(ms(41.0)));
+    let (r, obs) = run(net);
+    let busy = history(&obs, "lab.pipelines[work].inFlight");
+    let busy = busy.iter().map(|(t, n)| (*t as f64 * 1e-6, *n)).collect();
+    (r, busy)
+}
+
+#[test]
+fn a_station_without_power_works_on_nothing() {
+    for processor in [false, true] {
+        // A tick each 10 ms from 0, with 3 ms of work; that of 20 ms is cut off.
+        let mut net = with_ticker(0.0, FrameSync::FreeRunning);
+        net.pipelines[0].processing_delay = fixed(3.0);
+        let (r, busy) = with_power_cut(&mut net, processor);
+        let expected = [
+            (3.0, 0.0),
+            (10.0, 1.0),
+            (13.0, 0.0),
+            (20.0, 1.0),
+            (21.0, 0.0),
+            (50.0, 1.0),
+        ];
+        assert_eq!(busy, expected, "{processor}");
+        assert_eq!((work(&r).triggered, work(&r).emitted), (4, 2));
+
+        // The same for a run that a camera starts: at 1, 11, 21, 31, 41 ms.
+        let mut net = with_camera(|c| c.phase_s = us(500.0));
+        let mut on_frame = ticker(0.0, FrameSync::FreeRunning);
+        on_frame.trigger = PipelineTrigger::MipiChannel {
+            channel: "cam".into(),
+        };
+        on_frame.processing_delay = fixed(3.0);
+        net.pipeline(on_frame);
+        let (r, busy) = with_power_cut(&mut net, processor);
+        let expected = [
+            (1.5, 1.0),
+            (4.5, 0.0),
+            (11.5, 1.0),
+            (14.5, 0.0),
+            (41.5, 1.0),
+            (44.5, 0.0),
+        ];
+        assert_eq!(busy, expected, "{processor}");
+        assert_eq!((work(&r).triggered, work(&r).emitted), (3, 3));
+    }
+}
+
+#[test]
+fn a_station_that_had_no_power_forgot_its_last_input() {
+    // The camera's frames come at 5, 15, ... 45 ms, and a tick at 9, 19, ... 49 ms.
+    for (ecu, stale) in [("ecu", 1), ("gm", 0)] {
+        for processor in [false, true] {
+            let mut net = with_camera(|c| (c.phase_s, c.frame_rate_hz) = (ms(4.0), Hertz(20.0)));
+            net.mipi_channels[0].active_fraction = 0.0;
+            let mut tick = ticker(9.0, FrameSync::FreeRunning);
+            tick.ecu = "ecu".into();
+            let PipelineTrigger::Periodic {
+                inputs,
+                require_fresh_input,
+                ..
+            } = &mut tick.trigger
+            else {
+                unreachable!()
+            };
+            inputs.push(PipelineInput::MipiChannel {
+                channel: "cam".into(),
+            });
+            *require_fresh_input = true;
+            net.pipeline(tick);
+            let station: &mut EcuPart = net.part_mut("ecu").unwrap();
+            station.ecu.station.processor = processor.then(Processor::default);
+            // One frame, at 5 ms; off from 6 to 8 ms, before the tick reads it.
+            let power = net.power_mut(ecu).unwrap();
+            (power.off_at_s, power.on_again_at_s) = (Some(ms(6.0)), Some(ms(8.0)));
+            let (r, _) = run(&net);
+            assert_eq!(work(&r).emitted, 1 - stale, "{ecu} {processor}");
+        }
+    }
+}
+
+#[test]
+fn a_run_that_finds_no_room_does_not_count_as_under_way() {
+    let mut net = with_ticker(0.0, FrameSync::FreeRunning);
+    net.pipelines[0].processing_delay = fixed(25.0);
+    net.pipelines[0].max_in_flight = Some(1);
+    let runs = |net: &mut Network, memory_b: f64| {
+        let ecu: &mut EcuPart = net.part_mut("ecu").unwrap();
+        ecu.ecu.station.processor = Some(Processor {
+            memory_b: Bytes(memory_b),
+            workloads: vec![Workload {
+                name: "work".into(),
+                memory_b: Bytes(1000.0),
+                ..Workload::default()
+            }],
+            ..Processor::default()
+        });
+        work(&run(net).0).overrun_drops
+    };
+    // Busy from 0 to 25 ms and from 30 ms on: four ticks too many. Without room it is never busy.
+    assert_eq!(runs(&mut net, 1e6), 4);
+    assert_eq!(runs(&mut net, 999.0), 0);
 }
